@@ -383,16 +383,17 @@ jobs:
             DRAFT_FLAG="--draft"
           fi
 
+          RELEASE_TITLE="InstrumentLedger ${TAG}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading assets with --clobber and updating notes..."
             gh release upload "${TAG}" release-assets/* --clobber
             gh release edit "${TAG}" \
-              --title "监视与测量设备管理台账 ${TAG}" \
+              --title "${RELEASE_TITLE}" \
               --notes-file release-notes.md
           else
             gh release create "${TAG}" release-assets/* \
               --target "${GITHUB_SHA}" \
-              --title "监视与测量设备管理台账 ${TAG}" \
+              --title "${RELEASE_TITLE}" \
               --notes-file release-notes.md \
               ${DRAFT_FLAG}
           fi
