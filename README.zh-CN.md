@@ -81,3 +81,12 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 需要在本地编译桌面可执行文件时，可运行 `pnpm tauri build --no-bundle`。桌面端基于 Tauri 2、Rust、React、TypeScript 与 SQLite。
+
+## ⭐ 星标趋势
+
+<a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;theme=dark">
+    <img src="https://api.star-history.com/chart?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;theme=light" alt="InstrumentLedger 的 GitHub 星标趋势图">
+  </picture>
+</a>

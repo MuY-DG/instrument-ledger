@@ -82,3 +82,12 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 To compile a desktop binary locally, run `pnpm tauri build --no-bundle`. The desktop stack is Tauri 2, Rust, React, TypeScript, and SQLite.
+
+## ⭐ Star History
+
+<a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&amp;type=date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;theme=dark">
+    <img src="https://api.star-history.com/chart?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;theme=light" alt="InstrumentLedger GitHub star history chart">
+  </picture>
+</a>
