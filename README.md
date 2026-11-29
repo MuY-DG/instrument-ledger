@@ -85,9 +85,9 @@ To compile a desktop binary locally, run `pnpm tauri build --no-bundle`. The des
 
 ## ⭐ Star History
 
-<a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&amp;type=date">
+<a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;theme=dark">
-    <img src="https://api.star-history.com/chart?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;theme=light" alt="InstrumentLedger GitHub star history chart">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MuY-DG/instrument-ledger&amp;type=date&amp;theme=dark&amp;legend=top-left">
+    <img src="https://api.star-history.com/chart?repos=MuY-DG/instrument-ledger&amp;type=date&amp;legend=top-left" alt="InstrumentLedger GitHub star history chart">
   </picture>
 </a>
