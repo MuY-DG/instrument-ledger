@@ -84,9 +84,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## ⭐ 星标趋势
 
-<a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&amp;type=date&amp;legend=top-left">
+<a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&type=date&legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MuY-DG/instrument-ledger&amp;type=date&amp;theme=dark&amp;legend=top-left">
-    <img src="https://api.star-history.com/chart?repos=MuY-DG/instrument-ledger&amp;type=date&amp;legend=top-left" alt="InstrumentLedger 的 GitHub 星标趋势图">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MuY-DG/instrument-ledger&type=date&theme=dark&legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=MuY-DG/instrument-ledger&type=date&legend=top-left" />
+    <img alt="InstrumentLedger 的 GitHub 星标趋势图" src="https://api.star-history.com/chart?repos=MuY-DG/instrument-ledger&type=date&legend=top-left" />
   </picture>
 </a>
