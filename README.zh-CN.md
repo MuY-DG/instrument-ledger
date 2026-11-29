@@ -1,0 +1,83 @@
+<p align="center">
+  <img src="src-tauri/icons/128x128.png" width="112" height="112" alt="InstrumentLedger 软件图标">
+</p>
+
+<h1 align="center">InstrumentLedger</h1>
+
+<p align="center">
+  监视与测量设备管理台账。可在 macOS 和 Windows 上管理量具、检具及校准记录。
+</p>
+
+<p align="center">
+  <a href="https://github.com/MuY-DG/instrument-ledger/releases/latest"><img src="https://img.shields.io/github/v/release/MuY-DG/instrument-ledger?style=flat-square&amp;label=Download&amp;color=1768E5" alt="下载最新版本"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-444B53?style=flat-square" alt="支持 macOS 和 Windows">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+## 📦 下载与安装
+
+前往 [最新发布页](https://github.com/MuY-DG/instrument-ledger/releases/latest) 下载对应平台的安装包。
+
+| 平台 | 安装包 | 安装方法 |
+| --- | --- | --- |
+| macOS · Apple 芯片和 Intel | `*_universal.dmg` | 打开磁盘映像，把 InstrumentLedger 拖入「应用程序」。 |
+| Windows · 64 位 | `*_x64-setup.exe` | 双击安装包，按提示完成安装。 |
+
+<details>
+<summary>macOS 首次打开遇到拦截</summary>
+
+macOS 安装包未经过 Apple 公证。若从官方发布页下载的应用被系统拦截，先将其移入「应用程序」，再执行：
+
+```bash
+xattr -cr /Applications/InstrumentLedger.app
+```
+
+</details>
+
+首次启动时，设置向导会引导创建本地管理员账号。软件没有预设账号或初始密码。常规覆盖升级会保留本地 SQLite 台账、位置照片与校验报告。
+
+## ✨ 核心功能
+
+- **量具与检具台账。** 分开管理量具和检具，支持导入 `.xlsx` 文件，包括 JSSK-MPR-170 双工作表模板。可筛选、批量编辑、导出 Excel 和横向 A4 打印。
+- **校准到期管理。** 按检定周期推算下次校验日期，支持多级预警阈值。通过侧边栏查看在控设备合规率和逾期状态。
+- **位置照片与校验报告。** 在设备记录中保存现场照片和历次报告，可在软件内预览 PDF 与图片，并从报告更新校验日期。
+- **数据与权限。** 支持只读浏览、本地管理员账号、PIN 应用锁和 ZIP 备份恢复。可通过 S3 兼容存储跨设备同步，并按需开启端到端加密。
+- **桌面操作。** 支持中英文与浅色、深色主题。按 `⌘K` / `Ctrl+K` 打开命令面板搜索设备，可设置关闭窗口时退出或隐藏到托盘、菜单栏。
+
+## 🧰 QI / QC 工具台
+
+| 工具 | 用途 |
+| --- | --- |
+| PDF 气泡标注 | 为多页工程图纸上的检验点编号，并导出标注后的 PDF。 |
+| AQL 抽样 | 按 GB/T 2828.1 或 ANSI/ASQ Z1.4 查找抽样方案与接收判定标准。 |
+| Cpk / SPC 分析 | 计算过程能力指标、绘制控制图，并检测 Nelson 判异规则。 |
+| 公差速查 | 查询 ISO 2768 未注公差和 ISO 286 孔轴配合，按公差限值批量判定实测值。 |
+
+## 🔄 软件更新
+
+软件在后台检查更新，安装前会验证 Ed25519 签名。可在「设置 → 检查更新」中手动检查、查看历史版本，或配置更新源与下载代理。
+
+## 🛠️ 本地开发
+
+使用 Node.js 22、pnpm 12、稳定版 Rust，并安装当前平台所需的 [Tauri 开发依赖](https://v2.tauri.app/start/prerequisites/)。
+
+```bash
+pnpm install --frozen-lockfile
+pnpm tauri dev
+```
+
+在仓库根目录执行构建与检查：
+
+```bash
+pnpm build
+pnpm test:excel
+pnpm test:markdown
+pnpm test:ui-scale
+pnpm test:workbench
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+需要在本地编译桌面可执行文件时，可运行 `pnpm tauri build --no-bundle`。桌面端基于 Tauri 2、Rust、React、TypeScript 与 SQLite。
