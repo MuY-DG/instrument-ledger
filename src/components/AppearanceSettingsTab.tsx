@@ -120,6 +120,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
   const [draftShowImportButton, setDraftShowImportButton] = useState<boolean>(
     Boolean(settings.showImportButton)
   );
+  const [draftExpandCompliancePanel, setDraftExpandCompliancePanel] = useState(
+    settings.expandCompliancePanel
+  );
   const [draftSidebarConfig, setDraftSidebarConfig] = useState<SidebarNavConfig>(() =>
     parseSidebarNavConfig(settings.sidebarNavConfig)
   );
@@ -161,6 +164,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
     setDraftCloseBehavior(settings.closeBehavior);
     setDraftCompactToolbar(settings.compactToolbar !== false);
     setDraftShowImportButton(Boolean(settings.showImportButton));
+    setDraftExpandCompliancePanel(settings.expandCompliancePanel);
     setDraftSidebarConfig(parseSidebarNavConfig(settings.sidebarNavConfig));
     setDocCode(settings.docCode);
     setDocVersion(settings.docVersion);
@@ -177,6 +181,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
     settings.closeBehavior,
     settings.compactToolbar,
     settings.showImportButton,
+    settings.expandCompliancePanel,
     settings.sidebarNavConfig,
     settings.docCode,
     settings.docVersion,
@@ -252,6 +257,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
     draftCloseBehavior !== settings.closeBehavior ||
     draftCompactToolbar !== (settings.compactToolbar !== false) ||
     draftShowImportButton !== Boolean(settings.showImportButton) ||
+    draftExpandCompliancePanel !== settings.expandCompliancePanel ||
     !areSidebarConfigsEqual(draftSidebarConfig, persistedSidebarConfig);
 
   const headerFieldsDirty =
@@ -280,6 +286,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
     setDraftCloseBehavior(settings.closeBehavior);
     setDraftCompactToolbar(settings.compactToolbar !== false);
     setDraftShowImportButton(Boolean(settings.showImportButton));
+    setDraftExpandCompliancePanel(settings.expandCompliancePanel);
     setDraftSidebarConfig(parseSidebarNavConfig(settings.sidebarNavConfig));
     setDocCode(settings.docCode);
     setDocVersion(settings.docVersion);
@@ -329,6 +336,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
       }
       if (draftShowImportButton !== Boolean(settings.showImportButton)) {
         prefPatch.showImportButton = draftShowImportButton;
+      }
+      if (draftExpandCompliancePanel !== settings.expandCompliancePanel) {
+        prefPatch.expandCompliancePanel = draftExpandCompliancePanel;
       }
       if (!areSidebarConfigsEqual(draftSidebarConfig, persistedSidebarConfig)) {
         prefPatch.sidebarNavConfig = serializeSidebarNavConfig(draftSidebarConfig);
@@ -401,6 +411,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
         closeBehavior: "ask",
         compactToolbar: true,
         showImportButton: false,
+        expandCompliancePanel: false,
         sidebarNavConfig: "",
       });
       setDraftSidebarConfig(getDefaultSidebarNavConfig());
@@ -985,6 +996,21 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
               <PrecisionSwitch
                 checked={draftShowImportButton}
                 onChange={setDraftShowImportButton}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                  {t("展开综合面板", "Expand Compliance Panel")}
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {t("侧边栏展开时显示完整合规率面板，关闭后显示圆环。", "Show the full compliance panel in the expanded sidebar. Turn off to use the ring.")}
+                </p>
+              </div>
+              <PrecisionSwitch
+                checked={draftExpandCompliancePanel}
+                onChange={setDraftExpandCompliancePanel}
+                ariaLabel={t("展开综合面板", "Expand Compliance Panel")}
               />
             </div>
           </div>

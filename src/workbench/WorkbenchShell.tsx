@@ -201,7 +201,7 @@ export const WorkbenchShell: React.FC<WorkbenchShellProps> = ({
 
       {/* Compact contextual header bar when a tool is active */}
       {visible && activeTool && (
-        <div className="h-9 px-3 border-b border-zinc-200/85 dark:border-white/[0.08] bg-[#f8f9fa] dark:bg-[#0d0d11] flex items-center justify-between gap-3 shrink-0 select-none">
+        <div className="h-9 px-3 border-b border-zinc-200/85 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0 select-none">
           <div className="flex items-center gap-2 min-w-0">
             <motion.button
               type="button"

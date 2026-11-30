@@ -1234,7 +1234,7 @@ export const AppLockOverlay: React.FC<AppLockOverlayProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.28, ease: EASE_PRECISION }}
-          className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h,0px)] z-[100] bg-[#f4f5f8]/[0.86] dark:bg-[#09090b]/[0.88] backdrop-blur-2xl flex flex-col items-center justify-center p-6 select-none no-print overflow-hidden"
+          className="fixed inset-0 z-[100] bg-[#f4f5f8]/[0.86] dark:bg-[#09090b]/[0.88] backdrop-blur-2xl flex flex-col items-center justify-center px-6 pb-6 pt-[calc(1.5rem+var(--titlebar-h,0px))] select-none no-print overflow-hidden"
         >
           {/* Adaptive Architectural Grid */}
           <div className="absolute inset-0 bg-precision-grid-light dark:bg-precision-grid pointer-events-none" />
@@ -1260,7 +1260,7 @@ export const AppLockOverlay: React.FC<AppLockOverlayProps> = ({
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.05, duration: 0.3 }}
-            className="absolute top-6 inset-x-0 flex justify-center pointer-events-none"
+            className="absolute top-[calc(1.5rem+var(--titlebar-h,0px))] inset-x-0 flex justify-center pointer-events-none"
           >
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/80 dark:bg-white/[0.05] border border-zinc-200/90 dark:border-white/[0.09] shadow-hairline text-[11.5px] text-zinc-600 dark:text-zinc-300 transition-colors">
               <span

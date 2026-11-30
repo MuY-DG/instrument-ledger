@@ -264,6 +264,7 @@ pub fn run() {
             commands::unlock_app_with_admin,
             commands::perform_close_action,
             commands::set_close_behavior,
+            commands::set_auto_check_updates,
             commands::update_appearance_preferences,
             commands::add_custom_app_icon,
             commands::delete_custom_app_icon,

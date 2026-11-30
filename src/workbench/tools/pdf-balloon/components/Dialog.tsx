@@ -1,6 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+
+export const FolioDialogContext = createContext({ active: true, hostOverlayOpen: false });
+
 export function Dialog({
   title,
   onClose,
@@ -18,15 +22,20 @@ export function Dialog({
   descriptionId?: string;
   closeDisabled?: boolean;
 }) {
+  const { active, hostOverlayOpen } = useContext(FolioDialogContext);
   const dialog = useRef<HTMLDivElement>(null),
-    close = useRef(onClose);
+    close = useRef(onClose),
+    hostOverlay = useRef(hostOverlayOpen);
   close.current = onClose;
+  hostOverlay.current = hostOverlayOpen;
   useEffect(() => {
+    if (!active) return;
     const previous = document.activeElement as HTMLElement | null;
     const el = dialog.current;
     const first = el?.querySelector<HTMLElement>(initialFocus ?? 'input,select,button');
     first?.focus();
     const key = (e: KeyboardEvent) => {
+      if (hostOverlay.current) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -52,14 +61,15 @@ export function Dialog({
       document.removeEventListener('keydown', key, true);
       previous?.focus();
     };
-  }, [initialFocus]);
-  return (
+  }, [active, initialFocus]);
+  if (!active) return null;
+  return createPortal(
     <div
-      className="dialog-backdrop"
-      onPointerDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className="folio-workbench app folio-dialog-layer no-print"
     >
+    <div className="dialog-backdrop" onPointerDown={(e) => {
+      if (e.target === e.currentTarget) onClose();
+    }}>
       <div
         className={`dialog ${className}`}
         ref={dialog}
@@ -78,5 +88,7 @@ export function Dialog({
         {children}
       </div>
     </div>
+    </div>,
+    document.body,
   );
 }

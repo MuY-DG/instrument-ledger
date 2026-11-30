@@ -322,7 +322,7 @@ export const InstrumentDrawer: React.FC<InstrumentDrawerProps> = ({
       {openDrawer && (
         <motion.div
           {...BACKDROP_MOTION}
-          className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h,0px)] z-40 bg-slate-900/30 dark:bg-black/65 backdrop-blur-[4px] flex justify-end no-print"
+          className="fixed inset-0 z-40 bg-slate-900/30 dark:bg-black/65 backdrop-blur-[4px] flex justify-end no-print"
           onClick={onClose}
         >
           <motion.div
@@ -330,11 +330,11 @@ export const InstrumentDrawer: React.FC<InstrumentDrawerProps> = ({
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: "100%", opacity: 0.96 }}
             transition={SPRING_SMOOTH}
-            className="w-full max-w-2xl bg-white dark:bg-[#111114] h-full shadow-modal-light dark:shadow-2xl border-l border-zinc-200/90 dark:border-white/[0.08] flex flex-col"
+            className="w-full max-w-2xl bg-white dark:bg-[#111114] h-full pt-[var(--titlebar-h,0px)] shadow-modal-light dark:shadow-2xl border-l border-zinc-200/90 dark:border-white/[0.08] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between bg-zinc-50/70 dark:bg-white/[0.02]">
+            <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between">
               <h2 className="text-sm font-semibold text-zinc-950 dark:text-white tracking-tight">
                 {mode === "create"
                   ? t("新增设备", "Add Equipment")

@@ -4992,7 +4992,7 @@
   isolation: isolate;
 }
 
-/* Keep overlays scoped inside the PDF tool pane so the host sidebar, ⌘K, and ⌘L stay accessible */
+/* Keep tool loading and file drops inside the PDF pane. */
 .folio-workbench .folio-loading,
 .folio-workbench .dialog-backdrop,
 .folio-workbench .file-drop-overlay {
@@ -5006,6 +5006,21 @@
 
 .folio-workbench .dialog-backdrop {
   z-index: 50;
+}
+
+.folio-workbench.app.folio-dialog-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  background: transparent;
+}
+
+.folio-workbench.app.folio-dialog-layer .dialog-backdrop {
+  padding-top: calc(16px + var(--titlebar-h, 0px));
+}
+
+.folio-workbench.app.folio-dialog-layer .dialog-backdrop:has(> .recent-picker) {
+  padding-top: max(clamp(20px, 8vh, 88px), calc(16px + var(--titlebar-h, 0px)));
 }
 
 .folio-workbench .file-drop-overlay {

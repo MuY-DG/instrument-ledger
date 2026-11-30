@@ -1,5 +1,6 @@
 import React from "react";
 import { FileSpreadsheet, Grid3X3, Table2, X } from "lucide-react";
+import { ModalShell } from "@/components/ui/MotionPrimitives";
 import type {
   ImportedColumnOption,
   ImportedMatrixOption,
@@ -22,21 +23,20 @@ export const ImportPreviewModal: React.FC<ImportPreviewModalProps> = ({
   if (!preview) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-[160] bg-zinc-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-      onClick={onClose}
+    <ModalShell
+      open
+      onClose={onClose}
+      zIndexClass="z-[35]"
+      ariaLabelledBy="spc-import-preview-title"
+      panelClassName="w-full max-w-2xl flex flex-col"
     >
-      <div
-        className="w-full max-w-2xl rounded-2xl border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-[#131317] shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="px-5 py-3.5 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="h-8 w-8 rounded-lg bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
               <FileSpreadsheet className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-xs font-semibold text-zinc-950 dark:text-white truncate">
+              <h3 id="spc-import-preview-title" className="text-xs font-semibold text-zinc-950 dark:text-white truncate">
                 选择要分析的实测数据列 · {preview.fileName}
               </h3>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -129,7 +129,6 @@ export const ImportPreviewModal: React.FC<ImportPreviewModalProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

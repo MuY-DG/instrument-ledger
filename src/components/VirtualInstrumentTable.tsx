@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { calTypeLabel, type InstrumentStatusInfo } from "@/lib/status";
 import { getThresholdVisuals } from "@/lib/thresholdColors";
 import { cn } from "@/lib/utils";
+import { InfoTip } from "@/components/InfoTip";
 import { LocationThumb } from "@/components/LocationThumb";
 import { StatusBadge } from "@/components/StatusBadge";
 import { PrecisionCheckbox } from "@/components/ui/FormControls";
@@ -655,8 +656,15 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
             <div role="columnheader" className="py-2.5 px-3">
               {t("上次校验 / 周期", "Last Cal / Cycle")}
             </div>
-            <div role="columnheader" className="py-2.5 px-3">
+            <div role="columnheader" className="flex items-center gap-1.5 py-2.5 px-3">
               {t("下次校验", "Next Cal")}
+              <InfoTip
+                placement="bottom"
+                content={t(
+                  "下次校验日期自动按「上次校验 + 周期(月) - 1天」计算",
+                  "Next calibration date is calculated as: Last Cal Date + Cycle (months) − 1 day"
+                )}
+              />
             </div>
             <div role="columnheader" className="py-2.5 px-3">
               {t("效期状态", "Status")}

@@ -34,7 +34,6 @@ interface SyncBannerToastProps {
   status: SyncStatusResult | null;
   syncing: boolean;
   progress: SyncProgressEvent | null;
-  offsetForUpdateBanner?: boolean;
   onPullNow: () => void;
   onOpenConflict: () => void;
   onOpenSettings: () => void;
@@ -46,7 +45,6 @@ export const SyncBannerToast: React.FC<SyncBannerToastProps> = ({
   status,
   syncing,
   progress,
-  offsetForUpdateBanner = false,
   onPullNow,
   onOpenConflict,
   onOpenSettings,
@@ -69,12 +67,7 @@ export const SyncBannerToast: React.FC<SyncBannerToastProps> = ({
           animate={{ opacity: 1, x: 0, scale: 1 }}
           exit={{ opacity: 0, x: 112, scale: 0.98 }}
           transition={{ type: "spring", stiffness: 360, damping: 32 }}
-          className={cn(
-            "fixed right-5 z-40 w-[364px] max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-200/90 dark:border-white/[0.12] bg-white dark:bg-zinc-900 shadow-modal-light dark:shadow-elevated overflow-hidden no-print",
-            offsetForUpdateBanner
-              ? "top-[calc(var(--titlebar-h,0px)+16.5rem)]"
-              : "top-[calc(var(--titlebar-h,0px)+4rem)]"
-          )}
+          className="fixed right-5 top-[calc(var(--titlebar-h,0px)+4rem)] z-40 w-[364px] max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-200/90 dark:border-white/[0.12] bg-white dark:bg-zinc-900 shadow-modal-light dark:shadow-elevated overflow-hidden no-print"
           role="status"
           aria-live="polite"
         >

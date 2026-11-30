@@ -9,6 +9,7 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { AnimatePresence, motion } from "motion/react";
 import { Toaster, toast } from "sonner";
 import {
@@ -16,8 +17,7 @@ import {
   CalendarClock,
   Check,
   ChevronDown,
-  ChevronRight,
-  CloudDownload,
+  Cloud,
   Download,
   Eye,
   FileSpreadsheet,
@@ -27,11 +27,9 @@ import {
   Loader2,
   Lock,
   LogIn,
-  LogOut,
   Plus,
   Printer,
   Search,
-  Settings,
   SlidersHorizontal,
   Upload,
   Wrench,
@@ -74,7 +72,6 @@ import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
 import { ImportModal } from "@/components/ImportModal";
 import { PrintLedgerView } from "@/components/PrintLedgerView";
 import { CommandPalette } from "@/components/CommandPalette";
-import { UpdateBannerToast } from "@/components/UpdateBannerToast";
 import { SyncBannerToast, SyncConflictModal } from "@/components/SyncOverlay";
 import { ExpiryAlertModal } from "@/components/ExpiryAlertModal";
 import { ConfirmDialogHost, confirmDialog } from "@/components/ConfirmDialog";
@@ -85,11 +82,11 @@ import {
   SPRING_SMOOTH,
   SPRING_SNAPPY,
   TAP_SCALE,
-  TAP_SCALE_ICON,
   TAP_SCALE_SUBTLE,
 } from "@/lib/motion";
 import { SlidingNumber } from "@/components/ui/MotionPrimitives";
 import { PrecisionSelect, SearchField } from "@/components/ui/FormControls";
+import { SidebarAccountMenu } from "@/components/SidebarAccountMenu";
 import { ComplianceMeterCard } from "@/components/ComplianceMeterCard";
 import {
   MorphTooltip,
@@ -97,20 +94,15 @@ import {
 } from "@/components/ui/MorphTooltip";
 import {
   AnimatedBellIcon,
-  KeycapBadge,
   useActionStatus,
 } from "@/components/ui/InteractiveControls";
 import {
-  LIGHT_TONE_MESH_IDS,
-  isGrainMeshId,
   loadAccountBg,
   saveAccountBg,
   type AccountBgId,
 } from "@/lib/accountBackgrounds";
-import { SilkFlowCanvas } from "@/components/ui/SilkFlowCanvas";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  getNextThemePreference,
   getSystemTheme,
   isTauriEnvironment,
   resolveEffectiveTheme,
@@ -120,11 +112,8 @@ import {
   type ThemeMode,
   type ThemePreference,
 } from "@/lib/themeTransition";
-import {
-  ThemeStatusCapsule,
-  ThemeSwitcherButton,
-} from "@/components/ui/ThemeSwitcherButton";
-import { WindowTitleBar } from "@/components/ui/WindowTitleBar";
+import { ThemeStatusCapsule, ThemeSwitcherButton } from "@/components/ui/ThemeSwitcherButton";
+import { WindowActionButton, WindowTitleBar } from "@/components/ui/WindowTitleBar";
 import {
   I18nProvider,
   getStoredUiLanguage,
@@ -182,6 +171,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   customAppIcons: [],
   compactToolbar: true,
   showImportButton: false,
+  expandCompliancePanel: false,
   sidebarNavConfig: "",
   keepAdminSession: true,
   adminSessionDays: 7,
@@ -195,6 +185,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   docSubtitle:
     "The management record and plan of monitoring and measuring equipment",
   weeklyNotice: "定期核查监视与测量设备校准有效期，确保量值溯源准确可靠",
+  autoCheckUpdates: true,
   githubRepo: "",
   updateProxyUrl: "",
   companyLogoPath: "",
@@ -490,10 +481,10 @@ export default function App() {
 
   // Silent startup & in-app auto-updater state
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
-  const [updatePopupOpen, setUpdatePopupOpen] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
   const startupUpdateCheckedRef = useRef(false);
+  const manualUpdateResultRef = useRef(0);
 
   // S3-compatible cloud sync state (manual button + startup check)
   const [syncConfig, setSyncConfig] = useState<SyncConfigView | null>(null);
@@ -703,8 +694,7 @@ export default function App() {
 
   const handleCycleTheme = useCallback(
     (triggerEl?: HTMLElement | null) => {
-      const nextPref = getNextThemePreference(themePreferenceRef.current);
-      handleSelectThemePreference(nextPref, triggerEl);
+      handleSelectThemePreference(themeRef.current === "dark" ? "light" : "dark", triggerEl);
     },
     [handleSelectThemePreference]
   );
@@ -1133,18 +1123,21 @@ export default function App() {
       startupUpdateCheckedRef.current ||
       booting ||
       !auth.isInitialized ||
-      auth.isLocked
+      auth.isLocked ||
+      !settings.autoCheckUpdates
     ) {
       return;
     }
-    startupUpdateCheckedRef.current = true;
+    let active = true;
     const timer = window.setTimeout(() => {
+      if (startupUpdateCheckedRef.current) return;
+      startupUpdateCheckedRef.current = true;
+      const manualResult = manualUpdateResultRef.current;
       api
         .checkForUpdates()
         .then((res) => {
-          if (res.hasUpdate) {
+          if (active && res.hasUpdate && manualUpdateResultRef.current === manualResult) {
             setAvailableUpdate(res);
-            setUpdatePopupOpen(true);
           }
         })
         .catch(() => {
@@ -1152,8 +1145,11 @@ export default function App() {
         });
     }, 1500);
 
-    return () => window.clearTimeout(timer);
-  }, [booting, auth.isInitialized, auth.isLocked]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [booting, auth.isInitialized, auth.isLocked, settings.autoCheckUpdates]);
 
   const handleInstallUpdate = useCallback(
     async (repoOverride?: string, proxyOverride?: string) => {
@@ -1730,7 +1726,7 @@ export default function App() {
     lastSelectedIdRef.current = null;
     setReportInstrument(null);
     setLightboxState(null);
-    setUpdatePopupOpen(false);
+    setAvailableUpdate(null);
     setSyncConfig(null);
     setSyncStatus(null);
     setSyncBannerOpen(false);
@@ -1805,6 +1801,17 @@ export default function App() {
     } catch (err) {
       notify(String(err), "error");
     }
+  };
+
+  const handleOpenFeedback = () => {
+    const feedbackUrl = "https://github.com/MuY-DG/instrument-ledger/issues";
+    if (!isTauriEnvironment()) {
+      window.open(feedbackUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+    void openUrl(feedbackUrl).catch((err) => {
+      notify(`${t("无法打开意见反馈", "Could not open feedback")}: ${String(err)}`, "error");
+    });
   };
 
   const handleDisableAppLock = async () => {
@@ -2199,18 +2206,18 @@ export default function App() {
     setImportModalOpen(true);
   };
 
-  // Top-left Titlebar Cloud Sync summary & action
   const syncReady = Boolean(syncConfig?.configured && syncConfig?.enabled);
-  const syncHasPassphraseError = Boolean(syncStatus?.passphraseError);
+  const syncHasError = Boolean(syncStatus?.passphraseError);
+  const syncNeedsAttention = syncHasError || syncStatus?.state === "conflict";
+  const syncRemoteAhead = syncStatus?.state === "remote_ahead";
   const syncTooltip = syncing
     ? t("正在与 S3 云端同步...", "Syncing with S3 cloud...")
     : !syncReady
       ? t("配置 S3 兼容云端同步", "Configure S3 Cloud Sync")
-      : syncStatus?.passphraseError ||
-        syncStatus?.summary ||
+      : syncStatus?.passphraseError || syncStatus?.summary ||
         t("点击立即与 S3 云端同步", "Click to sync with S3 cloud");
   const handleTitleBarSyncClick = () => {
-    if (!syncReady || syncHasPassphraseError) {
+    if (!syncReady || syncHasError) {
       openSettingsTab("sync");
     } else if (syncStatus?.state === "conflict") {
       setSyncConflictOpen(true);
@@ -2218,6 +2225,15 @@ export default function App() {
       handleSyncNow();
     }
   };
+  const syncTone = syncNeedsAttention
+    ? "bg-rose-500"
+    : syncRemoteAhead
+      ? "bg-sky-500 animate-pulse"
+      : syncStatus?.state === "local_ahead"
+        ? "bg-amber-500"
+        : syncStatus?.state === "up_to_date"
+          ? "bg-emerald-500"
+          : "bg-zinc-400";
 
   const resetAllFilters = () => {
     setStatusFilter("all");
@@ -2269,7 +2285,7 @@ export default function App() {
   if (booting) {
     return (
       <I18nProvider language={uiLanguage}>
-        <div className="h-screen w-screen bg-[#f4f5f7] dark:bg-[#121318] flex flex-col">
+        <div className="h-screen w-screen bg-white dark:bg-[#09090b] flex flex-col">
           <WindowTitleBar hideActions uiZoom={effectiveUiZoom} />
           <div className="flex-1 flex items-center justify-center">
             <div className="h-10 w-10 rounded-2xl bg-white dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] shadow-tactile flex items-center justify-center animate-pulse">
@@ -2285,22 +2301,74 @@ export default function App() {
   return (
     <I18nProvider language={uiLanguage}>
     <MorphTooltipProvider>
-    <div className="h-screen w-screen overflow-hidden bg-[#f4f5f7] dark:bg-[#121318] text-zinc-950 dark:text-zinc-50 flex flex-col">
-      {/* Seamless Unified Top Chrome Bar (No Title, No Dividing Border, Sidebar Toggle + Search + Cloud Sync Icons) */}
+    <div className="h-screen w-screen overflow-hidden bg-white dark:bg-[#09090b] text-zinc-950 dark:text-zinc-50 flex flex-col">
       <WindowTitleBar
         minimalDragOnly={!auth.isInitialized}
         hideActions={auth.isLocked || onboardingPreviewOpen}
+        blockActions={hostOverlayOpen}
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebar={toggleSidebar}
-        onOpenSearch={() => setCommandOpen(true)}
-        showSync={auth.isAdmin}
-        syncing={syncing}
-        syncReady={syncReady}
-        syncState={syncStatus?.state ?? null}
-        syncHasPassphraseError={syncHasPassphraseError}
-        syncTooltip={syncTooltip}
-        onSyncClick={handleTitleBarSyncClick}
         uiZoom={effectiveUiZoom}
+        rightActions={
+          <>
+            <ThemeSwitcherButton
+              theme={theme}
+              disabled={hostOverlayOpen}
+              buttonRef={themeToggleBtnRef}
+              onCycleTheme={handleCycleTheme}
+            />
+            <WindowActionButton
+              label={t("快速检索", "Quick Search")}
+              disabled={hostOverlayOpen}
+              onClick={() => setCommandOpen(true)}
+            >
+              <Search className="size-[15px]" />
+            </WindowActionButton>
+            {auth.isAdmin && (
+              <WindowActionButton
+                label={t("云端同步", "Cloud Sync")}
+                tooltip={syncTooltip}
+                disabled={hostOverlayOpen || syncing}
+                tooltipDisabled={hostOverlayOpen}
+                onClick={handleTitleBarSyncClick}
+              >
+                {syncing ? (
+                  <Loader2 className="size-[15px] animate-spin text-indigo-500" />
+                ) : (
+                  <Cloud className={cn(
+                    "size-[15px]",
+                    syncNeedsAttention ? "text-rose-500"
+                      : syncRemoteAhead ? "text-sky-500"
+                        : syncReady && "text-indigo-500 dark:text-indigo-400"
+                  )} />
+                )}
+                {syncReady && !syncing && (
+                  <span aria-hidden="true" className={cn(
+                    "absolute right-1 top-1 size-1.5 rounded-full ring-[1.5px] ring-white dark:ring-[#09090b]",
+                    syncTone
+                  )} />
+                )}
+              </WindowActionButton>
+            )}
+            <WindowActionButton
+              label={t("锁定应用", "Lock App")}
+              tooltip={auth.appLockEnabled ? t("立即锁定应用", "Lock App Now") : t("设置应用锁", "Set Up App Lock")}
+              disabled={hostOverlayOpen}
+              onClick={handleLock}
+            >
+              <Lock className="size-[15px]" />
+            </WindowActionButton>
+            {!auth.isAdmin && (
+              <WindowActionButton
+                label={t("管理员登录", "Admin Sign In")}
+                disabled={hostOverlayOpen}
+                onClick={() => setLoginModalOpen(true)}
+              >
+                <LogIn className="size-[15px]" />
+              </WindowActionButton>
+            )}
+          </>
+        }
       />
 
       {/* First-Launch Intro Animation & Gradual Account Setup (or Settings Preview) */}
@@ -2805,7 +2873,7 @@ export default function App() {
 
             {/* Interactive Expandable Compliance Meter (Storage Meter style) */}
             <ComplianceMeterCard
-              collapsed={sidebarCollapsed}
+              collapsed={sidebarCollapsed || !settings.expandCompliancePanel}
               controlled={stats.controlled}
               compliancePct={stats.compliancePct}
               valid={stats.valid}
@@ -2815,400 +2883,22 @@ export default function App() {
               onFilterExpiry={handleSelectExpiryFilter}
             />
 
-            {/* Sidebar Bottom Account & Utility Rail */}
-            <div
-              className={cn(
-                "border-t border-zinc-200/80 dark:border-white/[0.07] space-y-2",
-                sidebarCollapsed ? "p-2 flex flex-col items-center" : "p-3"
-              )}
-            >
-              {sidebarCollapsed ? (
-                <>
-                  {auth.isAdmin ? (
-                    <MorphTooltip
-                      placement="right"
-                      content={auth.username}
-                    >
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={() => openSettingsTab("account")}
-                        className={cn(
-                          "relative h-9 w-9 rounded-full border shadow-tactile flex items-center justify-center overflow-hidden",
-                          !avatarDataUrl && isGrainMeshId(accountBg)
-                            ? "border-black/10 dark:border-white/15"
-                            : "bg-white dark:bg-white/[0.05] border-zinc-200/85 dark:border-white/[0.08]"
-                        )}
-                      >
-                        {!avatarDataUrl && isGrainMeshId(accountBg) && (
-                          <SilkFlowCanvas
-                            paletteId={accountBg}
-                            paused={auth.isLocked || onboardingPreviewOpen}
-                          />
-                        )}
-                        {avatarDataUrl ? (
-                          <img
-                            src={avatarDataUrl}
-                            alt="头像"
-                            className="relative z-10 h-full w-full object-cover"
-                          />
-                        ) : (
-                          <span
-                            className={cn(
-                              "relative z-10 text-xs font-semibold uppercase",
-                              isGrainMeshId(accountBg)
-                                ? LIGHT_TONE_MESH_IDS.has(accountBg)
-                                  ? "text-zinc-950 drop-shadow-[0_1px_1px_rgba(255,255,255,0.45)]"
-                                  : "text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.35)]"
-                                : "text-emerald-700 dark:text-emerald-400"
-                            )}
-                          >
-                            {auth.username.slice(0, 1) || "A"}
-                          </span>
-                        )}
-                      </motion.button>
-                    </MorphTooltip>
-                  ) : (
-                    <MorphTooltip placement="right" content="管理员登录">
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={() => setLoginModalOpen(true)}
-                        className="h-9 w-9 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 flex items-center justify-center shadow-tactile-primary transition-colors"
-                      >
-                        <LogIn className="h-3.5 w-3.5" />
-                      </motion.button>
-                    </MorphTooltip>
-                  )}
-
-                  <div className="flex flex-col items-center gap-1 w-full">
-                    <MorphTooltip
-                      placement="right"
-                      content={
-                        auth.appLockEnabled
-                          ? "立即锁定应用 (⌘L)"
-                          : "开启并设置独立应用锁 (⌘L)"
-                      }
-                    >
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={handleLock}
-                        className="relative h-8 w-9 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors"
-                      >
-                        <Lock className="h-3.5 w-3.5" />
-                        {auth.appLockEnabled && (
-                          <span className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400" />
-                        )}
-                      </motion.button>
-                    </MorphTooltip>
-
-                    <MorphTooltip
-                      placement="right"
-                      content={t("设置", "Settings")}
-                    >
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={() => openSettingsTab("appearance")}
-                        className="h-8 w-9 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors"
-                      >
-                        <Settings className="h-3.5 w-3.5" />
-                      </motion.button>
-                    </MorphTooltip>
-
-                    <MorphTooltip
-                      placement="right"
-                      content={
-                        availableUpdate?.hasUpdate
-                          ? t(
-                              `发现新版本 v${availableUpdate.latestVersion}，点击查看`,
-                              `New version v${availableUpdate.latestVersion} available`
-                            )
-                          : t("检查软件更新", "Check for Updates")
-                      }
-                    >
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={() =>
-                          availableUpdate?.hasUpdate
-                            ? setUpdatePopupOpen((v) => !v)
-                            : openSettingsTab("update")
-                        }
-                        className="relative h-8 w-9 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors"
-                      >
-                        <CloudDownload className="h-3.5 w-3.5" />
-                        {availableUpdate?.hasUpdate && (
-                          <span className="absolute top-1 right-1.5 flex h-2 w-2">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-                            <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500 ring-2 ring-zinc-50 dark:ring-[#0c0c0f]" />
-                          </span>
-                        )}
-                      </motion.button>
-                    </MorphTooltip>
-
-                    <ThemeSwitcherButton
-                      preference={themePreference}
-                      collapsed={true}
-                      buttonRef={themeToggleBtnRef}
-                      onCycleTheme={handleCycleTheme}
-                    />
-                  </div>
-                </>
-              ) : (
-                <>
-                  {auth.isAdmin ? (() => {
-                    const useSilk = isGrainMeshId(accountBg);
-                    const isLightSilk = useSilk && LIGHT_TONE_MESH_IDS.has(accountBg);
-                    return (
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => openSettingsTab("account")}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            openSettingsTab("account");
-                          }
-                        }}
-                        title="账号与背景设置"
-                        className={cn(
-                          "btn-tactile group relative overflow-hidden px-2.5 py-2 rounded-xl border flex items-center justify-between gap-2 cursor-pointer",
-                          useSilk
-                            ? isLightSilk
-                              ? "border-black/[0.08] dark:border-white/20 shadow-[0_2px_8px_-2px_rgba(15,23,42,0.12),inset_0_1px_0_rgba(255,255,255,0.45)]"
-                              : "border-black/10 dark:border-white/15 shadow-[0_2px_10px_-2px_rgba(15,23,42,0.2),inset_0_1px_0_rgba(255,255,255,0.28)]"
-                            : "bg-white hover:bg-zinc-50/90 dark:bg-white/[0.04] dark:hover:bg-white/[0.07] border-zinc-200/85 dark:border-white/[0.08] shadow-tactile"
-                        )}
-                      >
-                        {/* Flowing post-Netflix liquid-silk background matching onboarding */}
-                        {useSilk && (
-                          <>
-                            <SilkFlowCanvas
-                              paletteId={accountBg}
-                              paused={auth.isLocked || onboardingPreviewOpen}
-                            />
-                            <span
-                              aria-hidden="true"
-                              className={cn(
-                                "pointer-events-none absolute inset-0 transition-opacity duration-200",
-                                isLightSilk
-                                  ? "bg-gradient-to-r from-white/25 via-white/10 to-white/22 group-hover:opacity-80"
-                                  : "bg-gradient-to-r from-black/24 via-black/12 to-black/22 group-hover:opacity-80"
-                              )}
-                            />
-                          </>
-                        )}
-                        <div className="relative z-10 flex items-center gap-2 min-w-0">
-                          {avatarDataUrl ? (
-                            <img
-                              src={avatarDataUrl}
-                              alt="头像"
-                              className="h-7 w-7 rounded-full object-cover border border-white/80 dark:border-white/25 shadow-sm shrink-0"
-                            />
-                          ) : (
-                            <div
-                              className={cn(
-                                "h-7 w-7 rounded-full flex items-center justify-center text-[11px] font-semibold uppercase shrink-0",
-                                useSilk
-                                  ? isLightSilk
-                                    ? "bg-white/60 backdrop-blur-md text-zinc-900 ring-1 ring-white/80 shadow-sm"
-                                    : "bg-white/20 backdrop-blur-md text-white ring-1 ring-white/45 shadow-sm [text-shadow:0_1px_2px_rgba(0,0,0,0.28)]"
-                                  : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
-                              )}
-                            >
-                              {auth.username.slice(0, 1) || "A"}
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <div
-                              className={cn(
-                                "text-xs font-medium truncate",
-                                useSilk
-                                  ? isLightSilk
-                                    ? "text-zinc-950 font-semibold [text-shadow:0_1px_1px_rgba(255,255,255,0.45)]"
-                                    : "text-white font-semibold [text-shadow:0_1px_2px_rgba(0,0,0,0.3)]"
-                                  : "text-zinc-900 dark:text-zinc-100"
-                              )}
-                            >
-                              {auth.username}
-                            </div>
-                          </div>
-                        </div>
-                        <MorphTooltip content="退出登录" placement="top">
-                          <motion.button
-                            type="button"
-                            whileTap={TAP_SCALE_ICON}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleLogout();
-                            }}
-                            className={cn(
-                              "relative z-10 p-1.5 rounded-lg transition",
-                              useSilk
-                                ? isLightSilk
-                                  ? "text-zinc-800/80 hover:text-zinc-950 hover:bg-black/[0.08]"
-                                  : "text-white/85 hover:text-white hover:bg-black/20"
-                                : "text-zinc-500 hover:text-zinc-800 dark:text-zinc-300 dark:hover:text-white hover:bg-white/70 dark:hover:bg-white/[0.1]"
-                            )}
-                            aria-label="退出登录"
-                          >
-                            <LogOut className="h-3.5 w-3.5" />
-                          </motion.button>
-                        </MorphTooltip>
-                      </div>
-                    );
-                  })() : (
-                    <motion.button
-                      type="button"
-                      whileTap={TAP_SCALE}
-                      transition={SPRING_SNAPPY}
-                      onClick={() => setLoginModalOpen(true)}
-                      className="btn-sheen w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-medium inline-flex items-center justify-center gap-1.5 shadow-tactile-primary transition-colors"
-                    >
-                      <LogIn className="h-3.5 w-3.5" />
-                      <span>{t("管理员登录", "Admin Sign In")}</span>
-                    </motion.button>
-                  )}
-
-                  {/* Compact Sidebar Update Banner when New Version is Available */}
-                  <AnimatePresence>
-                    {availableUpdate?.hasUpdate && (
-                      <motion.button
-                        key="sidebar-update-banner"
-                        type="button"
-                        initial={{ opacity: 0, y: 6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: 6 }}
-                        whileTap={TAP_SCALE_SUBTLE}
-                        onClick={() => setUpdatePopupOpen(true)}
-                        className="w-full px-2.5 py-2 rounded-xl bg-white hover:bg-zinc-50 dark:bg-white/[0.06] dark:hover:bg-white/[0.1] border border-zinc-200/90 dark:border-white/[0.1] shadow-tactile flex items-center justify-between gap-2 text-left transition"
-                        title={t("点击查看并一键安装新版本", "View and install update")}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className="relative flex h-2 w-2 shrink-0">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-                            <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500" />
-                          </span>
-                          <span className="text-[11.5px] font-medium text-zinc-800 dark:text-zinc-100 truncate">
-                            {t("新版本 ", "Update ")}
-                            <span className="font-mono font-semibold text-zinc-950 dark:text-white">
-                              v{availableUpdate.latestVersion}
-                            </span>
-                          </span>
-                        </span>
-                        <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-sky-600 dark:text-sky-400 shrink-0">
-                          <span>{updatingApp ? t("更新中", "Updating") : t("更新", "Install")}</span>
-                          <ChevronRight className="h-3 w-3" />
-                        </span>
-                      </motion.button>
-                    )}
-                  </AnimatePresence>
-
-                  {/* Compact Utility Controls with Shared Morphing Tooltip */}
-                  <div className="grid grid-cols-4 gap-1">
-                    <MorphTooltip
-                      placement="top"
-                      className="w-full"
-                      content={
-                        auth.appLockEnabled
-                          ? t("立即锁定应用 (⌘L)", "Lock App Now (⌘L)")
-                          : t("开启并设置独立应用锁 (⌘L)", "Set Up App Lock (⌘L)")
-                      }
-                    >
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={handleLock}
-                        aria-label={t("锁定应用", "Lock App")}
-                        className="relative w-full py-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors"
-                      >
-                        <Lock className="h-3.5 w-3.5" />
-                        {auth.appLockEnabled && (
-                          <span className="absolute top-1.5 right-3 h-1.5 w-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400" />
-                        )}
-                      </motion.button>
-                    </MorphTooltip>
-
-                    <MorphTooltip
-                      placement="top"
-                      className="w-full"
-                      content={t("设置", "Settings")}
-                    >
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={() => openSettingsTab("appearance")}
-                        aria-label={t("设置", "Settings")}
-                        className="w-full py-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors"
-                      >
-                        <Settings className="h-3.5 w-3.5" />
-                      </motion.button>
-                    </MorphTooltip>
-
-                    <MorphTooltip
-                      placement="top"
-                      className="w-full"
-                      content={
-                        availableUpdate?.hasUpdate
-                          ? t(
-                              `发现新版本 v${availableUpdate.latestVersion}，点击查看`,
-                              `New version v${availableUpdate.latestVersion} available`
-                            )
-                          : t("检查软件更新", "Check for Updates")
-                      }
-                    >
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE_ICON}
-                        transition={SPRING_SNAPPY}
-                        onClick={() =>
-                          availableUpdate?.hasUpdate
-                            ? setUpdatePopupOpen((v) => !v)
-                            : openSettingsTab("update")
-                        }
-                        aria-label={t("检查更新", "Check for Updates")}
-                        className="relative w-full py-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors"
-                      >
-                        <CloudDownload className="h-3.5 w-3.5" />
-                        {availableUpdate?.hasUpdate && (
-                          <span className="absolute top-1 right-2.5 flex h-2 w-2">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-                            <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-500 ring-2 ring-[#f4f5f7] dark:ring-[#121318]" />
-                          </span>
-                        )}
-                      </motion.button>
-                    </MorphTooltip>
-
-                    <ThemeSwitcherButton
-                      preference={themePreference}
-                      collapsed={false}
-                      buttonRef={themeToggleBtnRef}
-                      onCycleTheme={handleCycleTheme}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
+            <SidebarAccountMenu
+              collapsed={sidebarCollapsed}
+              disabled={hostOverlayOpen}
+              username={auth.isAdmin ? auth.username : undefined}
+              avatarUrl={auth.isAdmin ? avatarDataUrl : ""}
+              accountBg={accountBg}
+              hasUpdate={Boolean(availableUpdate?.hasUpdate)}
+              onSettings={() => openSettingsTab("appearance")}
+              onFeedback={handleOpenFeedback}
+              onSignOut={handleLogout}
+              onSignIn={() => setLoginModalOpen(true)}
+            />
           </motion.aside>
           </div>
 
-          {/* Inset Rounded Content Surface (Matches Antigravity / Motty / Codex floating card canvas) */}
-          <div
-            className={cn(
-              "flex-1 flex min-w-0 min-h-0 pr-2 pb-2",
-              activeWorkspace === "workbench" && workbenchImmersive ? "pl-2" : "pl-0"
-            )}
-          >
-          <div className="relative flex-1 flex min-w-0 min-h-0 rounded-xl overflow-hidden bg-white dark:bg-[#09090b] border border-zinc-200/85 dark:border-white/[0.08] shadow-[0_1px_3px_rgba(15,23,42,0.04)] dark:shadow-[0_1px_4px_rgba(0,0,0,0.45)]">
+          <div className="relative flex-1 flex min-w-0 min-h-0 overflow-hidden">
           {/* Main Workspace Canvas (Ledger, supports direct .xlsx drag-and-drop import for admins) */}
           <div
             ref={ledgerDropRef}
@@ -3216,7 +2906,7 @@ export default function App() {
             onDragLeave={handleLedgerDragLeave}
             onDrop={handleLedgerDrop}
             className={cn(
-              "relative flex-1 flex-col min-w-0 bg-white dark:bg-[#09090b]",
+              "relative flex-1 flex-col min-w-0",
               activeWorkspace === "ledger" ? "flex" : "hidden"
             )}
           >
@@ -3245,7 +2935,7 @@ export default function App() {
             </AnimatePresence>
 
             {/* Minimalist Workspace Header */}
-            <header className="h-14 px-6 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between gap-4 shrink-0 bg-white/90 dark:bg-[#09090b]">
+            <header className="h-14 px-6 flex items-center justify-between gap-4 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <h1 className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
                   {activeHeading}
@@ -3968,43 +3658,16 @@ export default function App() {
               onBatchDelete={handleBatchDelete}
             />
 
-            {/* Minimalist Desktop Status Bar & Pagination */}
-            <footer className="h-11 px-6 border-t border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/75 dark:bg-[#0c0c0f] flex items-center justify-between gap-4 text-[11px] text-zinc-400 dark:text-zinc-500 shrink-0 select-none">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="hidden md:flex items-center gap-2.5">
-                  <span className="inline-flex items-center gap-1">
-                    <KeycapBadge onClick={() => setCommandOpen(true)}>⌘K</KeycapBadge>
-                    <span>{t("检索", "Search")}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <KeycapBadge onClick={handleLock}>⌘L</KeycapBadge>
-                    <span>{t("锁屏", "Lock")}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <KeycapBadge onClick={toggleSidebar}>⌘B</KeycapBadge>
-                    <span>{t("侧栏", "Sidebar")}</span>
-                  </span>
-                </div>
-                <InfoTip
-                  placement="top"
-                  content={t(
-                    "下次校验日期自动按「上次校验 + 周期(月) - 1天」计算",
-                    "Next calibration date is calculated as: Last Cal Date + Cycle (months) − 1 day"
-                  )}
-                />
-              </div>
-
-              <div className="flex items-center gap-3 shrink-0">
-                <TablePagination
-                  currentPage={safePage}
-                  totalPages={totalPages}
-                  totalItems={totalFilteredCount}
-                  categoryTotal={categoryScoped.length}
-                  pageSize={pageSize}
-                  onPageChange={setCurrentPage}
-                  onPageSizeChange={handlePageSizeChange}
-                />
-              </div>
+            <footer className="flex shrink-0 items-center px-6 py-2">
+              <TablePagination
+                currentPage={safePage}
+                totalPages={totalPages}
+                totalItems={totalFilteredCount}
+                categoryTotal={categoryScoped.length}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={handlePageSizeChange}
+              />
             </footer>
           </div>
 
@@ -4036,7 +3699,6 @@ export default function App() {
             incomingFiles={workbenchIncomingFiles}
             onConsumeIncomingFile={consumeWorkbenchIncomingFile}
           />
-          </div>
           </div>
         </motion.div>
       )}
@@ -4179,6 +3841,8 @@ export default function App() {
         updatingApp={updatingApp}
         updateProgress={updateProgress}
         onUpdateDetected={(res) => {
+          startupUpdateCheckedRef.current = true;
+          manualUpdateResultRef.current += 1;
           setAvailableUpdate(res.hasUpdate ? res : null);
         }}
         onTriggerInstallUpdate={handleInstallUpdate}
@@ -4254,20 +3918,6 @@ export default function App() {
 
       {closePrompt}
 
-      {/* Right-to-Left Sliding Auto-Update Notification Popup */}
-      <UpdateBannerToast
-        open={updatePopupOpen && !settingsModalOpen && !onboardingPreviewOpen && !(auth.isInitialized && auth.isLocked)}
-        update={availableUpdate}
-        updating={updatingApp}
-        progress={updateProgress}
-        onUpdateNow={() => handleInstallUpdate()}
-        onDismiss={() => setUpdatePopupOpen(false)}
-        onOpenSettings={() => {
-          setUpdatePopupOpen(false);
-          openSettingsTab("update");
-        }}
-      />
-
       {/* Right-to-Left Startup S3 Sync Notification Banner */}
       <SyncBannerToast
         open={
@@ -4280,9 +3930,6 @@ export default function App() {
         status={syncStatus}
         syncing={syncing}
         progress={syncProgress}
-        offsetForUpdateBanner={
-          updatePopupOpen && Boolean(availableUpdate?.hasUpdate)
-        }
         onPullNow={() => handleSyncPull(false)}
         onOpenConflict={() => {
           setSyncBannerOpen(false);

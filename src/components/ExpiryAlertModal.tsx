@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   BellRing,
@@ -52,6 +52,7 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
 }) => {
   const [selectedTier, setSelectedTier] = useState<TierSelection>("all");
   const [searchText, setSearchText] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -59,14 +60,9 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
     setSearchText("");
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  useLayoutEffect(() => {
+    if (open && listRef.current) listRef.current.scrollTop = 0;
+  }, [open, selectedTier, searchText]);
 
   const summary = useMemo(() => {
     if (precomputedSummary) return precomputedSummary;
@@ -154,19 +150,10 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
     <ModalShell
       open={open}
       onClose={onClose}
-      panelClassName="w-full max-w-4xl max-h-[85vh] flex flex-col"
+      closeOnEsc
+      ariaLabelledBy="expiry-alert-title"
+      panelClassName="w-full max-w-4xl h-[min(85vh,48rem)] flex flex-col"
     >
-            {/* Top Severity Accent Hairline */}
-            <div
-              className="h-[2.5px] w-full shrink-0"
-              style={{
-                background:
-                  summary.totalAlertCount > 0
-                    ? `linear-gradient(90deg, ${accentColor}, ${descThresholds[0]?.color || accentColor})`
-                    : "linear-gradient(90deg, #10b981, #34d399)",
-              }}
-            />
-
             {/* Header */}
             <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-white/[0.02] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
@@ -182,7 +169,7 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-sm font-semibold text-zinc-950 dark:text-white tracking-tight">
+                    <h2 id="expiry-alert-title" className="text-sm font-semibold text-zinc-950 dark:text-white tracking-tight">
                       {t("到期预警", "Expiry Alerts")}
                     </h2>
                     <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
@@ -203,6 +190,7 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
+                aria-label={t("关闭到期预警", "Close Expiry Alerts")}
                 className="btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.08] shrink-0"
               >
                 <X className="h-4 w-4" />
@@ -220,6 +208,7 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
                     whileTap={TAP_SCALE}
                     transition={SPRING_SNAPPY}
                     onClick={() => setSelectedTier("all")}
+                    aria-pressed={selectedTier === "all"}
                     className={cn(
                       "relative min-w-[104px] px-3 py-2.5 rounded-xl border text-left transition-colors shrink-0",
                       selectedTier === "all"
@@ -255,6 +244,7 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
                     whileTap={TAP_SCALE}
                     transition={SPRING_SNAPPY}
                     onClick={() => setSelectedTier("expired")}
+                    aria-pressed={selectedTier === "expired"}
                     className={cn(
                       "relative min-w-[112px] px-3 py-2.5 rounded-xl border text-left transition-colors shrink-0",
                       selectedTier === "expired"
@@ -293,6 +283,7 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
                         whileTap={TAP_SCALE}
                         transition={SPRING_SNAPPY}
                         onClick={() => setSelectedTier(group.threshold.id)}
+                        aria-pressed={active}
                         style={visuals.cssVars}
                         className={cn(
                           "relative min-w-[120px] px-3 py-2.5 rounded-xl border text-left transition-colors shrink-0 shadow-tactile",
@@ -351,7 +342,7 @@ export const ExpiryAlertModal: React.FC<ExpiryAlertModalProps> = ({
               </div>
 
               {/* Alert Instrument List */}
-              <div className="flex-1 overflow-y-auto px-6 py-3">
+              <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-3">
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={selectedTier}

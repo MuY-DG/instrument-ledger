@@ -347,6 +347,8 @@ export const api = {
       backupDir: backupDir?.trim() || null,
     }),
 
+  setAutoCheckUpdates: (enabled: boolean) =>
+    invoke<AppSettings>("set_auto_check_updates", { enabled }),
   checkForUpdates: (githubRepoOverride?: string, proxyOverride?: string) =>
     invoke<UpdateCheckResult>("check_for_updates", {
       githubRepoOverride: githubRepoOverride ?? null,

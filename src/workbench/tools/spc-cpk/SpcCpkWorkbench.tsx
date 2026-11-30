@@ -80,7 +80,7 @@ function parseOptionalNumber(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export const SpcCpkWorkbench: React.FC<WorkbenchToolProps> = ({ onNotify }) => {
+export const SpcCpkWorkbench: React.FC<WorkbenchToolProps> = ({ active, onNotify }) => {
   const [subTab, setSubTab] = useState<SubViewTab>("overview");
   const [toleranceType, setToleranceType] = useState<ToleranceType>(
     DEFAULT_PRESET.spec.toleranceType
@@ -1264,7 +1264,7 @@ export const SpcCpkWorkbench: React.FC<WorkbenchToolProps> = ({ onNotify }) => {
 
       {/* Multi-column Excel/CSV Picker Modal */}
       <ImportPreviewModal
-        preview={importPreview}
+        preview={active ? importPreview : null}
         onClose={() => setImportPreview(null)}
         onSelectColumn={handleSelectImportedColumn}
         onSelectMatrix={handleSelectImportedMatrix}

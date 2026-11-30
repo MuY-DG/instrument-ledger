@@ -356,6 +356,7 @@ fn seed_default_settings(conn: &Connection) -> Result<(), String> {
         ("custom_app_icons", "[]"),
         ("compact_toolbar", "1"),
         ("show_import_button", "0"),
+        ("expand_compliance_panel", "0"),
         ("sidebar_nav_config", ""),
         ("keep_admin_session", "1"),
         ("admin_session_days", "7"),
@@ -378,6 +379,7 @@ fn seed_default_settings(conn: &Connection) -> Result<(), String> {
             "weekly_notice",
             "定期核查监视与测量设备校准有效期，确保量值溯源准确可靠",
         ),
+        ("auto_check_updates", "1"),
         ("github_repo", ""),
         ("update_proxy_url", ""),
         ("company_logo_path", ""),
@@ -543,6 +545,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings, String> {
         custom_app_icons,
         compact_toolbar,
         show_import_button,
+        expand_compliance_panel: get_or("expand_compliance_panel", "0") == "1",
         sidebar_nav_config,
         keep_admin_session,
         admin_session_days,
@@ -561,6 +564,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings, String> {
             "weekly_notice",
             "定期核查监视与测量设备校准有效期，确保量值溯源准确可靠",
         ),
+        auto_check_updates: get_or("auto_check_updates", "1") != "0",
         github_repo: {
             let v = get_or("github_repo", "");
             if v.trim().eq_ignore_ascii_case(DEFAULT_GITHUB_REPO) {
@@ -799,23 +803,32 @@ mod tests {
         // Fresh DB leaves custom overrides empty so UI displays built-in defaults as placeholders
         let conn = init_db(&db_path).expect("init_db failed");
         let s1 = load_app_settings(&conn).unwrap();
+        assert!(s1.auto_check_updates);
         assert_eq!(s1.github_repo, "");
         assert_eq!(s1.update_proxy_url, "");
 
         // Legacy untouched default values normalize cleanly to empty overrides
+        conn.execute(
+            "DELETE FROM app_settings WHERE key = 'auto_check_updates'",
+            [],
+        )
+        .unwrap();
         set_setting(&conn, "github_repo", DEFAULT_GITHUB_REPO).unwrap();
         set_setting(&conn, "update_proxy_url", DEFAULT_UPDATE_PROXY_URL).unwrap();
         let s_legacy = load_app_settings(&conn).unwrap();
+        assert!(s_legacy.auto_check_updates);
         assert_eq!(s_legacy.github_repo, "");
         assert_eq!(s_legacy.update_proxy_url, "");
 
         // Custom overrides must persist across reopen
+        set_setting(&conn, "auto_check_updates", "0").unwrap();
         set_setting(&conn, "github_repo", "other/repo").unwrap();
         set_setting(&conn, "update_proxy_url", "https://custom.example.com/").unwrap();
         drop(conn);
 
         let conn2 = init_db(&db_path).expect("reopen failed");
         let s2 = load_app_settings(&conn2).unwrap();
+        assert!(!s2.auto_check_updates);
         assert_eq!(s2.github_repo, "other/repo");
         assert_eq!(s2.update_proxy_url, "https://custom.example.com/");
 
@@ -904,6 +917,7 @@ mod tests {
         assert!(s1.custom_app_icons.is_empty());
         assert!(s1.compact_toolbar);
         assert!(!s1.show_import_button);
+        assert!(!s1.expand_compliance_panel);
         assert_eq!(s1.sidebar_nav_config, "");
         assert!(s1.keep_admin_session);
         assert!(!s1.app_lock_enabled);
@@ -937,6 +951,11 @@ mod tests {
         assert_eq!(s2.admin_session_days, DEFAULT_ADMIN_SESSION_DAYS);
         assert_eq!(s2.admin_title, DEFAULT_ADMIN_TITLE);
         assert_eq!(s2.admin_avatar_path, "");
+
+        set_setting(&conn, "expand_compliance_panel", "1").unwrap();
+        drop(conn);
+        let conn = init_db(&db_path).expect("reopen failed");
+        assert!(load_app_settings(&conn).unwrap().expand_compliance_panel);
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -4,10 +4,7 @@ import { Monitor, Moon, Sun } from "lucide-react";
 import { MorphTooltip } from "@/components/ui/MorphTooltip";
 import { useI18n } from "@/lib/i18n";
 import { EASE_PRECISION, SPRING_SNAPPY, TAP_SCALE_ICON } from "@/lib/motion";
-import {
-  getNextThemePreference,
-  type ThemePreference,
-} from "@/lib/themeTransition";
+import type { ThemeMode, ThemePreference } from "@/lib/themeTransition";
 import { cn } from "@/lib/utils";
 
 const PREFERENCE_META: Record<
@@ -40,25 +37,24 @@ const PREFERENCE_META: Record<
 };
 
 interface ThemeSwitcherButtonProps {
-  preference: ThemePreference;
-  collapsed: boolean;
+  theme: ThemeMode;
+  disabled?: boolean;
   buttonRef?: React.RefObject<HTMLButtonElement | null>;
   onCycleTheme: (triggerEl?: HTMLElement | null) => void;
 }
 
 /**
- * Direct single-click theme cycle trigger in the bottom-left sidebar rail.
- * Cycles: System -> Light -> Dark -> System.
+ * Toggles the effective theme in the window toolbar.
  */
 export const ThemeSwitcherButton: React.FC<ThemeSwitcherButtonProps> = ({
-  preference,
-  collapsed,
+  theme,
+  disabled = false,
   buttonRef,
   onCycleTheme,
 }) => {
   const { isEn } = useI18n();
-  const currentMeta = PREFERENCE_META[preference];
-  const nextMeta = PREFERENCE_META[getNextThemePreference(preference)];
+  const currentMeta = PREFERENCE_META[theme];
+  const nextMeta = PREFERENCE_META[theme === "dark" ? "light" : "dark"];
   const currentLabel = isEn ? currentMeta.labelEn : currentMeta.labelZh;
   const nextLabel = isEn ? nextMeta.labelEn : nextMeta.labelZh;
   const ActiveIcon = currentMeta.Icon;
@@ -76,8 +72,8 @@ export const ThemeSwitcherButton: React.FC<ThemeSwitcherButtonProps> = ({
 
   return (
     <MorphTooltip
-      placement={collapsed ? "right" : "top"}
-      className={collapsed ? undefined : "w-full"}
+      placement="bottom"
+      disabled={disabled}
       content={
         isEn
           ? `Theme: ${currentLabel} (click for ${nextLabel})`
@@ -87,6 +83,7 @@ export const ThemeSwitcherButton: React.FC<ThemeSwitcherButtonProps> = ({
       <motion.button
         ref={setBtnRef}
         type="button"
+        disabled={disabled}
         whileTap={TAP_SCALE_ICON}
         transition={SPRING_SNAPPY}
         onClick={(e) => onCycleTheme(e.currentTarget)}
@@ -96,14 +93,13 @@ export const ThemeSwitcherButton: React.FC<ThemeSwitcherButtonProps> = ({
             : `当前主题：${currentLabel}，点击切换至${nextLabel}`
         }
         className={cn(
-          "relative rounded-lg flex items-center justify-center transition-colors overflow-hidden",
-          collapsed ? "h-8 w-9" : "w-full py-1.5",
+          "relative size-7 rounded-lg flex items-center justify-center transition-colors overflow-hidden",
           "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.06]"
         )}
       >
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
-            key={preference}
+            key={theme}
             initial={{ opacity: 0, rotate: -75, scale: 0.5 }}
             animate={{ opacity: 1, rotate: 0, scale: 1 }}
             exit={{ opacity: 0, rotate: 75, scale: 0.5 }}

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AnimatePresence,
   motion,
@@ -248,14 +249,16 @@ export const ModalShell: React.FC<ModalShellProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, closeOnEsc]);
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <motion.div
           {...BACKDROP_MOTION}
           className={cn(
-            "fixed inset-x-0 bottom-0 top-[var(--titlebar-h,0px)] bg-slate-900/35 dark:bg-black/70 backdrop-blur-[6px] flex justify-center p-4 no-print",
-            align === "top" ? "items-start pt-[12vh]" : "items-center",
+            "fixed inset-0 bg-slate-900/35 dark:bg-black/70 backdrop-blur-[6px] flex justify-center px-4 pb-4 no-print",
+            align === "top"
+              ? "items-start pt-[max(12vh,calc(1rem+var(--titlebar-h,0px)))]"
+              : "items-center pt-[calc(1rem+var(--titlebar-h,0px))]",
             zIndexClass,
             backdropClassName
           )}
@@ -284,7 +287,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };
 

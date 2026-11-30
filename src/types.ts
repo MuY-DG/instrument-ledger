@@ -26,6 +26,7 @@ export interface AppearancePreferencesInput {
   appIconId?: string;
   compactToolbar?: boolean;
   showImportButton?: boolean;
+  expandCompliancePanel?: boolean;
   sidebarNavConfig?: string;
 }
 
@@ -162,6 +163,7 @@ export interface AppSettings {
   customAppIcons: CustomAppIcon[];
   compactToolbar: boolean;
   showImportButton: boolean;
+  expandCompliancePanel: boolean;
   sidebarNavConfig: string;
   keepAdminSession: boolean;
   adminSessionDays: number;
@@ -174,6 +176,7 @@ export interface AppSettings {
   docTitle: string;
   docSubtitle: string;
   weeklyNotice: string;
+  autoCheckUpdates: boolean;
   githubRepo: string;
   updateProxyUrl: string;
   companyLogoPath: string;
@@ -201,6 +204,7 @@ export interface SettingsUpdateInput {
   appIconId?: string;
   compactToolbar?: boolean;
   showImportButton?: boolean;
+  expandCompliancePanel?: boolean;
   sidebarNavConfig?: string;
   keepAdminSession?: boolean;
   adminSessionDays?: number;

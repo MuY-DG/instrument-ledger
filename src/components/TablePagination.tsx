@@ -104,10 +104,9 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
   );
 
   return (
-    <div className="flex items-center gap-2.5">
-      {/* Compact total count readout capsule integrated alongside pagination */}
+    <div className="flex w-full flex-wrap items-center gap-2.5">
       <div
-        className="h-7 px-2.5 rounded-lg bg-zinc-200/55 dark:bg-white/[0.05] border border-zinc-200/75 dark:border-white/[0.07] inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400 select-none"
+        className="mr-auto inline-flex items-center gap-1 whitespace-nowrap text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400"
         title={
           isFiltered
             ? t(
@@ -133,7 +132,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
       {totalItems > 0 && !isShowAll && totalPages > 1 && (
         <nav
           aria-label={t("台账分页导航", "Pagination")}
-          className="inline-flex items-center gap-0.5"
+          className="inline-flex items-center gap-0.5 rounded-lg bg-zinc-100/70 p-0.5 dark:bg-white/[0.05]"
         >
           <button
             type="button"
@@ -169,7 +168,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
                 className={cn(
                   "relative min-w-[26px] h-7 px-1.5 rounded-lg font-mono tabular-nums text-[11px] inline-flex items-center justify-center transition-colors",
                   active
-                    ? "text-white dark:text-zinc-950 font-semibold"
+                    ? "font-semibold text-zinc-950 dark:text-white"
                     : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]"
                 )}
               >
@@ -177,7 +176,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
                   <motion.span
                     layoutId="pagination-active-pill"
                     transition={SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-lg bg-zinc-900 dark:bg-white shadow-tactile-primary"
+                    className="absolute inset-0 rounded-md bg-white shadow-hairline dark:bg-white/[0.12]"
                   />
                 )}
                 <span className="relative z-10">{token}</span>
@@ -205,7 +204,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
           onChange={onPageSizeChange}
           size="xs"
           align="right"
-          className="h-7 px-2 py-0 text-[11px] font-mono min-w-[88px]"
+          className="h-7 min-w-[88px] px-2 py-0 text-[11px] tabular-nums shadow-none"
           menuClassName="min-w-[112px]"
         />
       )}

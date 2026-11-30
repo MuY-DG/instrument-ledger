@@ -6,15 +6,6 @@ export type ThemePreference = "light" | "dark" | "system";
 
 export const THEME_STORAGE_KEY = "instrument_ledger_theme_mode";
 
-/** Cycles: 跟随系统 -> 亮色 -> 暗色 -> 跟随系统 */
-export function getNextThemePreference(
-  current: ThemePreference
-): ThemePreference {
-  if (current === "system") return "light";
-  if (current === "light") return "dark";
-  return "system";
-}
-
 export interface ThemeTransitionOrigin {
   x: number;
   y: number;

@@ -207,7 +207,7 @@ export const WorkbenchHub: React.FC<WorkbenchHubProps> = ({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-[#09090b] overflow-hidden">
       {/* Header */}
-      <header className="h-14 px-6 border-b border-zinc-200/80 dark:border-white/[0.07] flex items-center justify-between gap-4 shrink-0 bg-white/90 dark:bg-[#09090b]">
+      <header className="h-14 px-6 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <h1 className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
             QI / QC 质量工具台

@@ -1,36 +1,62 @@
 import React, { useEffect, useLayoutEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { motion } from "motion/react";
-import { Cloud, Copy, Loader2, Minus, PanelLeft, Search, Square, X } from "lucide-react";
+import { Copy, Minus, PanelLeft, Square, X } from "lucide-react";
 import { isMacPlatform } from "@/components/AuthLockModals";
 import { MorphTooltip } from "@/components/ui/MorphTooltip";
 import { useI18n } from "@/lib/i18n";
 import { SPRING_SNAPPY, TAP_SCALE_ICON } from "@/lib/motion";
 import { isTauriEnvironment } from "@/lib/themeTransition";
 import { cn } from "@/lib/utils";
-import type { SyncState } from "@/types";
 
 interface WindowTitleBarProps {
   /** Keep only the window controls during initial onboarding */
   minimalDragOnly?: boolean;
   /** Hide interactive buttons (e.g., booting or locked) while keeping the top chrome height */
   hideActions?: boolean;
+  blockActions?: boolean;
+  rightActions?: React.ReactNode;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
-  onOpenSearch?: () => void;
-  /** Top-left Cloud Sync trigger (Admin) */
-  showSync?: boolean;
-  syncing?: boolean;
-  syncReady?: boolean;
-  syncState?: SyncState | null;
-  syncHasPassphraseError?: boolean;
-  syncTooltip?: string;
-  onSyncClick?: () => void;
   /** Effective WebView zoom factor so macOS traffic-light safe inset never overlaps icons */
   uiZoom?: number;
 }
 
 const TOPBAR_HEIGHT_PX = 38;
+const ACTION_CLASS =
+  "relative grid size-7 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/65 hover:text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white";
+
+export function WindowActionButton({
+  label,
+  tooltip = label,
+  disabled = false,
+  tooltipDisabled = disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  tooltip?: string;
+  disabled?: boolean;
+  tooltipDisabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <MorphTooltip placement="bottom" content={tooltip} disabled={tooltipDisabled}>
+      <motion.button
+        type="button"
+        aria-label={label}
+        disabled={disabled}
+        whileTap={TAP_SCALE_ICON}
+        transition={SPRING_SNAPPY}
+        onClick={onClick}
+        className={ACTION_CLASS}
+      >
+        {children}
+      </motion.button>
+    </MorphTooltip>
+  );
+}
 
 export function isTauriMacDesktop(): boolean {
   return isTauriEnvironment() && isMacPlatform();
@@ -39,16 +65,10 @@ export function isTauriMacDesktop(): boolean {
 export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   minimalDragOnly = false,
   hideActions = false,
+  blockActions = false,
+  rightActions,
   sidebarCollapsed = false,
   onToggleSidebar,
-  onOpenSearch,
-  showSync = false,
-  syncing = false,
-  syncReady = false,
-  syncState = null,
-  syncHasPassphraseError = false,
-  syncTooltip,
-  onSyncClick,
   uiZoom = 1,
 }) => {
   const { t } = useI18n();
@@ -131,18 +151,18 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
       role="banner"
       data-tauri-drag-region="deep"
       style={{ height: TOPBAR_HEIGHT_PX, paddingLeft: leftPaddingPx }}
-      className={cn(
-        "relative shrink-0 w-full flex items-center select-none no-print",
-        showWindowsControls ? "z-[125] bg-[#f4f5f7] dark:bg-[#121318]" : "z-[110] pr-3",
-        "transition-opacity duration-150",
-        !windowFocused && isMacDesktop ? "opacity-75" : "opacity-100"
-      )}
+      className="relative shrink-0 w-full flex items-center select-none no-print"
     >
-      {/* Left chrome controls beside macOS traffic lights */}
-      <div className="flex items-center gap-1">
+      <div
+        className={cn(
+          "relative z-30 flex shrink-0 items-center gap-1 transition-opacity duration-150",
+          isMacDesktop && !windowFocused && "opacity-75"
+        )}
+      >
         {showAppActions && onToggleSidebar && (
           <MorphTooltip
             placement="bottom"
+            disabled={blockActions}
             content={
               sidebarCollapsed
                 ? t(`展开侧边栏 (${modKey}B)`, `Expand Sidebar (${modKey}B)`)
@@ -151,6 +171,7 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
           >
             <motion.button
               type="button"
+              disabled={blockActions}
               whileTap={TAP_SCALE_ICON}
               transition={SPRING_SNAPPY}
               onMouseDown={(e) => e.stopPropagation()}
@@ -161,126 +182,53 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
                   : t("折叠侧边栏", "Collapse Sidebar")
               }
               aria-expanded={!sidebarCollapsed}
-              className="h-7 w-7 rounded-md text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/75 dark:hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer"
+              className={ACTION_CLASS}
             >
               <PanelLeft className="h-[15px] w-[15px]" />
             </motion.button>
           </MorphTooltip>
         )}
-
-        {showAppActions && onOpenSearch && (
-          <MorphTooltip
-            placement="bottom"
-            content={t(`快速检索 (${modKey}K)`, `Quick Search (${modKey}K)`)}
-          >
-            <motion.button
-              type="button"
-              whileTap={TAP_SCALE_ICON}
-              transition={SPRING_SNAPPY}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={onOpenSearch}
-              aria-label={t("快速检索", "Quick Search")}
-              className="h-7 w-7 rounded-md text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/75 dark:hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <Search className="h-[15px] w-[15px]" />
-            </motion.button>
-          </MorphTooltip>
-        )}
-
-        {showAppActions && showSync && onSyncClick && (() => {
-          const isConflict = syncState === "conflict";
-          const isRemoteAhead = syncState === "remote_ahead";
-          const isLocalAhead = syncState === "local_ahead";
-          const isSynced = syncState === "up_to_date";
-          const hasErr = Boolean(syncHasPassphraseError);
-
-          return (
-            <MorphTooltip
-              placement="bottom"
-              content={
-                syncTooltip ||
-                (syncing
-                  ? t("正在与云端同步...", "Syncing with cloud...")
-                  : syncReady
-                    ? t("点击立即云端同步", "Sync with cloud now")
-                    : t("配置 S3 云端同步", "Configure S3 Cloud Sync"))
-              }
-            >
-              <motion.button
-                type="button"
-                disabled={syncing}
-                whileTap={syncing ? undefined : TAP_SCALE_ICON}
-                transition={SPRING_SNAPPY}
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={onSyncClick}
-                aria-label={t("云端同步", "Cloud Sync")}
-                className={cn(
-                  "relative h-7 w-7 rounded-md flex items-center justify-center transition-colors cursor-pointer disabled:opacity-65",
-                  isConflict || hasErr
-                    ? "text-rose-600 dark:text-rose-400 hover:bg-rose-500/12"
-                    : isRemoteAhead
-                      ? "text-sky-600 dark:text-sky-400 hover:bg-sky-500/12"
-                      : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/75 dark:hover:bg-white/[0.08]"
-                )}
-              >
-                {syncing ? (
-                  <Loader2 className="h-[15px] w-[15px] animate-spin text-indigo-500" />
-                ) : (
-                  <Cloud
-                    className={cn(
-                      "h-[15px] w-[15px]",
-                      isConflict || hasErr
-                        ? "text-rose-500"
-                        : isRemoteAhead
-                          ? "text-sky-500"
-                          : syncReady
-                            ? "text-indigo-500 dark:text-indigo-400"
-                            : undefined
-                    )}
-                  />
-                )}
-                {syncReady && !syncing && (
-                  <span
-                    className={cn(
-                      "absolute top-1 right-1 h-1.5 w-1.5 rounded-full ring-[1.5px] ring-[#f4f5f7] dark:ring-[#121318]",
-                      isConflict || hasErr
-                        ? "bg-rose-500"
-                        : isRemoteAhead
-                          ? "bg-sky-500 animate-pulse"
-                          : isLocalAhead
-                            ? "bg-amber-500"
-                            : isSynced
-                              ? "bg-emerald-500"
-                              : "bg-zinc-400"
-                    )}
-                  />
-                )}
-              </motion.button>
-            </MorphTooltip>
-          );
-        })()}
       </div>
 
-      <div className="flex-1 self-stretch" />
+      {/* Keep blank window drag space above full-window dialog backdrops. */}
+      <div
+        className={cn(
+          "relative flex-1 self-stretch",
+          showWindowsControls ? "z-[125]" : "z-[110]"
+        )}
+      />
+      {showAppActions && rightActions && (
+        <div className={cn(
+          "relative z-30 mr-2 flex shrink-0 items-center gap-1 transition-opacity duration-150",
+          isMacDesktop && !windowFocused && "opacity-75"
+        )}>
+          {rightActions}
+        </div>
+      )}
       {showWindowsControls && (
-        <div className="flex self-stretch" data-tauri-drag-region="false">
+        <div className={cn(
+          "relative z-[125] flex shrink-0 items-center gap-0.5 px-1.5",
+          showAppActions && rightActions && "before:mr-1.5 before:h-4 before:w-px before:bg-zinc-200/90 dark:before:bg-white/[0.1]"
+        )} data-tauri-drag-region="false">
           {[
             {
               id: "minimize",
               label: t("最小化", "Minimize"),
-              icon: <Minus className="size-3.5" />,
+              icon: <Minus className="size-3.5" strokeWidth={1.8} />,
               run: () => getCurrentWindow().minimize(),
             },
             {
               id: "maximize",
               label: maximizeLabel,
-              icon: isMaximized ? <Copy className="size-3" /> : <Square className="size-3" />,
+              icon: isMaximized
+                ? <Copy className="size-3" strokeWidth={1.8} />
+                : <Square className="size-3" strokeWidth={1.8} />,
               run: () => getCurrentWindow().toggleMaximize(),
             },
             {
               id: "close",
               label: t("关闭窗口", "Close Window"),
-              icon: <X className="size-4" />,
+              icon: <X className="size-3.5" strokeWidth={1.8} />,
               run: () => getCurrentWindow().close(),
             },
           ].map(({ id, label, icon, run }) => (
@@ -291,11 +239,11 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
               title={label}
               onClick={() => void run().catch(console.error)}
               className={cn(
-                "grid w-11 place-items-center text-zinc-700 dark:text-zinc-200",
-                "focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-indigo-500",
+                "btn-tactile grid h-7 w-8 place-items-center rounded-lg text-zinc-500 dark:text-zinc-300",
+                "focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500",
                 id === "close"
-                  ? "hover:bg-[#c42b1c] hover:text-white"
-                  : "hover:bg-black/[0.07] dark:hover:bg-white/[0.10]"
+                  ? "hover:bg-rose-500/12 hover:text-rose-700 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                  : "hover:bg-zinc-200/65 hover:text-zinc-950 dark:hover:bg-white/10 dark:hover:text-white"
               )}
             >
               {icon}

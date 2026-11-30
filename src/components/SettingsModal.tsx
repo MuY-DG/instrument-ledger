@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AnimatePresence, motion } from "motion/react";
+import { version as APP_VERSION } from "../../package.json";
 import {
   AlertCircle,
   AlertTriangle,
@@ -215,6 +216,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTransientSuccess: setUpdateSourceSaveSuccess,
   } = useActionStatus(1400);
   const [savingUpdateSource, setSavingUpdateSource] = useState(false);
+  const [savingAutoCheckUpdates, setSavingAutoCheckUpdates] = useState(false);
   const {
     status: backupStatus,
     setStatus: setBackupStatus,
@@ -329,9 +331,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setShowReleaseHistory(false);
       setHistoryError("");
       setExpandedReleaseTag(null);
-      if (availableUpdate) {
-        setUpdateResult(availableUpdate);
-      }
       api.getDataDirInfo().then(setDirInfo).catch(() => {});
       api
         .getDefaultDownloadsDir()
@@ -341,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         })
         .catch(() => {});
     }
-  }, [openModal, initialTab, isAdmin, availableUpdate]);
+  }, [openModal, initialTab, isAdmin]);
 
   // If admin session expires while open on an admin-only tab, leave that tab safely
   useEffect(() => {
@@ -360,8 +359,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!openModal) return;
     setAutoLockMinutes(settings.autoLockMinutes);
-    setGithubRepo(normalizeOptionalRepoInput(settings.githubRepo));
-    setUpdateProxyUrl(normalizeOptionalProxyInput(settings.updateProxyUrl));
     setProfileUsername(settings.adminUsername);
     setProfileTitle(settings.adminTitle || "系统管理员");
     if (settings.adminAvatarPath) {
@@ -373,6 +370,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setAvatarPreview("");
     }
   }, [openModal, settings]);
+
+  useEffect(() => {
+    if (!openModal) return;
+    setGithubRepo(normalizeOptionalRepoInput(settings.githubRepo));
+    setUpdateProxyUrl(normalizeOptionalProxyInput(settings.updateProxyUrl));
+  }, [openModal, settings.githubRepo, settings.updateProxyUrl]);
 
   // Keep update result synced if a background update arrives while modal is open
   useEffect(() => {
@@ -543,6 +546,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onNotify(String(err), "error");
     } finally {
       setSavingUpdateSource(false);
+    }
+  };
+
+  const handleToggleAutoCheckUpdates = async (enabled: boolean) => {
+    setSavingAutoCheckUpdates(true);
+    try {
+      onSettingsChanged(await api.setAutoCheckUpdates(enabled));
+    } catch (err) {
+      onNotify(String(err), "error");
+    } finally {
+      setSavingAutoCheckUpdates(false);
     }
   };
 
@@ -813,6 +827,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: "backup", label: t("备份与还原", "Backup"), icon: <HardDrive className="h-3.5 w-3.5" />, adminOnly: true },
     { id: "update", label: t("检查更新", "Updates"), icon: <CloudDownload className="h-3.5 w-3.5" /> },
   ];
+  const activeTabLabel = tabs.find((item) => item.id === tab)?.label;
+  const closeLabel = t("关闭设置", "Close Settings");
 
   return (
     <>
@@ -820,28 +836,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       open={openModal}
       onClose={handleRequestClose}
       closeOnEsc={!resetDialogOpen && !previewingOnboarding}
-      panelClassName="w-full max-w-3xl h-[78vh] flex flex-col"
+      ariaLabelledBy="settings-dialog-title"
+      panelClassName="w-full max-w-3xl h-[78vh] flex"
     >
-            {/* Header */}
-            <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between bg-zinc-50/70 dark:bg-white/[0.02]">
-              <div className="flex items-center gap-2.5">
-                <Settings className="h-4 w-4 text-zinc-700 dark:text-zinc-200" />
-                <h2 className="text-sm font-semibold text-zinc-950 dark:text-white tracking-tight">
+              {/* Sidebar Tabs */}
+              <div className="w-44 shrink-0 overflow-y-auto border-r border-zinc-200/80 dark:border-white/[0.07] bg-[#f6f6f8] dark:bg-[#0d0d10] px-3 pt-4 pb-3 space-y-1">
+                <h2 id="settings-dialog-title" className="flex h-7 items-center gap-2.5 px-3 mb-3 text-sm font-semibold tracking-tight text-zinc-950 dark:text-white">
+                  <Settings className="h-4 w-4 text-zinc-700 dark:text-zinc-200" />
                   {t("设置", "Settings")}
                 </h2>
-              </div>
-              <button
-                type="button"
-                onClick={handleRequestClose}
-                className="btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 flex min-h-0">
-              {/* Sidebar Tabs */}
-              <div className="w-44 border-r border-zinc-200/80 dark:border-white/[0.07] bg-[#f6f6f8] dark:bg-[#0d0d10] p-3 space-y-1 shrink-0">
                 {tabs
                   .filter((item) => !item.adminOnly || isAdmin)
                   .map((item) => {
@@ -853,6 +856,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         whileTap={TAP_SCALE_SUBTLE}
                         transition={SPRING_SNAPPY}
                         onClick={() => handleSelectTab(item.id)}
+                        aria-pressed={active}
                         className={cn(
                           "relative w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors",
                           active
@@ -902,7 +906,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {/* Content */}
-              <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-white dark:bg-[#121216] overflow-hidden">
+              <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+                <header className="flex items-center justify-between gap-3 shrink-0 px-6 pt-4">
+                  <h3 className="text-sm font-semibold tracking-tight text-zinc-950 dark:text-white">
+                    {activeTabLabel}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleRequestClose}
+                    aria-label={closeLabel}
+                    title={closeLabel}
+                    className="btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-200/60 dark:hover:bg-white/[0.08]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </header>
                 <AnimatePresence mode="wait">
                   <motion.div
                     key={tab}
@@ -1880,7 +1898,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </div>
                           <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                             <span className="text-lg font-semibold font-mono tabular-nums text-zinc-950 dark:text-white leading-none">
-                              v{dirInfo?.appVersion || "1.5.2"}
+                              v{dirInfo?.appVersion || APP_VERSION}
                             </span>
                             {updateResult?.hasUpdate ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/10 border border-sky-500/20 text-[11px] font-medium text-sky-700 dark:text-sky-300">
@@ -1925,6 +1943,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="shrink-0"
                         />
                       </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 px-1 py-1">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                          {t("自动检查更新", "Check for updates automatically")}
+                        </div>
+                        <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {t("启动应用时检查新版本", "Check for a new version when the app starts")}
+                        </p>
+                      </div>
+                      <PrecisionSwitch
+                        checked={settings.autoCheckUpdates}
+                        onChange={handleToggleAutoCheckUpdates}
+                        disabled={savingAutoCheckUpdates}
+                        ariaLabel={t("自动检查更新", "Check for updates automatically")}
+                      />
                     </div>
 
                     {/* Error Notice */}
@@ -2181,7 +2216,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <div className="space-y-2 max-h-[300px] overflow-y-auto pr-0.5">
                               {releaseHistory.map((rel) => {
                                 const isCurrent =
-                                  rel.version === (dirInfo?.appVersion || "1.5.2");
+                                  rel.version === (dirInfo?.appVersion || APP_VERSION);
                                 const isOpen = expandedReleaseTag === rel.tagName;
                                 return (
                                   <div
@@ -2399,7 +2434,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </motion.div>
                 </AnimatePresence>
               </div>
-            </div>
     </ModalShell>
 
       {/* Sibling Password Confirmation Modal for App Reset */}

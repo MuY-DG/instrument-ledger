@@ -98,7 +98,7 @@ export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
 
   const activeHoverSeg = segments.find((s) => s.key === hoveredKey) || null;
 
-  // Compact segmented circular compliance indicator when sidebar is collapsed to rail
+  // Compact segmented circular compliance indicator.
   if (collapsed) {
     const r = 13.5;
     const strokeWidth = 3;

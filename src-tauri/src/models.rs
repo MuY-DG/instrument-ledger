@@ -148,6 +148,7 @@ pub struct AppearancePreferencesInput {
     pub app_icon_id: Option<String>,
     pub compact_toolbar: Option<bool>,
     pub show_import_button: Option<bool>,
+    pub expand_compliance_panel: Option<bool>,
     pub sidebar_nav_config: Option<String>,
 }
 
@@ -172,6 +173,7 @@ pub struct AppSettings {
     pub custom_app_icons: Vec<CustomAppIcon>,
     pub compact_toolbar: bool,
     pub show_import_button: bool,
+    pub expand_compliance_panel: bool,
     pub sidebar_nav_config: String,
     pub keep_admin_session: bool,
     pub admin_session_days: i64,
@@ -184,6 +186,7 @@ pub struct AppSettings {
     pub doc_title: String,
     pub doc_subtitle: String,
     pub weekly_notice: String,
+    pub auto_check_updates: bool,
     pub github_repo: String,
     pub update_proxy_url: String,
     pub company_logo_path: String,
@@ -213,6 +216,7 @@ pub struct SettingsUpdateInput {
     pub app_icon_id: Option<String>,
     pub compact_toolbar: Option<bool>,
     pub show_import_button: Option<bool>,
+    pub expand_compliance_panel: Option<bool>,
     pub sidebar_nav_config: Option<String>,
     pub keep_admin_session: Option<bool>,
     pub admin_session_days: Option<i64>,

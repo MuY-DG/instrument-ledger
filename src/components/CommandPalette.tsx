@@ -6,7 +6,6 @@ import {
   BellRing,
   Check,
   Cloud,
-  CloudDownload,
   FileSpreadsheet,
   Gauge,
   Layers,
@@ -64,7 +63,6 @@ interface CommandPaletteProps {
       | "applock"
       | "sync"
       | "backup"
-      | "update"
   ) => void;
   syncConfigured?: boolean;
   onSyncNow?: () => void;
@@ -264,16 +262,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       <span>{t("立即锁屏", "Lock App Now")}</span>
                     </span>
                     <KeycapBadge>⌘L</KeycapBadge>
-                  </Command.Item>
-
-                  <Command.Item
-                    onSelect={() => runAndClose(() => onOpenSettings("update"))}
-                    className="flex items-center justify-between px-2.5 py-2 rounded-lg text-xs text-zinc-700 dark:text-zinc-200 cursor-pointer aria-selected:bg-zinc-100 dark:aria-selected:bg-white/[0.07] transition-colors"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <CloudDownload className="h-3.5 w-3.5 text-sky-500" />
-                      <span>{t("检查更新", "Check for Updates")}</span>
-                    </span>
                   </Command.Item>
 
                   <Command.Item

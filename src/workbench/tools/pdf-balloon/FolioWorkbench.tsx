@@ -65,7 +65,7 @@ import { Inspector } from './components/Inspector';
 import { Viewer } from './components/Viewer';
 import type { ViewerHandle } from './components/Viewer';
 import { ExportDialog } from './components/ExportDialog';
-import { Dialog } from './components/Dialog';
+import { Dialog, FolioDialogContext } from './components/Dialog';
 import { ExportMenu } from './components/ExportMenu';
 import { Filename } from './components/Filename';
 import { NumberField } from './components/NumberField';
@@ -1168,6 +1168,7 @@ export function FolioWorkbench({
         : '已自动保存至本机草稿';
 
   return (
+    <FolioDialogContext.Provider value={{ active, hostOverlayOpen }}>
     <div
       ref={rootRef}
       data-folio-theme={theme}
@@ -2150,5 +2151,6 @@ export function FolioWorkbench({
         </div>
       )}
     </div>
+    </FolioDialogContext.Provider>
   );
 }

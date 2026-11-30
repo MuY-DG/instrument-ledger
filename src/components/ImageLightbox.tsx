@@ -144,7 +144,7 @@ export const ImageLightbox: React.FC<ImageLightboxProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="fixed inset-x-0 bottom-0 top-[var(--titlebar-h,0px)] z-50 overflow-hidden bg-white/15 dark:bg-black/40 backdrop-blur-xl flex flex-col no-print"
+          className="fixed inset-0 z-50 overflow-hidden bg-white/15 dark:bg-black/40 backdrop-blur-xl flex flex-col pt-[var(--titlebar-h,0px)] no-print"
           onClick={onClose}
         >
           {/* Translucent toolbar — keeps full frosted-glass stage while sharpening text & controls */}
