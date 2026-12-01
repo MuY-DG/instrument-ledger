@@ -194,9 +194,13 @@ export const SilkFlowCanvas: React.FC<SilkFlowCanvasProps> = ({
 
     const program = gl ? createProgram(gl) : null;
     if (!gl || !program) {
-      // Keep the CSS `[data-av]` backdrop visible as a graceful zero-black fallback
+      // Keep the CSS palette moving when WebGL is unavailable.
       canvas.style.display = "none";
-      return;
+      wrap.classList.add("silk-flow-fallback");
+      return () => {
+        canvas.style.removeProperty("display");
+        wrap.classList.remove("silk-flow-fallback");
+      };
     }
 
     gl.useProgram(program);
@@ -354,6 +358,7 @@ export const SilkFlowCanvas: React.FC<SilkFlowCanvasProps> = ({
       ref={wrapRef}
       aria-hidden="true"
       data-av={paletteId}
+      data-paused={paused}
       className={cn(
         "pointer-events-none absolute inset-0 overflow-hidden",
         className

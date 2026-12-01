@@ -1004,7 +1004,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                   {t("展开综合面板", "Expand Compliance Panel")}
                 </div>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  {t("侧边栏展开时显示完整合规率面板，关闭后显示圆环。", "Show the full compliance panel in the expanded sidebar. Turn off to use the ring.")}
+                  {t("侧边栏展开时显示完整合规率面板，关闭后使用可拖动的圆环。", "Show the full compliance panel in the expanded sidebar. Turn off to use the draggable ring.")}
                 </p>
               </div>
               <PrecisionSwitch

@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { ChevronDown } from "lucide-react";
 import {
@@ -11,7 +12,6 @@ import {
   SlidingNumber,
   SpotlightSurface,
 } from "@/components/ui/MotionPrimitives";
-import { MorphTooltip } from "@/components/ui/MorphTooltip";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { ExpiryFilter, StatusFilter } from "@/types";
@@ -26,6 +26,7 @@ export interface ComplianceTierSegment {
 
 interface ComplianceMeterCardProps {
   collapsed?: boolean;
+  dockHost: HTMLDivElement | null;
   controlled: number;
   compliancePct: number;
   valid: number;
@@ -44,8 +45,23 @@ interface MeterSegment {
   onSelect: () => void;
 }
 
+interface RingPoint {
+  x: number;
+  y: number;
+}
+
+interface RingDrag {
+  pointerId: number;
+  start: RingPoint;
+  grabOffset: RingPoint;
+  point: RingPoint | null;
+}
+
+const clamp = (value: number, maximum: number) => Math.max(0, Math.min(value, maximum));
+
 export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
   collapsed = false,
+  dockHost,
   controlled,
   compliancePct,
   valid,
@@ -57,6 +73,142 @@ export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
   const { t, isEn } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [revealedByTouch, setRevealedByTouch] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsTop, setDetailsTop] = useState(0);
+  const [ringDock, setRingDock] = useState<{ side: "left" | "right"; height: number | null }>({
+    side: "left",
+    height: null,
+  });
+  const [dragPoint, setDragPoint] = useState<RingPoint | null>(null);
+  const [trackingPointer, setTrackingPointer] = useState(false);
+  const railRef = useRef<HTMLDivElement>(null);
+  const ringButtonRef = useRef<HTMLButtonElement>(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const detailsId = useId();
+  const touchPointerRef = useRef(false);
+  const dragRef = useRef<RingDrag | null>(null);
+  const suppressClickRef = useRef(false);
+
+  useEffect(() => {
+    if (collapsed && dockHost) return;
+    setRevealedByTouch(false);
+    setDetailsOpen(false);
+  }, [collapsed, dockHost]);
+
+  useEffect(() => {
+    if (!revealedByTouch && !detailsOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node &&
+        !ringButtonRef.current?.contains(event.target) &&
+        !detailsRef.current?.contains(event.target)) {
+        setRevealedByTouch(false);
+        setDetailsOpen(false);
+      }
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setRevealedByTouch(false);
+      setDetailsOpen(false);
+      if (detailsOpen) {
+        event.preventDefault();
+        ringButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("keydown", dismissOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("keydown", dismissOnEscape);
+    };
+  }, [detailsOpen, revealedByTouch]);
+
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const button = ringButtonRef.current;
+    const details = detailsRef.current;
+    if (!detailsOpen || !rail || !button || !details) return;
+
+    const position = () => {
+      const trigger = button.getBoundingClientRect();
+      const top = trigger.top - rail.getBoundingClientRect().top + (trigger.height - details.offsetHeight) / 2;
+      setDetailsTop(clamp(top, rail.clientHeight - details.offsetHeight));
+    };
+    position();
+
+    const observer = new ResizeObserver(position);
+    observer.observe(rail);
+    observer.observe(details);
+    return () => observer.disconnect();
+  }, [detailsOpen, collapsed, dockHost]);
+
+  useEffect(() => {
+    if (!trackingPointer) return;
+
+    const finish = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (drag?.pointerId !== event.pointerId) return;
+      const rail = railRef.current;
+      const button = ringButtonRef.current;
+      suppressClickRef.current = drag.point !== null;
+      if (drag.point && rail && button) {
+        const availableY = rail.clientHeight - button.offsetHeight;
+        setRingDock({
+          side: drag.point.x + button.offsetWidth / 2 <= rail.clientWidth / 2 ? "left" : "right",
+          height: availableY > 0 ? clamp(drag.point.y / availableY, 1) : 0,
+        });
+      }
+      dragRef.current = null;
+      setTrackingPointer(false);
+      setDragPoint(null);
+    };
+
+    const move = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      const rail = railRef.current;
+      const button = ringButtonRef.current;
+      if (!rail || !button || drag?.pointerId !== event.pointerId) return;
+      if (!drag.point) {
+        if (Math.hypot(event.clientX - drag.start.x, event.clientY - drag.start.y) < 4) return;
+        setRevealedByTouch(false);
+        setDetailsOpen(false);
+      }
+      const bounds = rail.getBoundingClientRect();
+      drag.point = {
+        x: clamp(event.clientX - bounds.left - drag.grabOffset.x, rail.clientWidth - button.offsetWidth),
+        y: clamp(event.clientY - bounds.top - drag.grabOffset.y, rail.clientHeight - button.offsetHeight),
+      };
+      setDragPoint(drag.point);
+    };
+
+    document.addEventListener("pointermove", move, true);
+    document.addEventListener("pointerup", finish, true);
+    document.addEventListener("pointercancel", finish, true);
+    return () => {
+      document.removeEventListener("pointermove", move, true);
+      document.removeEventListener("pointerup", finish, true);
+      document.removeEventListener("pointercancel", finish, true);
+    };
+  }, [trackingPointer]);
+
+  const startRingDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const rail = railRef.current;
+    if (!rail || !event.isPrimary || event.button !== 0) return;
+    const bounds = rail.getBoundingClientRect();
+    const button = event.currentTarget;
+    const trigger = button.getBoundingClientRect();
+    const left = clamp(trigger.left - bounds.left, rail.clientWidth - button.offsetWidth);
+    touchPointerRef.current = event.pointerType === "touch";
+    suppressClickRef.current = false;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      start: { x: event.clientX, y: event.clientY },
+      grabOffset: { x: event.clientX - bounds.left - left, y: event.clientY - trigger.top },
+      point: null,
+    };
+    button.setPointerCapture(event.pointerId);
+    setTrackingPointer(true);
+  };
 
   const segments = useMemo<MeterSegment[]>(() => {
     if (controlled <= 0) return [];
@@ -100,6 +252,7 @@ export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
 
   // Compact segmented circular compliance indicator.
   if (collapsed) {
+    if (!dockHost) return null;
     const r = 13.5;
     const strokeWidth = 3;
     const circ = 2 * Math.PI * r;
@@ -116,7 +269,7 @@ export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
       ringArcs.push({
         key: segments[0].key,
         color: segments[0].color,
-        arcLen: circ,
+        arcLen: circ - strokeWidth - 2,
         offset: 0,
       });
     } else if (segCount >= 2 && controlled > 0) {
@@ -162,58 +315,42 @@ export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
       }
     }
 
-    return (
-      <div className="px-2 pb-2.5 flex justify-center">
-        <MorphTooltip
-          placement="right"
-          content={
-            <div className="space-y-1.5 min-w-[148px]">
-              <div className="flex items-center justify-between gap-3 font-medium">
-                <span>{t("在控合规率", "Compliance")}</span>
-                <span className="font-mono">{compliancePct}%</span>
-              </div>
-              {segments.length > 0 ? (
-                <div className="space-y-0.5 pt-0.5 border-t border-white/10">
-                  {segments.map((seg) => (
-                    <div
-                      key={seg.key}
-                      className="flex items-center justify-between gap-3 text-[10.5px]"
-                    >
-                      <span className="inline-flex items-center gap-1.5 text-zinc-300">
-                        <span
-                          className="h-1.5 w-1.5 rounded-full shrink-0"
-                          style={{ backgroundColor: seg.color }}
-                        />
-                        <span>{seg.label}</span>
-                      </span>
-                      <span className="font-mono text-zinc-400">
-                        {seg.count} · {seg.pct}%
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-[10.5px] text-zinc-400 font-mono">
-                  {t("受控", "Controlled")} {controlled} ·{" "}
-                  {expired > 0
-                    ? t(`${expired} 台待复校`, `${expired} overdue`)
-                    : t("效期良好", "All valid")}
-                </div>
-              )}
-            </div>
-          }
+    const dockTop = ringDock.height === null
+      ? "max(0px, calc(100% - 5.5rem))"
+      : `calc(${ringDock.height * 100}% - ${ringDock.height * 2.5}rem)`;
+
+    return createPortal(
+      <div ref={railRef} className="pointer-events-none absolute inset-x-0 inset-y-2 select-none">
+        <div
+          className="compliance-meter-position absolute flex"
+          data-dragging={dragPoint !== null}
+          style={{
+            left: dragPoint?.x ?? (ringDock.side === "left" ? 0 : "calc(100% - 2.5rem)"),
+            top: dragPoint?.y ?? dockTop,
+          }}
         >
-          <motion.button
+          <button
+            ref={ringButtonRef}
             type="button"
-            whileTap={TAP_SCALE_SUBTLE}
-            transition={SPRING_SNAPPY}
-            onClick={() =>
-              expired > 0 ? onFilterStatus("expired") : onFilterStatus("all")
-            }
-            className="relative h-9 w-9 rounded-full bg-transparent hover:bg-zinc-200/55 dark:hover:bg-white/[0.06] flex items-center justify-center transition-colors focus:outline-none"
-            aria-label={`在控设备合规率 ${compliancePct}%`}
+            data-revealed={detailsOpen || revealedByTouch || dragPoint !== null}
+            data-touch-preview={revealedByTouch}
+            data-side={ringDock.side}
+            onPointerDown={startRingDrag}
+            onClick={(event) => {
+              if (event.detail > 0 && suppressClickRef.current) return;
+              if (event.detail > 0 && touchPointerRef.current && !detailsOpen && !revealedByTouch) {
+                setRevealedByTouch(true);
+                return;
+              }
+              if (detailsOpen) setRevealedByTouch(false);
+              setDetailsOpen(!detailsOpen);
+            }}
+            className="compliance-meter-trigger pointer-events-auto relative flex size-10 cursor-grab touch-none items-center justify-center rounded-full border border-zinc-200 bg-white shadow-hairline active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 dark:border-white/10 dark:bg-[#1c1c21]"
+            aria-label={t(`在控设备合规率 ${compliancePct}%`, `Compliance rate ${compliancePct}%`)}
+            aria-expanded={detailsOpen}
+            aria-controls={detailsOpen ? detailsId : undefined}
           >
-            <svg viewBox="0 0 36 36" className="h-8 w-8 -rotate-90" fill="none">
+            <svg aria-hidden="true" viewBox="0 0 36 36" className="compliance-meter-ring h-8 w-8 -rotate-90" fill="none">
               {ringArcs.length > 0 ? (
                 ringArcs.map((arc) => (
                   <motion.circle
@@ -223,7 +360,7 @@ export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
                     r={r}
                     stroke={arc.color}
                     strokeWidth={strokeWidth}
-                    strokeLinecap={segCount === 1 ? "butt" : "round"}
+                    strokeLinecap="round"
                     initial={false}
                     animate={{
                       strokeDasharray: `${arc.arcLen} ${Math.max(0, circ - arc.arcLen)}`,
@@ -259,12 +396,58 @@ export const ComplianceMeterCard: React.FC<ComplianceMeterCardProps> = ({
                 </>
               )}
             </svg>
-            <span className="absolute inset-0 flex items-center justify-center text-[9.5px] font-mono font-semibold tabular-nums leading-none text-zinc-700 dark:text-zinc-200">
+            <span className="compliance-meter-value absolute inset-0 flex items-center justify-center text-[9.5px] font-mono font-semibold tabular-nums leading-none text-zinc-700 dark:text-zinc-200">
               {compliancePct}
             </span>
-          </motion.button>
-        </MorphTooltip>
-      </div>
+          </button>
+        </div>
+        {detailsOpen && (
+          <div
+            ref={detailsRef}
+            id={detailsId}
+            role="region"
+            aria-label={t("在控合规率", "Compliance details")}
+            className={cn(
+              "pointer-events-auto absolute z-10 w-[11rem] max-h-full overflow-y-auto rounded-xl border border-white/[0.12] bg-zinc-900/95 px-2.5 py-2 text-[11.5px] leading-relaxed text-zinc-100 shadow-elevated dark:bg-zinc-800/95",
+              ringDock.side === "left" ? "left-12" : "right-12"
+            )}
+            style={{ top: detailsTop }}
+          >
+            <div className="flex items-center justify-between gap-3 font-medium">
+              <span>{t("在控合规率", "Compliance")}</span>
+              <span className="font-mono">{compliancePct}%</span>
+            </div>
+            {segments.length > 0 ? (
+              <div className="mt-1.5 border-t border-white/10 pt-1">
+                {segments.map((seg) => (
+                  <button
+                    key={seg.key}
+                    type="button"
+                    className="flex w-full items-center justify-between gap-2 rounded px-0.5 text-left text-[10.5px] hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none"
+                    onClick={() => {
+                      seg.onSelect();
+                      setRevealedByTouch(false);
+                      setDetailsOpen(false);
+                      ringButtonRef.current?.focus();
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-zinc-300">
+                      <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: seg.color }} />
+                      {seg.label}
+                    </span>
+                    <span className="shrink-0 font-mono text-zinc-400">{seg.count} · {seg.pct}%</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-1.5 font-mono text-[10.5px] text-zinc-400">
+                {t("受控", "Controlled")} {controlled}
+              </div>
+            )}
+          </div>
+        )}
+      </div>,
+      dockHost
     );
   }
 

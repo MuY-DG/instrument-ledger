@@ -286,6 +286,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [logoDataUrl, setLogoDataUrl] = useState("");
   const [avatarDataUrl, setAvatarDataUrl] = useState("");
+  const [complianceDockHost, setComplianceDockHost] = useState<HTMLDivElement | null>(null);
   const [auth, setAuth] = useState<AuthStatus>({
     isInitialized: true,
     isAdmin: false,
@@ -2408,9 +2409,10 @@ export default function App() {
           initial={{ opacity: 0, scale: 0.994 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.32, ease: EASE_PRECISION }}
-          className="flex-1 flex min-h-0 no-print"
+          className="relative flex-1 flex min-h-0 no-print"
         >
-          {/* Left Seamless Collapsible Desktop Navigation Sidebar */}
+          <div ref={setComplianceDockHost} className="pointer-events-none absolute inset-0 z-30 overflow-hidden" />
+          {/* Collapsible desktop navigation sidebar */}
           <div
             className={cn(
               "relative shrink-0 h-full z-20",
@@ -2421,7 +2423,7 @@ export default function App() {
             initial={false}
             animate={{ width: sidebarCollapsed ? 60 : 236 }}
             transition={SPRING_SMOOTH}
-            className="h-full bg-transparent flex flex-col select-none overflow-hidden"
+            className="h-full flex flex-col select-none overflow-hidden bg-gradient-to-b from-white to-zinc-50 to-[6rem] dark:from-[#09090b] dark:to-[#111114]"
           >
             {/* Scrollable Navigation Groups (Dynamic Visibility & Custom Drag Order) */}
             <div
@@ -2874,6 +2876,7 @@ export default function App() {
             {/* Interactive Expandable Compliance Meter (Storage Meter style) */}
             <ComplianceMeterCard
               collapsed={sidebarCollapsed || !settings.expandCompliancePanel}
+              dockHost={activeWorkspace === "workbench" && workbenchImmersive ? null : complianceDockHost}
               controlled={stats.controlled}
               compliancePct={stats.compliancePct}
               valid={stats.valid}
@@ -3324,7 +3327,7 @@ export default function App() {
             </header>
 
             {/* Sleek Filter & Sort Strip */}
-            <div className="border-b border-zinc-200/75 dark:border-white/[0.06] bg-[#fafaf9] dark:bg-white/[0.015] shrink-0">
+            <div className="border-b border-zinc-200/75 dark:border-white/[0.06] bg-white dark:bg-[#09090b] shrink-0">
               <div className="px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
                   {/* Inline Search */}
