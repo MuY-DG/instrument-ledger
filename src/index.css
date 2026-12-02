@@ -80,88 +80,16 @@
   background-size: 16px 16px;
 }
 
-.compliance-meter-trigger {
-  --peek-offset: -50%;
-  transform: translateX(var(--peek-offset));
-}
-
-.compliance-meter-trigger[data-side="right"] {
-  --peek-offset: 50%;
-}
-
-.compliance-meter-value {
-  opacity: 0;
-}
-
-.compliance-meter-trigger:is(:focus-visible, [data-revealed="true"]) {
-  transform: translateX(0);
-}
-
-.compliance-meter-trigger:is(:focus-visible, [data-revealed="true"]) .compliance-meter-value {
-  opacity: 1;
-}
-
-@media (hover: hover) {
-  .compliance-meter-trigger:hover {
-    transform: translateX(0);
-  }
-
-  .compliance-meter-trigger:hover .compliance-meter-value {
-    opacity: 1;
-  }
-}
-
-@keyframes sidebar-account-grid-scroll {
-  to { background-position: var(--grid-step) calc(-1 * var(--grid-step)); }
-}
-
-@keyframes compliance-meter-spin {
-  from { transform: rotate(-90deg); opacity: 0.6; }
-  to { transform: rotate(270deg); opacity: 1; }
-}
-
 @keyframes silk-flow-drift {
   from { transform: scale(1.12) translateX(-4%); }
   to { transform: scale(1.24) translateX(4%); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .compliance-meter-position[data-dragging="false"] {
-    transition: left 520ms cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .compliance-meter-trigger {
-    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
-  }
-
-  .compliance-meter-value {
-    transition: opacity 150ms ease-out;
-  }
-
-  .compliance-meter-trigger:is(:focus-visible, [data-touch-preview="true"]) .compliance-meter-ring {
-    animation: compliance-meter-spin 650ms cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  @media (hover: hover) {
-    .compliance-meter-trigger:hover .compliance-meter-ring {
-      animation: compliance-meter-spin 650ms cubic-bezier(0.4, 0, 0.2, 1);
-    }
-  }
-
-  .sidebar-account-grid {
-    --grid-step: 16px;
-    animation: sidebar-account-grid-scroll 10s linear infinite;
-  }
-
-  .dark .sidebar-account-grid {
-    --grid-step: 12px;
-  }
-
   .silk-flow-fallback {
     animation: silk-flow-drift 8s ease-in-out infinite alternate;
   }
 
-  .sidebar-account-grid[data-paused="true"],
   .silk-flow-fallback[data-paused="true"] {
     animation-play-state: paused;
   }
@@ -243,7 +171,9 @@
   pointer-events: none;
 }
 
-.btn-sheen:hover:not(:disabled)::after {
+.btn-sheen:hover:not(:disabled)::after,
+button:hover:not(:disabled) > .btn-sheen::after,
+.btn-sheen[data-sheen-active]::after {
   animation: shimmer-slide 0.85s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -319,23 +249,45 @@
 [data-av="12"] { --av-l: #ffa3cd; --av-a: #e03cff; --av-b: #6a2cff; --av-p: #ffd2ea; --p1: 88.0% 90.0%; --p2: 8.0% 92.0%; --p3: 12.0% 4.0%; }
 
 /* Bottom-left -> top-right circular theme reveal (View Transitions API) */
+html[data-theme-transition="dialog"] {
+  view-transition-name: none;
+}
+
+html[data-theme-transition="dialog"] [data-theme-transition-panel] {
+  view-transition-name: theme-dialog;
+}
+
 html[data-theme-transition]::view-transition {
   pointer-events: none;
 }
 
 html[data-theme-transition]::view-transition-old(root),
-html[data-theme-transition]::view-transition-new(root) {
+html[data-theme-transition]::view-transition-new(root),
+html[data-theme-transition]::view-transition-old(theme-dialog),
+html[data-theme-transition]::view-transition-new(theme-dialog) {
   animation: none;
   mix-blend-mode: normal;
   display: block;
 }
 
-html[data-theme-transition]::view-transition-old(root) {
+html[data-theme-transition]::view-transition-old(root),
+html[data-theme-transition]::view-transition-old(theme-dialog) {
   z-index: 1;
 }
 
-html[data-theme-transition]::view-transition-new(root) {
+html[data-theme-transition]::view-transition-new(root),
+html[data-theme-transition]::view-transition-new(theme-dialog) {
   z-index: 9999;
+  animation: theme-reveal var(--theme-reveal-duration) cubic-bezier(0.36, 0.06, 0.2, 1) both;
+}
+
+@keyframes theme-reveal {
+  from {
+    clip-path: circle(0px at var(--theme-reveal-origin));
+  }
+  to {
+    clip-path: circle(var(--theme-reveal-radius) at var(--theme-reveal-origin));
+  }
 }
 
 /* Snap Tailwind/CSS color transitions instantaneously inside the View Transition snapshot */

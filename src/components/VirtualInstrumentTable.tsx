@@ -13,7 +13,7 @@ import { CopyButton } from "@/components/ui/InteractiveControls";
 import type { CategoryTab, Instrument } from "@/types";
 
 const ROW_HEIGHT = 66;
-const HEADER_HEIGHT = 38;
+const HEADER_HEIGHT = 37;
 const DEFAULT_VIRTUALIZE_THRESHOLD = 50;
 
 // Directional overscan: allocate larger lookahead in scroll direction
@@ -142,7 +142,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         {/* Row Selection Checkbox (supports Shift+Click range selection) */}
         <div
           role="cell"
-          className="h-full pl-5 pr-1 flex items-center justify-center"
+          className="flex h-full items-center pl-6"
           onClick={(e) => {
             e.stopPropagation();
             if ((e.target as HTMLElement).closest("button")) return;
@@ -391,6 +391,7 @@ interface VirtualInstrumentTableProps {
   selectedIds: ReadonlySet<number>;
   selectAllLabel?: string;
   resetScrollKey: string;
+  pageSize: number | "all";
   /** Starting 0-based index offset used for display row numbering across pages */
   rowOffset?: number;
   /** Enable virtualized rendering when item count exceeds virtualizeThreshold */
@@ -423,6 +424,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
   selectedIds,
   selectAllLabel = "全选当前页",
   resetScrollKey,
+  pageSize,
   rowOffset = 0,
   virtualize = true,
   virtualizeThreshold = DEFAULT_VIRTUALIZE_THRESHOLD,
@@ -439,6 +441,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
   const lastScrollTopRef = useRef(0);
   const scrollDirRef = useRef<1 | -1>(1);
   const ignoreScrollRef = useRef(false);
+  const previousView = useRef({ resetScrollKey, pageSize, rowOffset });
 
   const total = items.length;
   const totalRef = useRef(total);
@@ -486,37 +489,38 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
     return () => ro.disconnect();
   }, [syncWindowFromContainer]);
 
-  // Reset scroll cleanly when switching category, page, sort, or major filter
   useLayoutEffect(() => {
+    const previous = previousView.current;
+    previousView.current = { resetScrollKey, pageSize, rowOffset };
+
     const el = containerRef.current;
-    lastScrollTopRef.current = 0;
+    if (!el) return;
+    // In the unpaged list, the old page starts rowOffset rows below the header.
+    const keepPosition =
+      pageSize === "all" && previous.pageSize !== "all" && previous.resetScrollKey === resetScrollKey;
+    const target = keepPosition ? previous.rowOffset * ROW_HEIGHT + el.scrollTop : 0;
+
     scrollDirRef.current = 1;
-    if (el && el.scrollTop !== 0) {
-      ignoreScrollRef.current = true;
-      el.scrollTop = 0;
-      ignoreScrollRef.current = false;
-    }
+    if (el.scrollTop !== target) el.scrollTop = target;
+    lastScrollTopRef.current = el.scrollTop;
     if (shouldVirtualize) {
       const next = computeWindowRange(
-        0,
-        viewportHeightRef.current,
+        el.scrollTop,
+        el.clientHeight || viewportHeightRef.current,
         totalRef.current,
         1
       );
       rangeRef.current = next;
       setRange(next);
     }
-  }, [resetScrollKey, shouldVirtualize]);
+  }, [resetScrollKey, pageSize, rowOffset, shouldVirtualize]);
 
   // Keep rendered window clamped when items shrink dynamically (e.g. search or delete)
   useEffect(() => {
     if (!shouldVirtualize) return;
     const el = containerRef.current;
     if (!el) return;
-    const maxScroll = Math.max(
-      0,
-      HEADER_HEIGHT + total * ROW_HEIGHT - viewportHeightRef.current
-    );
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
     if (el.scrollTop > maxScroll) {
       ignoreScrollRef.current = true;
       el.scrollTop = maxScroll;
@@ -609,7 +613,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
     <div
       ref={containerRef}
       onScroll={shouldVirtualize ? handleScroll : undefined}
-      className="flex-1 overflow-auto overscroll-y-contain"
+      className="min-h-0 flex-1 overflow-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable]"
     >
       <div
         role="table"
@@ -624,13 +628,13 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
           <div
             role="row"
             className={cn(
-              "grid items-center border-b border-zinc-200/80 dark:border-white/[0.07] text-[11px] font-medium text-zinc-400 dark:text-zinc-500 select-none",
+              "grid items-center text-[11px] font-medium text-zinc-400 dark:text-zinc-500 select-none",
               TABLE_GRID_COLS
             )}
           >
             <div
               role="columnheader"
-              className="py-2.5 pl-5 pr-1 flex items-center justify-center"
+              className="flex items-center py-2.5 pl-6"
             >
               <PrecisionCheckbox
                 checked={allVisibleSelected}

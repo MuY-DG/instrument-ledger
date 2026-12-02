@@ -67,6 +67,7 @@ interface TablePaginationProps {
   totalPages: number;
   totalItems: number;
   categoryTotal?: number;
+  complianceControl: React.ReactNode;
   pageSize: PageSizeOption;
   onPageChange: (page: number) => void;
   onPageSizeChange: (nextSize: PageSizeOption) => void;
@@ -77,6 +78,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
   totalPages,
   totalItems,
   categoryTotal,
+  complianceControl,
   pageSize,
   onPageChange,
   onPageSizeChange,
@@ -104,35 +106,38 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
   );
 
   return (
-    <div className="flex w-full flex-wrap items-center gap-2.5">
-      <div
-        className="mr-auto inline-flex items-center gap-1 whitespace-nowrap text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400"
-        title={
-          isFiltered
-            ? t(
-                `当前筛选共 ${totalItems} 条，本分类总计 ${categoryTotal} 条`,
-                `Showing ${totalItems} of ${categoryTotal} items`
-              )
-            : t(`共 ${totalItems} 条设备记录`, `${totalItems} total items`)
-        }
-      >
-        {!isEn && <span>共</span>}
-        <SlidingNumber
-          value={totalItems}
-          className="font-mono font-semibold text-zinc-800 dark:text-zinc-100"
-        />
-        {isFiltered && (
-          <span className="font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
-            / {categoryTotal}
-          </span>
-        )}
-        <span>{t("条", "items")}</span>
+    <div className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2">
+      <div className="col-start-1 row-start-1 flex items-center gap-1.5">
+        <div
+          className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400"
+          title={
+            isFiltered
+              ? t(
+                  `当前筛选共 ${totalItems} 条，本分类总计 ${categoryTotal} 条`,
+                  `Showing ${totalItems} of ${categoryTotal} items`
+                )
+              : t(`共 ${totalItems} 条设备记录`, `${totalItems} total items`)
+          }
+        >
+          {!isEn && <span>共</span>}
+          <SlidingNumber
+            value={totalItems}
+            className="font-mono font-semibold text-zinc-800 dark:text-zinc-100"
+          />
+          {isFiltered && (
+            <span className="font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+              / {categoryTotal}
+            </span>
+          )}
+          <span>{t("条", "items")}</span>
+        </div>
+        {complianceControl}
       </div>
 
       {totalItems > 0 && !isShowAll && totalPages > 1 && (
         <nav
           aria-label={t("台账分页导航", "Pagination")}
-          className="inline-flex items-center gap-0.5 rounded-lg bg-zinc-100/70 p-0.5 dark:bg-white/[0.05]"
+          className="col-start-2 row-start-1 flex min-w-0 max-w-full items-center gap-0.5 justify-self-end rounded-lg bg-zinc-100/70 p-0.5 dark:bg-white/[0.05]"
         >
           <button
             type="button"
@@ -140,49 +145,51 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
             onClick={() => onPageChange(Math.max(1, currentPage - 1))}
             aria-label={t("上一页", "Previous page")}
             title={t("上一页", "Previous page")}
-            className="btn-tactile h-7 w-7 rounded-lg inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+            className="btn-tactile size-6 shrink-0 rounded-md inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
 
-          {pageTokens.map((token) => {
-            if (token === "ellipsis-left" || token === "ellipsis-right") {
+          <div className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto">
+            {pageTokens.map((token) => {
+              if (token === "ellipsis-left" || token === "ellipsis-right") {
+                return (
+                  <span
+                    key={token}
+                    className="px-1 text-[11px] font-mono text-zinc-400 dark:text-zinc-600 select-none"
+                  >
+                    ···
+                  </span>
+                );
+              }
+              const active = token === currentPage;
               return (
-                <span
+                <motion.button
                   key={token}
-                  className="px-1 text-[11px] font-mono text-zinc-400 dark:text-zinc-600 select-none"
+                  type="button"
+                  whileTap={TAP_SCALE_ICON}
+                  transition={SPRING_SNAPPY}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => onPageChange(token)}
+                  className={cn(
+                    "relative inline-flex size-6 shrink-0 items-center justify-center rounded-md font-mono text-[11px] tabular-nums transition-colors focus-visible:outline-offset-[-2px]",
+                    active
+                      ? "font-semibold text-zinc-950 dark:text-white"
+                      : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]"
+                  )}
                 >
-                  ···
-                </span>
+                  {active && (
+                    <motion.span
+                      layoutId="pagination-active-pill"
+                      transition={SPRING_SNAPPY}
+                      className="absolute inset-0 rounded-md bg-white shadow-hairline dark:bg-white/[0.12]"
+                    />
+                  )}
+                  <span className="relative z-10">{token}</span>
+                </motion.button>
               );
-            }
-            const active = token === currentPage;
-            return (
-              <motion.button
-                key={token}
-                type="button"
-                whileTap={TAP_SCALE_ICON}
-                transition={SPRING_SNAPPY}
-                aria-current={active ? "page" : undefined}
-                onClick={() => onPageChange(token)}
-                className={cn(
-                  "relative min-w-[26px] h-7 px-1.5 rounded-lg font-mono tabular-nums text-[11px] inline-flex items-center justify-center transition-colors",
-                  active
-                    ? "font-semibold text-zinc-950 dark:text-white"
-                    : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]"
-                )}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="pagination-active-pill"
-                    transition={SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-md bg-white shadow-hairline dark:bg-white/[0.12]"
-                  />
-                )}
-                <span className="relative z-10">{token}</span>
-              </motion.button>
-            );
-          })}
+            })}
+          </div>
 
           <button
             type="button"
@@ -190,7 +197,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
             onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
             aria-label={t("下一页", "Next page")}
             title={t("下一页", "Next page")}
-            className="btn-tactile h-7 w-7 rounded-lg inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors"
+            className="btn-tactile size-6 shrink-0 rounded-md inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/70 dark:hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors"
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -204,7 +211,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
           onChange={onPageSizeChange}
           size="xs"
           align="right"
-          className="h-7 min-w-[88px] px-2 py-0 text-[11px] tabular-nums shadow-none"
+          className="col-start-3 row-start-1 h-7 w-[88px] px-2 py-0 text-[11px] tabular-nums shadow-none"
           menuClassName="min-w-[112px]"
         />
       )}

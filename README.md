@@ -43,7 +43,7 @@ There are no preset credentials. Routine upgrades keep the local SQLite ledger, 
 ## ✨ Features
 
 - **Instrument and gauge ledgers.** Maintain separate registers for measuring instruments and inspection gauges. Import `.xlsx` files, including the two-sheet JSSK-MPR-170 template. Filter, batch edit, export to Excel, and print in A4 landscape.
-- **Calibration tracking.** Calculate the next calibration date from each item's interval, set multiple due-date thresholds, and use the sidebar to see compliance rates and overdue items.
+- **Calibration tracking.** Calculate the next calibration date from each item's interval, set multiple due-date thresholds, and check compliance and overdue totals from the indicator next to the ledger record count.
 - **Photos and calibration reports.** Attach equipment location photos and retain report history on each record. Preview PDFs and images in the app, and update the calibration date from an attached report.
 - **Data and access.** Use read-only browsing or sign in as the local administrator. Lock the app with a PIN, export and restore ZIP backups, or sync across devices with S3-compatible storage and optional end-to-end encryption.
 - **Desktop controls.** Switch between English and Simplified Chinese, use light or dark mode, and search from the command palette with `⌘K` / `Ctrl+K`. Configure whether closing the window exits the app or keeps it in the tray or menu bar.

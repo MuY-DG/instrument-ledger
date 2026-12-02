@@ -356,7 +356,6 @@ fn seed_default_settings(conn: &Connection) -> Result<(), String> {
         ("custom_app_icons", "[]"),
         ("compact_toolbar", "1"),
         ("show_import_button", "0"),
-        ("expand_compliance_panel", "0"),
         ("sidebar_nav_config", ""),
         ("keep_admin_session", "1"),
         ("admin_session_days", "7"),
@@ -545,7 +544,6 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings, String> {
         custom_app_icons,
         compact_toolbar,
         show_import_button,
-        expand_compliance_panel: get_or("expand_compliance_panel", "0") == "1",
         sidebar_nav_config,
         keep_admin_session,
         admin_session_days,
@@ -917,7 +915,6 @@ mod tests {
         assert!(s1.custom_app_icons.is_empty());
         assert!(s1.compact_toolbar);
         assert!(!s1.show_import_button);
-        assert!(!s1.expand_compliance_panel);
         assert_eq!(s1.sidebar_nav_config, "");
         assert!(s1.keep_admin_session);
         assert!(!s1.app_lock_enabled);
@@ -952,10 +949,7 @@ mod tests {
         assert_eq!(s2.admin_title, DEFAULT_ADMIN_TITLE);
         assert_eq!(s2.admin_avatar_path, "");
 
-        set_setting(&conn, "expand_compliance_panel", "1").unwrap();
         drop(conn);
-        let conn = init_db(&db_path).expect("reopen failed");
-        assert!(load_app_settings(&conn).unwrap().expand_compliance_panel);
 
         let _ = std::fs::remove_dir_all(&root);
     }

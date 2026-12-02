@@ -589,9 +589,6 @@ pub fn update_appearance_preferences(
         if let Some(show_imp) = input.show_import_button {
             set_setting(&conn, "show_import_button", if show_imp { "1" } else { "0" })?;
         }
-        if let Some(expand) = input.expand_compliance_panel {
-            set_setting(&conn, "expand_compliance_panel", if expand { "1" } else { "0" })?;
-        }
         if let Some(nav_cfg) = input.sidebar_nav_config {
             set_setting(&conn, "sidebar_nav_config", nav_cfg.trim())?;
         }
@@ -1829,9 +1826,6 @@ pub fn update_settings(
     }
     if let Some(show_imp) = input.show_import_button {
         set_setting(&conn, "show_import_button", if show_imp { "1" } else { "0" })?;
-    }
-    if let Some(expand) = input.expand_compliance_panel {
-        set_setting(&conn, "expand_compliance_panel", if expand { "1" } else { "0" })?;
     }
     if let Some(nav_cfg) = input.sidebar_nav_config {
         set_setting(&conn, "sidebar_nav_config", nav_cfg.trim())?;

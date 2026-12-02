@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { motion } from "motion/react";
 import {
@@ -30,11 +30,8 @@ import { normalizeAppIconToPngBase64 } from "@/lib/appIconUtils";
 import { useI18n } from "@/lib/i18n";
 import { SPRING_SNAPPY, TAP_SCALE, TAP_SCALE_SUBTLE } from "@/lib/motion";
 import {
-  areSidebarConfigsEqual,
-  getDefaultSidebarNavConfig,
   parseSidebarNavConfig,
   serializeSidebarNavConfig,
-  type SidebarNavConfig,
 } from "@/lib/sidebarConfig";
 import type { ThemePreference } from "@/lib/themeTransition";
 import {
@@ -48,13 +45,12 @@ import { confirmDialog } from "@/components/ConfirmDialog";
 import { InfoTip } from "@/components/InfoTip";
 import { SidebarNavEditor } from "@/components/SidebarNavEditor";
 import { PrecisionSelect, PrecisionSwitch } from "@/components/ui/FormControls";
-import { ActionStatusButton, useActionStatus } from "@/components/ui/InteractiveControls";
+import { ActionStatusButton } from "@/components/ui/InteractiveControls";
 import type {
   AppSettings,
   AppearancePreferencesInput,
   CloseBehavior,
   UiLanguage,
-  UiScaleMode,
 } from "@/types";
 
 const COMPACT_INPUT_CLS =
@@ -80,7 +76,7 @@ interface AppearanceSettingsTabProps {
   autoUiZoom: number;
   onSelectThemePreference: (pref: ThemePreference, triggerEl?: HTMLElement | null) => void;
   onAppearanceChange: (patch: AppearancePreferencesInput) => Promise<AppSettings | null>;
-  onSettingsChanged: (next: AppSettings) => void;
+  onSettingsChanged: (next: Partial<AppSettings>) => void;
   onDirtyChange: (dirty: boolean) => void;
   onNotify: (msg: string, type?: "success" | "error") => void;
   onRequestLogin?: () => void;
@@ -104,102 +100,53 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 }) => {
   const { t } = useI18n();
 
-  // Staged draft state for ALL appearance settings
-  const [draftTheme, setDraftTheme] = useState<ThemePreference>(themePreference);
-  const [draftAppIconId, setDraftAppIconId] = useState<string>(settings.appIconId || "default");
-  const [draftLanguage, setDraftLanguage] = useState<UiLanguage>(settings.uiLanguage || "system");
-  const [draftScaleMode, setDraftScaleMode] = useState<UiScaleMode>(
-    settings.uiScaleMode || "auto"
-  );
-  const [draftScale, setDraftScale] = useState<number>(clampUiScale(settings.uiScale || 1.0));
-  const [draftShowTrayIcon, setDraftShowTrayIcon] = useState<boolean>(settings.showTrayIcon);
-  const [draftCloseBehavior, setDraftCloseBehavior] = useState(settings.closeBehavior);
-  const [draftCompactToolbar, setDraftCompactToolbar] = useState<boolean>(
-    settings.compactToolbar !== false
-  );
-  const [draftShowImportButton, setDraftShowImportButton] = useState<boolean>(
-    Boolean(settings.showImportButton)
-  );
-  const [draftExpandCompliancePanel, setDraftExpandCompliancePanel] = useState(
-    settings.expandCompliancePanel
-  );
-  const [draftSidebarConfig, setDraftSidebarConfig] = useState<SidebarNavConfig>(() =>
-    parseSidebarNavConfig(settings.sidebarNavConfig)
-  );
+  const appIconId = settings.appIconId || "default";
+  const language = settings.uiLanguage || "system";
+  const scaleMode = settings.uiScaleMode || "auto";
+  const scale = clampUiScale(settings.uiScale || 1.0);
+  const sidebarConfig = useMemo(() => parseSidebarNavConfig(settings.sidebarNavConfig), [settings.sidebarNavConfig]);
+  const lastIconSelection = useRef<Promise<AppSettings | null> | null>(null);
 
-  // Staged draft state for Excel Export & Print Header
-  const [docCode, setDocCode] = useState(settings.docCode);
-  const [docVersion, setDocVersion] = useState(settings.docVersion);
-  const [docTitle, setDocTitle] = useState(settings.docTitle);
-  const [docSubtitle, setDocSubtitle] = useState(settings.docSubtitle);
-  const [weeklyNotice, setWeeklyNotice] = useState(settings.weeklyNotice);
+  const {
+    docCode: savedCode,
+    docVersion: savedVersion,
+    docTitle: savedTitle,
+    docSubtitle: savedSubtitle,
+    weeklyNotice: savedNotice,
+    companyLogoPath,
+  } = settings;
+  const savedHeader = useMemo(() => ({
+    docCode: savedCode,
+    docVersion: savedVersion,
+    docTitle: savedTitle,
+    docSubtitle: savedSubtitle,
+    weeklyNotice: savedNotice,
+  }), [savedCode, savedVersion, savedTitle, savedSubtitle, savedNotice]);
+  const [header, setHeader] = useState(savedHeader);
   const [savedLogoPreview, setSavedLogoPreview] = useState("");
   const [pendingLogo, setPendingLogo] = useState<PendingLogoAction>(null);
 
-  // Custom app icons & busy states
   const [customIconPreviews, setCustomIconPreviews] = useState<Record<string, string>>({});
   const [uploadingIcon, setUploadingIcon] = useState(false);
   const [deletingIconId, setDeletingIconId] = useState<string | null>(null);
-  const [savingAll, setSavingAll] = useState(false);
+  const [savingHeader, setSavingHeader] = useState(false);
   const [resettingAll, setResettingAll] = useState(false);
-  const [resettingHeader, setResettingHeader] = useState(false);
-
-  const {
-    status: saveStatus,
-    setStatus: setSaveStatus,
-    setTransientSuccess: setSaveSuccess,
-  } = useActionStatus(1400);
-
-  // Sync draft when persisted settings or themePreference change externally
-  useEffect(() => {
-    setDraftTheme(themePreference);
-  }, [themePreference]);
+  const editingCustomIcons = uploadingIcon || deletingIconId !== null;
 
   useEffect(() => {
-    setDraftAppIconId(settings.appIconId || "default");
-    setDraftLanguage(settings.uiLanguage || "system");
-    setDraftScaleMode(settings.uiScaleMode || "auto");
-    setDraftScale(clampUiScale(settings.uiScale || 1.0));
-    setDraftShowTrayIcon(settings.showTrayIcon);
-    setDraftCloseBehavior(settings.closeBehavior);
-    setDraftCompactToolbar(settings.compactToolbar !== false);
-    setDraftShowImportButton(Boolean(settings.showImportButton));
-    setDraftExpandCompliancePanel(settings.expandCompliancePanel);
-    setDraftSidebarConfig(parseSidebarNavConfig(settings.sidebarNavConfig));
-    setDocCode(settings.docCode);
-    setDocVersion(settings.docVersion);
-    setDocTitle(settings.docTitle);
-    setDocSubtitle(settings.docSubtitle);
-    setWeeklyNotice(settings.weeklyNotice);
-    setPendingLogo(null);
-  }, [
-    settings.appIconId,
-    settings.uiLanguage,
-    settings.uiScaleMode,
-    settings.uiScale,
-    settings.showTrayIcon,
-    settings.closeBehavior,
-    settings.compactToolbar,
-    settings.showImportButton,
-    settings.expandCompliancePanel,
-    settings.sidebarNavConfig,
-    settings.docCode,
-    settings.docVersion,
-    settings.docTitle,
-    settings.docSubtitle,
-    settings.weeklyNotice,
-  ]);
+    setHeader(savedHeader);
+  }, [savedHeader]);
 
   useEffect(() => {
-    if (settings.companyLogoPath) {
-      api
-        .getStoredImageDataUrl(settings.companyLogoPath)
-        .then(setSavedLogoPreview)
-        .catch(() => setSavedLogoPreview(""));
-    } else {
-      setSavedLogoPreview("");
+    let active = true;
+    setSavedLogoPreview("");
+    if (companyLogoPath) {
+      api.getStoredImageDataUrl(companyLogoPath).then((url) => {
+        if (active) setSavedLogoPreview(url);
+      }).catch(() => {});
     }
-  }, [settings.companyLogoPath]);
+    return () => { active = false; };
+  }, [companyLogoPath]);
 
   useEffect(() => {
     let active = true;
@@ -237,160 +184,68 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
         ? pendingLogo.previewUrl
         : savedLogoPreview;
 
-  const draftEffectiveZoom = draftScaleMode === "auto" ? autoUiZoom : draftScale;
-  const draftZoomPct = Math.round(draftEffectiveZoom * 100);
+  const effectiveZoom = scaleMode === "auto" ? autoUiZoom : scale;
   const autoZoomPct = Math.round(autoUiZoom * 100);
-
-  const persistedSidebarConfig = useMemo(
-    () => parseSidebarNavConfig(settings.sidebarNavConfig),
-    [settings.sidebarNavConfig]
-  );
-
-  const appearancePrefsDirty =
-    draftTheme !== themePreference ||
-    draftAppIconId !== (settings.appIconId || "default") ||
-    draftLanguage !== (settings.uiLanguage || "system") ||
-    draftScaleMode !== (settings.uiScaleMode || "auto") ||
-    (draftScaleMode === "manual" &&
-      Math.abs(draftScale - clampUiScale(settings.uiScale || 1.0)) > 0.005) ||
-    draftShowTrayIcon !== settings.showTrayIcon ||
-    draftCloseBehavior !== settings.closeBehavior ||
-    draftCompactToolbar !== (settings.compactToolbar !== false) ||
-    draftShowImportButton !== Boolean(settings.showImportButton) ||
-    draftExpandCompliancePanel !== settings.expandCompliancePanel ||
-    !areSidebarConfigsEqual(draftSidebarConfig, persistedSidebarConfig);
-
-  const headerFieldsDirty =
-    isAdmin &&
-    (docCode !== settings.docCode ||
-      docVersion !== settings.docVersion ||
-      docTitle !== settings.docTitle ||
-      docSubtitle !== settings.docSubtitle ||
-      weeklyNotice !== settings.weeklyNotice ||
-      pendingLogo !== null);
-
-  const isDirty = appearancePrefsDirty || headerFieldsDirty;
+  const headerTextDirty = Object.keys(savedHeader).some((field) => {
+    const key = field as keyof typeof savedHeader;
+    return header[key] !== savedHeader[key];
+  });
+  const headerDirty = isAdmin && (headerTextDirty || pendingLogo !== null);
 
   useEffect(() => {
-    onDirtyChange(isDirty);
+    onDirtyChange(headerDirty);
     return () => onDirtyChange(false);
-  }, [isDirty, onDirtyChange]);
+  }, [headerDirty, onDirtyChange]);
 
-  const handleRevertDraft = () => {
-    setDraftTheme(themePreference);
-    setDraftAppIconId(settings.appIconId || "default");
-    setDraftLanguage(settings.uiLanguage || "system");
-    setDraftScaleMode(settings.uiScaleMode || "auto");
-    setDraftScale(clampUiScale(settings.uiScale || 1.0));
-    setDraftShowTrayIcon(settings.showTrayIcon);
-    setDraftCloseBehavior(settings.closeBehavior);
-    setDraftCompactToolbar(settings.compactToolbar !== false);
-    setDraftShowImportButton(Boolean(settings.showImportButton));
-    setDraftExpandCompliancePanel(settings.expandCompliancePanel);
-    setDraftSidebarConfig(parseSidebarNavConfig(settings.sidebarNavConfig));
-    setDocCode(settings.docCode);
-    setDocVersion(settings.docVersion);
-    setDocTitle(settings.docTitle);
-    setDocSubtitle(settings.docSubtitle);
-    setWeeklyNotice(settings.weeklyNotice);
+  const handleRevertHeader = () => {
+    setHeader(savedHeader);
     setPendingLogo(null);
   };
 
-  const handleSaveAll = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (savingAll || !isDirty) return;
-    setSavingAll(true);
-    setSaveStatus("loading");
+  const handleStageHeaderDefaults = () => {
+    setHeader(DEFAULT_EXPORT_HEADER);
+    setPendingLogo(companyLogoPath ? { type: "remove" } : null);
+  };
+
+  const handleSaveHeader = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (savingHeader || resettingAll || !headerDirty) return;
+    setSavingHeader(true);
     try {
-      // 1. Apply theme preference (triggers smooth View Transition)
-      if (draftTheme !== themePreference) {
-        onSelectThemePreference(draftTheme);
-      }
-
-      // 2. Persist appearance & window/tray/layout preferences
-      const prefPatch: AppearancePreferencesInput = {};
-      if (draftAppIconId !== (settings.appIconId || "default")) {
-        prefPatch.appIconId = draftAppIconId;
-      }
-      if (draftLanguage !== (settings.uiLanguage || "system")) {
-        prefPatch.uiLanguage = draftLanguage;
-      }
-      if (draftScaleMode !== (settings.uiScaleMode || "auto")) {
-        prefPatch.uiScaleMode = draftScaleMode;
-      }
-      if (
-        draftScaleMode === "manual" &&
-        (draftScaleMode !== settings.uiScaleMode ||
-          Math.abs(draftScale - clampUiScale(settings.uiScale || 1.0)) > 0.005)
-      ) {
-        prefPatch.uiScale = draftScale;
-      }
-      if (draftShowTrayIcon !== settings.showTrayIcon) {
-        prefPatch.showTrayIcon = draftShowTrayIcon;
-      }
-      if (draftCloseBehavior !== settings.closeBehavior) {
-        prefPatch.closeBehavior = draftCloseBehavior;
-      }
-      if (draftCompactToolbar !== (settings.compactToolbar !== false)) {
-        prefPatch.compactToolbar = draftCompactToolbar;
-      }
-      if (draftShowImportButton !== Boolean(settings.showImportButton)) {
-        prefPatch.showImportButton = draftShowImportButton;
-      }
-      if (draftExpandCompliancePanel !== settings.expandCompliancePanel) {
-        prefPatch.expandCompliancePanel = draftExpandCompliancePanel;
-      }
-      if (!areSidebarConfigsEqual(draftSidebarConfig, persistedSidebarConfig)) {
-        prefPatch.sidebarNavConfig = serializeSidebarNavConfig(draftSidebarConfig);
-      }
-
-      let latestSettings: AppSettings | null = null;
-      if (Object.keys(prefPatch).length > 0) {
-        latestSettings = await onAppearanceChange(prefPatch);
-      }
-
-      // 3. Persist Excel Export & Print Header (Admin only)
-      if (isAdmin && headerFieldsDirty) {
-        if (pendingLogo?.type === "upload") {
-          await api.uploadCompanyLogo(pendingLogo.sourcePath);
-        } else if (pendingLogo?.type === "remove") {
-          await api.removeCompanyLogo();
-        }
-        latestSettings = await api.updateSettings({
-          docCode,
-          docVersion,
-          docTitle,
-          docSubtitle,
-          weeklyNotice,
-        });
+      if (pendingLogo?.type === "upload") {
+        const path = await api.uploadCompanyLogo(pendingLogo.sourcePath);
+        onSettingsChanged({ companyLogoPath: path });
+        setPendingLogo(null);
+      } else if (pendingLogo?.type === "remove") {
+        await api.removeCompanyLogo();
+        onSettingsChanged({ companyLogoPath: "" });
         setPendingLogo(null);
       }
 
-      if (latestSettings) {
-        onSettingsChanged(latestSettings);
+      if (headerTextDirty) {
+        const { docCode, docVersion, docTitle, docSubtitle, weeklyNotice } = await api.updateSettings(header);
+        onSettingsChanged({ docCode, docVersion, docTitle, docSubtitle, weeklyNotice });
       }
-      setSaveSuccess();
-      onNotify(t("外观设置已保存", "Appearance settings saved"), "success");
+      onNotify(t("Excel 导出与打印表头已保存", "Export & print header saved"), "success");
     } catch (err) {
-      setSaveStatus("idle");
       onNotify(String(err), "error");
     } finally {
-      setSavingAll(false);
+      setSavingHeader(false);
     }
   };
 
   const handleResetAllAppearance = async () => {
-    if (resettingAll || savingAll) return;
+    if (resettingAll || savingHeader || editingCustomIcons) return;
     const ok = await confirmDialog({
       title: t("恢复全部外观默认设置", "Reset All Appearance Settings"),
       description: isAdmin
         ? t(
-            "将恢复主题、应用图标、语言、界面缩放、工具栏显示、侧边栏排序、窗口与托盘以及 Excel 导出与打印表头（含公司 Logo）为初始默认值，确定继续？",
-            "Reset theme, app icon, language, scale, toolbar & sidebar layout, window & tray, and Excel export & print header (including company logo) to factory defaults?"
+            "主题、应用图标、语言、缩放、工具栏、侧边栏和窗口设置会立即恢复默认。Excel 导出与打印表头会填入默认值，点击保存后生效。",
+            "Theme, app icon, language, scale, toolbar, sidebar, and window settings reset immediately. Save the export and print header to apply its default values."
           )
         : t(
-            "将恢复主题、应用图标、语言、界面缩放、工具栏显示、侧边栏排序与窗口托盘为初始默认值，确定继续？",
-            "Reset theme, app icon, language, scale, toolbar & sidebar layout, and window & tray to factory defaults?"
+            "将主题、应用图标、语言、缩放、工具栏、侧边栏和窗口设置恢复为默认值。",
+            "Reset theme, app icon, language, scale, toolbar, sidebar, and window settings to their defaults."
           ),
       confirmText: t("恢复默认", "Reset Defaults"),
       destructive: true,
@@ -399,10 +254,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
     setResettingAll(true);
     try {
-      if (themePreference !== "system") {
-        onSelectThemePreference("system");
-      }
-      let latest = await onAppearanceChange({
+      const updated = await onAppearanceChange({
         appIconId: "default",
         uiLanguage: "system",
         uiScaleMode: "auto",
@@ -411,74 +263,28 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
         closeBehavior: "ask",
         compactToolbar: true,
         showImportButton: false,
-        expandCompliancePanel: false,
         sidebarNavConfig: "",
       });
-      setDraftSidebarConfig(getDefaultSidebarNavConfig());
-
-      if (isAdmin) {
-        if (settings.companyLogoPath) {
-          await api.removeCompanyLogo();
-        }
-        latest = await api.updateSettings({
-          docCode: DEFAULT_EXPORT_HEADER.docCode,
-          docVersion: DEFAULT_EXPORT_HEADER.docVersion,
-          docTitle: DEFAULT_EXPORT_HEADER.docTitle,
-          docSubtitle: DEFAULT_EXPORT_HEADER.docSubtitle,
-          weeklyNotice: DEFAULT_EXPORT_HEADER.weeklyNotice,
-        });
-      }
-
-      setPendingLogo(null);
-      if (latest) onSettingsChanged(latest);
-      onNotify(t("全部外观设置已恢复默认", "All appearance settings restored to defaults"), "success");
-    } catch (err) {
-      onNotify(String(err), "error");
+      if (!updated) return;
+      if (themePreference !== "system") onSelectThemePreference("system");
+      if (isAdmin) handleStageHeaderDefaults();
+      onNotify(t("外观偏好已恢复默认", "Appearance preferences restored to defaults"), "success");
     } finally {
       setResettingAll(false);
     }
   };
 
-  const handleResetExportHeaderOnly = async () => {
-    if (!isAdmin || resettingHeader || savingAll) return;
-    const ok = await confirmDialog({
-      title: t("恢复导出与打印表头默认设置", "Reset Export & Print Header"),
-      description: t(
-        "仅将表单编号/版本、台账标题、英文标题、表头说明及公司 Logo 恢复为默认值，不影响其他外观设置。",
-        "Only resets form code/version, titles, header notice, and company logo to defaults. Other appearance settings stay unchanged."
-      ),
-      confirmText: t("恢复默认", "Reset"),
-      destructive: true,
-    });
-    if (!ok) return;
+  const selectAppIcon = (nextIconId: string) => {
+    if (resettingAll || editingCustomIcons || appIconId === nextIconId) return;
+    lastIconSelection.current = onAppearanceChange({ appIconId: nextIconId });
+  };
 
-    setResettingHeader(true);
-    try {
-      if (settings.companyLogoPath) {
-        await api.removeCompanyLogo();
-      }
-      const updated = await api.updateSettings({
-        docCode: DEFAULT_EXPORT_HEADER.docCode,
-        docVersion: DEFAULT_EXPORT_HEADER.docVersion,
-        docTitle: DEFAULT_EXPORT_HEADER.docTitle,
-        docSubtitle: DEFAULT_EXPORT_HEADER.docSubtitle,
-        weeklyNotice: DEFAULT_EXPORT_HEADER.weeklyNotice,
-      });
-      setPendingLogo(null);
-      onSettingsChanged(updated);
-      onNotify(
-        t("Excel 导出与打印表头已恢复默认", "Export & print header restored to defaults"),
-        "success"
-      );
-    } catch (err) {
-      onNotify(String(err), "error");
-    } finally {
-      setResettingHeader(false);
-    }
+  const setManualScale = (next: number) => {
+    void onAppearanceChange({ uiScaleMode: "manual", uiScale: clampUiScale(next) });
   };
 
   const handleAddCustomAppIcon = async () => {
-    if (uploadingIcon) return;
+    if (resettingAll || editingCustomIcons) return;
     const picked = await open({
       multiple: false,
       title: t("选择自定义应用图标", "Select Custom App Icon"),
@@ -493,14 +299,14 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
     setUploadingIcon(true);
     try {
+      await lastIconSelection.current;
       const raw = await api.readExternalFileBase64(picked);
       const pngBase64 = await normalizeAppIconToPngBase64(raw.mime, raw.base64);
       const baseName =
         raw.fileName.replace(/\.[^.]+$/, "").trim().slice(0, 16) ||
         t("自定义图标", "Custom Icon");
       const updated = await api.addCustomAppIcon(baseName, pngBase64);
-      onSettingsChanged(updated);
-      setDraftAppIconId(updated.appIconId);
+      onSettingsChanged({ appIconId: updated.appIconId, customAppIcons: updated.customAppIcons });
       onNotify(t("自定义应用图标已添加并启用", "Custom app icon added and applied"), "success");
     } catch (err) {
       onNotify(String(err), "error");
@@ -511,14 +317,12 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
   const handleDeleteCustomAppIcon = async (e: React.MouseEvent, iconId: string) => {
     e.stopPropagation();
-    if (deletingIconId) return;
+    if (resettingAll || editingCustomIcons) return;
     setDeletingIconId(iconId);
     try {
+      await lastIconSelection.current;
       const updated = await api.deleteCustomAppIcon(iconId);
-      onSettingsChanged(updated);
-      if (draftAppIconId === iconId) {
-        setDraftAppIconId(updated.appIconId);
-      }
+      onSettingsChanged({ appIconId: updated.appIconId, customAppIcons: updated.customAppIcons });
       onNotify(t("已移除自定义图标", "Custom app icon removed"), "success");
     } catch (err) {
       onNotify(String(err), "error");
@@ -528,7 +332,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
   };
 
   const handlePickLogo = async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || savingHeader || resettingAll) return;
     const picked = await open({
       multiple: false,
       title: t("选择公司表头 Logo 图片", "Select Company Header Logo"),
@@ -549,10 +353,10 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
   };
 
   const handleStageRemoveLogo = () => {
-    if (!isAdmin) return;
+    if (!isAdmin || savingHeader || resettingAll) return;
     if (pendingLogo?.type === "upload") {
       setPendingLogo(null);
-    } else if (settings.companyLogoPath) {
+    } else if (companyLogoPath) {
       setPendingLogo({ type: "remove" });
     }
   };
@@ -579,7 +383,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
   ];
 
   const scaleSelectValue =
-    draftScaleMode === "auto" ? "auto" : String(Math.round(draftScale * 100));
+    scaleMode === "auto" ? "auto" : String(Math.round(scale * 100));
 
   const scaleSelectOptions = useMemo(() => {
     const opts = [
@@ -590,17 +394,17 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
       }),
     ];
     if (
-      draftScaleMode === "manual" &&
-      !opts.some((o) => o.value === String(Math.round(draftScale * 100)))
+      scaleMode === "manual" &&
+      !opts.some((o) => o.value === String(Math.round(scale * 100)))
     ) {
-      const pct = Math.round(draftScale * 100);
+      const pct = Math.round(scale * 100);
       opts.push({ value: String(pct), label: `${pct}%` });
     }
     return opts;
-  }, [autoZoomPct, draftScaleMode, draftScale, t]);
+  }, [autoZoomPct, scaleMode, scale, t]);
 
   return (
-    <form onSubmit={handleSaveAll} className="flex-1 flex flex-col min-h-0">
+    <form onSubmit={handleSaveHeader} className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 overflow-y-auto p-6 space-y-4">
         {/* 1. Theme Selection (Taller, refined preview cards) */}
         <section className="space-y-2.5">
@@ -612,14 +416,15 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
           </div>
           <div className="grid grid-cols-3 gap-3">
             {themeOptions.map((opt) => {
-              const active = draftTheme === opt.id;
+              const active = themePreference === opt.id;
               return (
                 <motion.button
                   key={opt.id}
                   type="button"
                   whileTap={TAP_SCALE_SUBTLE}
                   transition={SPRING_SNAPPY}
-                  onClick={() => setDraftTheme(opt.id)}
+                  onClick={(event) => { if (!active) onSelectThemePreference(opt.id, event.currentTarget); }}
+                  aria-pressed={active}
                   className={cn(
                     "group relative rounded-xl border p-3 text-left transition-all cursor-pointer",
                     active
@@ -741,14 +546,16 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
           <div className="flex flex-wrap items-center gap-2.5">
             {builtInIcons.map((item) => {
-              const active = draftAppIconId === item.id;
+              const active = appIconId === item.id;
               return (
                 <motion.button
                   key={item.id}
                   type="button"
                   whileTap={TAP_SCALE}
                   transition={SPRING_SNAPPY}
-                  onClick={() => setDraftAppIconId(item.id)}
+                  onClick={() => selectAppIcon(item.id)}
+                  disabled={resettingAll || editingCustomIcons}
+                  aria-pressed={active}
                   className={cn(
                     "group relative flex flex-col items-center gap-1 p-2 rounded-xl border transition-all cursor-pointer w-[72px]",
                     active
@@ -776,21 +583,22 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
             })}
 
             {(settings.customAppIcons || []).map((custom) => {
-              const active = draftAppIconId === custom.id;
+              const active = appIconId === custom.id;
               const preview = customIconPreviews[custom.id];
-              const deleting = deletingIconId === custom.id;
               return (
                 <motion.div
                   key={custom.id}
                   whileTap={TAP_SCALE}
                   transition={SPRING_SNAPPY}
                   role="button"
-                  tabIndex={0}
-                  onClick={() => setDraftAppIconId(custom.id)}
+                  tabIndex={resettingAll || editingCustomIcons ? -1 : 0}
+                  aria-disabled={resettingAll || editingCustomIcons}
+                  aria-pressed={active}
+                  onClick={() => selectAppIcon(custom.id)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
+                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                       e.preventDefault();
-                      setDraftAppIconId(custom.id);
+                      selectAppIcon(custom.id);
                     }
                   }}
                   className={cn(
@@ -802,7 +610,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 >
                   <button
                     type="button"
-                    disabled={deleting}
+                    disabled={resettingAll || editingCustomIcons}
                     onClick={(e) => handleDeleteCustomAppIcon(e, custom.id)}
                     title={t("移除此自定义图标", "Remove custom icon")}
                     className="opacity-0 group-hover:opacity-100 absolute -top-1.5 -left-1.5 h-4 w-4 rounded-full bg-zinc-800 hover:bg-rose-600 dark:bg-zinc-200 dark:hover:bg-rose-500 text-white dark:text-zinc-900 dark:hover:text-white flex items-center justify-center shadow-sm transition-all z-10"
@@ -867,12 +675,13 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
             <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-100 dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] shrink-0">
               {languageOptions.map((opt) => {
-                const active = draftLanguage === opt.id;
+                const active = language === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setDraftLanguage(opt.id)}
+                    onClick={() => { if (!active) void onAppearanceChange({ uiLanguage: opt.id }); }}
+                    aria-pressed={active}
                     className={cn(
                       "px-2.5 py-1 rounded-md text-xs font-medium transition-all cursor-pointer",
                       active
@@ -897,11 +706,8 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                disabled={draftEffectiveZoom <= UI_SCALE_MIN}
-                onClick={() => {
-                  setDraftScaleMode("manual");
-                  setDraftScale(clampUiScale(draftEffectiveZoom - 0.05));
-                }}
+                disabled={effectiveZoom <= UI_SCALE_MIN}
+                onClick={() => setManualScale(effectiveZoom - 0.05)}
                 aria-label={t("缩小界面", "Zoom Out")}
                 className="h-7 w-7 rounded-lg border border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] disabled:opacity-40 flex items-center justify-center text-zinc-700 dark:text-zinc-200 transition cursor-pointer"
               >
@@ -913,10 +719,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 options={scaleSelectOptions}
                 onChange={(val) => {
                   if (val === "auto") {
-                    setDraftScaleMode("auto");
+                    void onAppearanceChange({ uiScaleMode: "auto" });
                   } else {
-                    setDraftScaleMode("manual");
-                    setDraftScale(clampUiScale(Number(val) / 100));
+                    setManualScale(Number(val) / 100);
                   }
                 }}
                 size="xs"
@@ -927,28 +732,25 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
               <button
                 type="button"
-                disabled={draftEffectiveZoom >= UI_SCALE_MAX}
-                onClick={() => {
-                  setDraftScaleMode("manual");
-                  setDraftScale(clampUiScale(draftEffectiveZoom + 0.05));
-                }}
+                disabled={effectiveZoom >= UI_SCALE_MAX}
+                onClick={() => setManualScale(effectiveZoom + 0.05)}
                 aria-label={t("放大界面", "Zoom In")}
                 className="h-7 w-7 rounded-lg border border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] disabled:opacity-40 flex items-center justify-center text-zinc-700 dark:text-zinc-200 transition cursor-pointer"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
 
-              {draftScaleMode === "manual" && (
+              {scaleMode === "manual" && (
                 <button
                   type="button"
-                  onClick={() => setDraftScaleMode("auto")}
+                  onClick={() => void onAppearanceChange({ uiScaleMode: "auto" })}
                   title={t("恢复自动适配", "Reset to Auto")}
                   className="px-2 h-7 rounded-lg text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition cursor-pointer"
                 >
                   {t("自动", "Auto")}
                 </button>
               )}
-              <span className="sr-only">{draftZoomPct}%</span>
+              <span className="sr-only">{Math.round(effectiveZoom * 100)}%</span>
             </div>
           </div>
         </section>
@@ -976,8 +778,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 </p>
               </div>
               <PrecisionSwitch
-                checked={draftCompactToolbar}
-                onChange={setDraftCompactToolbar}
+                checked={settings.compactToolbar !== false}
+                onChange={(compactToolbar) => void onAppearanceChange({ compactToolbar })}
+                ariaLabel={t("精简模式", "Compact Toolbar")}
               />
             </div>
 
@@ -994,23 +797,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 </p>
               </div>
               <PrecisionSwitch
-                checked={draftShowImportButton}
-                onChange={setDraftShowImportButton}
-              />
-            </div>
-            <div className="flex items-center justify-between gap-4 px-4 py-3">
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                  {t("展开综合面板", "Expand Compliance Panel")}
-                </div>
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  {t("侧边栏展开时显示完整合规率面板，关闭后使用可拖动的圆环。", "Show the full compliance panel in the expanded sidebar. Turn off to use the draggable ring.")}
-                </p>
-              </div>
-              <PrecisionSwitch
-                checked={draftExpandCompliancePanel}
-                onChange={setDraftExpandCompliancePanel}
-                ariaLabel={t("展开综合面板", "Expand Compliance Panel")}
+                checked={Boolean(settings.showImportButton)}
+                onChange={(showImportButton) => void onAppearanceChange({ showImportButton })}
+                ariaLabel={t("显示导入按钮", "Show Import Button")}
               />
             </div>
           </div>
@@ -1018,8 +807,8 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
         {/* 5. Sidebar Navigation Visibility & Drag-to-Reorder */}
         <SidebarNavEditor
-          value={draftSidebarConfig}
-          onChange={setDraftSidebarConfig}
+          value={sidebarConfig}
+          onChange={(next) => void onAppearanceChange({ sidebarNavConfig: serializeSidebarNavConfig(next) })}
         />
 
         {/* 6. Window & Tray */}
@@ -1045,8 +834,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 </p>
               </div>
               <PrecisionSwitch
-                checked={draftShowTrayIcon}
-                onChange={setDraftShowTrayIcon}
+                checked={settings.showTrayIcon}
+                onChange={(showTrayIcon) => void onAppearanceChange({ showTrayIcon })}
+                ariaLabel={t("显示系统托盘 / 菜单栏图标", "Show System Tray / Menu Bar Icon")}
               />
             </div>
 
@@ -1063,8 +853,8 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 </p>
               </div>
               <PrecisionSelect<CloseBehavior>
-                value={draftCloseBehavior}
-                onChange={setDraftCloseBehavior}
+                value={settings.closeBehavior}
+                onChange={(closeBehavior) => void onAppearanceChange({ closeBehavior })}
                 align="right"
                 options={[
                   { value: "ask", label: t("询问我", "Ask Me") },
@@ -1087,8 +877,8 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
             {isAdmin ? (
               <button
                 type="button"
-                disabled={resettingHeader || savingAll}
-                onClick={handleResetExportHeaderOnly}
+                disabled={savingHeader || resettingAll}
+                onClick={handleStageHeaderDefaults}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40 transition cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -1117,17 +907,17 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 <div className="grid grid-cols-[1fr_64px] gap-1.5">
                   <input
                     type="text"
-                    disabled={!isAdmin}
-                    value={docCode}
-                    onChange={(e) => setDocCode(e.target.value)}
+                    disabled={!isAdmin || savingHeader || resettingAll}
+                    value={header.docCode}
+                    onChange={(e) => setHeader({ ...header, docCode: e.target.value })}
                     placeholder="JSSK-MPR-170"
                     className={`${COMPACT_INPUT_CLS} font-mono`}
                   />
                   <input
                     type="text"
-                    disabled={!isAdmin}
-                    value={docVersion}
-                    onChange={(e) => setDocVersion(e.target.value)}
+                    disabled={!isAdmin || savingHeader || resettingAll}
+                    value={header.docVersion}
+                    onChange={(e) => setHeader({ ...header, docVersion: e.target.value })}
                     placeholder="A"
                     className={`${COMPACT_INPUT_CLS} font-mono text-center`}
                   />
@@ -1140,9 +930,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 </label>
                 <input
                   type="text"
-                  disabled={!isAdmin}
-                  value={docTitle}
-                  onChange={(e) => setDocTitle(e.target.value)}
+                  disabled={!isAdmin || savingHeader || resettingAll}
+                  value={header.docTitle}
+                  onChange={(e) => setHeader({ ...header, docTitle: e.target.value })}
                   className={COMPACT_INPUT_CLS}
                 />
               </div>
@@ -1153,9 +943,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 </label>
                 <input
                   type="text"
-                  disabled={!isAdmin}
-                  value={docSubtitle}
-                  onChange={(e) => setDocSubtitle(e.target.value)}
+                  disabled={!isAdmin || savingHeader || resettingAll}
+                  value={header.docSubtitle}
+                  onChange={(e) => setHeader({ ...header, docSubtitle: e.target.value })}
                   className={COMPACT_INPUT_CLS}
                 />
               </div>
@@ -1166,9 +956,9 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                 </label>
                 <input
                   type="text"
-                  disabled={!isAdmin}
-                  value={weeklyNotice}
-                  onChange={(e) => setWeeklyNotice(e.target.value)}
+                  disabled={!isAdmin || savingHeader || resettingAll}
+                  value={header.weeklyNotice}
+                  onChange={(e) => setHeader({ ...header, weeklyNotice: e.target.value })}
                   className={COMPACT_INPUT_CLS}
                 />
               </div>
@@ -1199,6 +989,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                   <button
                     type="button"
                     onClick={handlePickLogo}
+                    disabled={savingHeader || resettingAll}
                     className="px-2.5 py-1 rounded-md bg-white dark:bg-white/[0.05] border border-zinc-200 dark:border-white/[0.1] hover:bg-zinc-50 dark:hover:bg-white/[0.09] text-[11px] font-medium text-zinc-700 dark:text-zinc-200 transition cursor-pointer"
                   >
                     {effectiveLogoPreview ? t("更换", "Replace") : t("上传", "Upload")}
@@ -1207,6 +998,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
                     <button
                       type="button"
                       onClick={handleStageRemoveLogo}
+                      disabled={savingHeader || resettingAll}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -1280,55 +1072,50 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
             </motion.button>
           </div>
         )}
-      </div>
-
-      {/* Fixed Bottom Action Footer Bar */}
-      <div className="shrink-0 px-6 py-3 border-t border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/90 dark:bg-[#16161b]/95 backdrop-blur-md flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex justify-end pt-1">
           <button
             type="button"
-            disabled={resettingAll || savingAll}
+            disabled={resettingAll || savingHeader || editingCustomIcons}
             onClick={handleResetAllAppearance}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200/90 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] hover:bg-zinc-100 dark:hover:bg-white/[0.08] disabled:opacity-45 text-xs font-medium text-zinc-600 dark:text-zinc-300 transition cursor-pointer shrink-0"
+            className="btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-600 transition hover:bg-zinc-100 disabled:opacity-45 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
           >
             {resettingAll ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="size-3.5 animate-spin" />
             ) : (
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RotateCcw className="size-3.5" />
             )}
-            <span>{t("恢复默认", "Reset All")}</span>
+            {t("恢复默认", "Reset Defaults")}
           </button>
-
-          {isDirty && (
-            <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium truncate">
-              {t("有未保存的更改", "Unsaved changes")}
-            </span>
-          )}
         </div>
+      </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {isDirty && (
+      {headerDirty && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-zinc-200/80 bg-zinc-50/90 px-6 py-3 dark:border-white/[0.08] dark:bg-[#16161b]/95">
+          <span className="truncate text-[11px] font-medium text-amber-600 dark:text-amber-400">
+            {t("表头有未保存的更改", "Unsaved header changes")}
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              disabled={savingAll}
-              onClick={handleRevertDraft}
-              className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.08] transition cursor-pointer"
+              disabled={savingHeader || resettingAll}
+              onClick={handleRevertHeader}
+              className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-600 transition hover:bg-zinc-100 disabled:opacity-45 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.08]"
             >
               {t("撤销", "Revert")}
             </button>
-          )}
-          <ActionStatusButton
-            type="submit"
-            size="sm"
-            status={saveStatus}
-            disabled={savingAll || !isDirty}
-            idleLabel={t("保存", "Save")}
-            loadingLabel={t("保存中...", "Saving...")}
-            successLabel={t("已保存", "Saved")}
-            idleIcon={<Save className="h-3.5 w-3.5" />}
-          />
+            <ActionStatusButton
+              type="submit"
+              size="sm"
+              status={savingHeader ? "loading" : "idle"}
+              disabled={savingHeader || resettingAll}
+              idleLabel={t("保存", "Save")}
+              loadingLabel={t("保存中...", "Saving...")}
+              successLabel={t("已保存", "Saved")}
+              idleIcon={<Save className="size-3.5" />}
+            />
+          </div>
         </div>
-      </div>
+      )}
     </form>
   );
 };

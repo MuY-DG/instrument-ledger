@@ -61,6 +61,9 @@ export const SidebarNavEditor: React.FC<SidebarNavEditorProps> = ({
     workbench: false,
   });
   const [dragSession, setDragSession] = useState<DragSession | null>(null);
+  const [dragPreview, setDragPreview] = useState<SidebarNavConfig | null>(null);
+  const pendingReorder = useRef<SidebarNavConfig | null>(null);
+  const visibleConfig = dragPreview ?? value;
   const savedExpandedRef = useRef<Record<SidebarGroupId, boolean> | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -171,10 +174,15 @@ export const SidebarNavEditor: React.FC<SidebarNavEditorProps> = ({
     document.body.style.userSelect = "none";
     document.body.style.cursor = "grabbing";
 
+    const previewReorder = (next: SidebarNavConfig) => {
+      pendingReorder.current = next;
+      setDragPreview(next);
+    };
+
     const handlePointerMove = (e: PointerEvent) => {
       const root = containerRef.current;
       if (!root) return;
-      const cur = valueRef.current;
+      const cur = pendingReorder.current ?? valueRef.current;
 
       if (dragSession.kind === "group") {
         const currentIdx = cur.groups.findIndex((g) => g.id === dragSession.groupId);
@@ -191,7 +199,7 @@ export const SidebarNavEditor: React.FC<SidebarNavEditorProps> = ({
           const movingDown = i > currentIdx && e.clientY > rect.top + rect.height * 0.55;
           const movingUp = i < currentIdx && e.clientY < rect.top + rect.height * 0.45;
           if (movingDown || movingUp) {
-            onChangeRef.current({
+            previewReorder({
               groups: moveArrayItem(cur.groups, currentIdx, i),
             });
             return;
@@ -220,14 +228,18 @@ export const SidebarNavEditor: React.FC<SidebarNavEditorProps> = ({
                 ? { ...g, items: moveArrayItem(g.items, currentIdx, i) }
                 : g
             );
-            onChangeRef.current({ groups: nextGroups });
+            previewReorder({ groups: nextGroups });
             return;
           }
         }
       }
     };
 
-    const endDrag = () => {
+    const endDrag = (event: PointerEvent) => {
+      const next = pendingReorder.current;
+      pendingReorder.current = null;
+      if (event.type === "pointerup" && next) onChangeRef.current(next);
+      setDragPreview(null);
       setDragSession(null);
       if (savedExpandedRef.current) {
         setExpandedGroups(savedExpandedRef.current);
@@ -296,7 +308,7 @@ export const SidebarNavEditor: React.FC<SidebarNavEditorProps> = ({
     });
   };
 
-  const allExpanded = value.groups.every((g) => expandedGroups[g.id]);
+  const allExpanded = visibleConfig.groups.every((g) => expandedGroups[g.id]);
   const toggleExpandAll = () => {
     const next = !allExpanded;
     setExpandedGroups({
@@ -306,8 +318,8 @@ export const SidebarNavEditor: React.FC<SidebarNavEditorProps> = ({
     });
   };
 
-  const isDefault = isDefaultSidebarNavConfig(value);
-  const summary = countVisibleSidebarItems(value);
+  const isDefault = isDefaultSidebarNavConfig(visibleConfig);
+  const summary = countVisibleSidebarItems(visibleConfig);
 
   return (
     <section className="rounded-xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-white/[0.02] overflow-hidden">
@@ -346,7 +358,7 @@ export const SidebarNavEditor: React.FC<SidebarNavEditorProps> = ({
 
       {/* Group & Item Tree */}
       <div ref={containerRef} className="p-2.5 space-y-1.5">
-        {value.groups.map((group) => {
+        {visibleConfig.groups.map((group) => {
           const isExpanded = expandedGroups[group.id];
           const isDraggingThisGroup =
             dragSession?.kind === "group" && dragSession.groupId === group.id;

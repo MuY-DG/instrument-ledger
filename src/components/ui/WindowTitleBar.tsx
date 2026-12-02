@@ -5,7 +5,7 @@ import { Copy, Minus, PanelLeft, Square, X } from "lucide-react";
 import { isMacPlatform } from "@/components/AuthLockModals";
 import { MorphTooltip } from "@/components/ui/MorphTooltip";
 import { useI18n } from "@/lib/i18n";
-import { SPRING_SNAPPY, TAP_SCALE_ICON } from "@/lib/motion";
+import { SPRING_SNAPPY, SPRING_SMOOTH, TAP_SCALE_ICON } from "@/lib/motion";
 import { isTauriEnvironment } from "@/lib/themeTransition";
 import { cn } from "@/lib/utils";
 
@@ -15,8 +15,10 @@ interface WindowTitleBarProps {
   /** Hide interactive buttons (e.g., booting or locked) while keeping the top chrome height */
   hideActions?: boolean;
   blockActions?: boolean;
+  workspaceTitle?: React.ReactNode;
   rightActions?: React.ReactNode;
   sidebarCollapsed?: boolean;
+  sidebarWidth?: number;
   onToggleSidebar?: () => void;
   /** Effective WebView zoom factor so macOS traffic-light safe inset never overlaps icons */
   uiZoom?: number;
@@ -66,8 +68,10 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   minimalDragOnly = false,
   hideActions = false,
   blockActions = false,
+  workspaceTitle,
   rightActions,
   sidebarCollapsed = false,
+  sidebarWidth = 0,
   onToggleSidebar,
   uiZoom = 1,
 }) => {
@@ -144,6 +148,10 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   const leftPaddingPx =
     isMacDesktop && !isFullscreen ? Math.max(74, Math.ceil(78 / safeZoom)) : 12;
   const showAppActions = !hideActions && !minimalDragOnly;
+  const sidebarControlWidth = showAppActions && onToggleSidebar
+    ? Math.max(28, sidebarWidth - leftPaddingPx - 12)
+    : 0;
+  const workspaceTitleInset = Math.max(12, sidebarWidth + 24 - leftPaddingPx - sidebarControlWidth);
   const maximizeLabel = isMaximized ? t("还原窗口", "Restore Window") : t("最大化", "Maximize");
 
   return (
@@ -153,9 +161,12 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
       style={{ height: TOPBAR_HEIGHT_PX, paddingLeft: leftPaddingPx }}
       className="relative shrink-0 w-full flex items-center select-none no-print"
     >
-      <div
+      <motion.div
+        initial={false}
+        animate={{ width: sidebarControlWidth }}
+        transition={SPRING_SMOOTH}
         className={cn(
-          "relative z-30 flex shrink-0 items-center gap-1 transition-opacity duration-150",
+          "relative z-30 flex shrink-0 items-center justify-end transition-opacity duration-150",
           isMacDesktop && !windowFocused && "opacity-75"
         )}
       >
@@ -182,13 +193,26 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
                   : t("折叠侧边栏", "Collapse Sidebar")
               }
               aria-expanded={!sidebarCollapsed}
+              aria-controls="ledger-sidebar"
+              data-tauri-drag-region="false"
               className={ACTION_CLASS}
             >
               <PanelLeft className="h-[15px] w-[15px]" />
             </motion.button>
           </MorphTooltip>
         )}
-      </div>
+      </motion.div>
+
+      {showAppActions && workspaceTitle && (
+        <motion.div
+          initial={false}
+          animate={{ marginLeft: workspaceTitleInset }}
+          transition={SPRING_SMOOTH}
+          className="flex min-w-0 items-center"
+        >
+          {workspaceTitle}
+        </motion.div>
+      )}
 
       {/* Keep blank window drag space above full-window dialog backdrops. */}
       <div

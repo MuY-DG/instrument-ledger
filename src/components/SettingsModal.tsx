@@ -123,7 +123,7 @@ interface SettingsModalProps {
   onSyncManualPull?: () => Promise<void>;
   onOpenSyncConflict?: () => void;
   onClose: () => void;
-  onSettingsChanged: (next: AppSettings) => void;
+  onSettingsChanged: (next: Partial<AppSettings>) => void;
   onDataRestored: () => void;
   onAppReset?: (res: ResetAppResult) => void;
   previewingOnboarding?: boolean;
@@ -140,6 +140,7 @@ const INPUT_CLS =
 
 const DEFAULT_GITHUB_REPO = "MuY-DG/instrument-ledger";
 const DEFAULT_UPDATE_PROXY_URL = "https://gh-proxy.com/";
+const UPDATE_DETAILS_CLICK_INTERVAL_MS = 500;
 
 function normalizeOptionalRepoInput(raw: string): string {
   const trimmed = raw.trim();
@@ -265,6 +266,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(availableUpdate);
   const [updateError, setUpdateError] = useState("");
+  const [showUpdateDetails, setShowUpdateDetails] = useState(false);
+  const updateBlankClicks = useRef({ count: 0, lastTime: 0 });
+  const autoCheckRowRef = useRef<HTMLDivElement>(null);
   const [showSourceConfig, setShowSourceConfig] = useState(false);
   const [showReleaseHistory, setShowReleaseHistory] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -327,8 +331,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setResetPassword("");
       setResetError("");
       setDirInfo(null);
-      setShowSourceConfig(false);
-      setShowReleaseHistory(false);
       setHistoryError("");
       setExpandedReleaseTag(null);
       api.getDataDirInfo().then(setDirInfo).catch(() => {});
@@ -341,6 +343,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         .catch(() => {});
     }
   }, [openModal, initialTab, isAdmin]);
+
+  useEffect(() => {
+    if (openModal && tab === "update") return;
+    updateBlankClicks.current.count = 0;
+    setShowUpdateDetails(false);
+    setShowSourceConfig(false);
+    setShowReleaseHistory(false);
+  }, [openModal, tab]);
 
   // If admin session expires while open on an admin-only tab, leave that tab safely
   useEffect(() => {
@@ -717,6 +727,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } finally {
       setDisablingLock(false);
     }
+  };
+
+  const handleUpdatePanelClick: React.MouseEventHandler<HTMLDivElement> = (event) => {
+    if (showUpdateDetails) return;
+
+    const clicks = updateBlankClicks.current;
+    const autoCheckRow = autoCheckRowRef.current;
+    if (
+      event.target !== event.currentTarget ||
+      !autoCheckRow ||
+      event.clientY < autoCheckRow.getBoundingClientRect().bottom
+    ) {
+      clicks.count = 0;
+      return;
+    }
+
+    clicks.count = event.timeStamp - clicks.lastTime <= UPDATE_DETAILS_CLICK_INTERVAL_MS
+      ? clicks.count + 1
+      : 1;
+    clicks.lastTime = event.timeStamp;
+    if (clicks.count === 5) setShowUpdateDetails(true);
   };
 
   const handleLoadReleaseHistory = async (forceRefresh = false) => {
@@ -1885,7 +1916,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 {tab === "update" && (
                   <div className="flex-1 flex flex-col min-h-0">
-                    <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                    <div
+                      className="flex-1 overflow-y-auto p-6 space-y-4"
+                      onClick={handleUpdatePanelClick}
+                    >
                     {/* Installed Version Hero Bar */}
                     <div className="p-4 rounded-xl bg-zinc-50/80 dark:bg-white/[0.025] border border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3.5 min-w-0">
@@ -1918,19 +1952,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={handleToggleReleaseHistory}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer",
-                            showReleaseHistory
-                              ? "border-zinc-900 dark:border-white/75 bg-zinc-100 dark:bg-white/[0.1] text-zinc-950 dark:text-white"
-                              : "border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] hover:bg-zinc-50 dark:hover:bg-white/[0.08] text-zinc-700 dark:text-zinc-200 shadow-tactile"
-                          )}
-                        >
-                          <History className="h-3.5 w-3.5" />
-                          <span>{t("查看历史", "History")}</span>
-                        </button>
+                        {showUpdateDetails && (
+                          <button
+                            type="button"
+                            onClick={handleToggleReleaseHistory}
+                            className={cn(
+                              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer",
+                              showReleaseHistory
+                                ? "border-zinc-900 dark:border-white/75 bg-zinc-100 dark:bg-white/[0.1] text-zinc-950 dark:text-white"
+                                : "border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] hover:bg-zinc-50 dark:hover:bg-white/[0.08] text-zinc-700 dark:text-zinc-200 shadow-tactile"
+                            )}
+                          >
+                            <History className="h-3.5 w-3.5" />
+                            <span>{t("查看历史", "History")}</span>
+                          </button>
+                        )}
                         <ActionStatusButton
                           size="sm"
                           status={checkUpdateStatus}
@@ -1945,7 +1981,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-4 px-1 py-1">
+                    <div ref={autoCheckRowRef} className="flex items-center justify-between gap-4 px-1 py-1">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
                           {t("自动检查更新", "Check for updates automatically")}
@@ -2144,7 +2180,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
 
                     {/* Collapsible Release History Viewer */}
-                    <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.015] overflow-hidden">
+                    <div
+                      hidden={!showUpdateDetails}
+                      className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.015] overflow-hidden"
+                    >
                       <div className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-zinc-50/80 dark:hover:bg-white/[0.03] transition">
                         <button
                           type="button"
@@ -2300,7 +2339,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
 
                     {/* Collapsible Admin Update Source Config (Collapsed by Default) */}
-                    {isAdmin && (
+                    {showUpdateDetails && isAdmin && (
                       <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-white/[0.015] overflow-hidden">
                         <button
                           type="button"
@@ -2397,7 +2436,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
 
                     {/* Fixed Bottom Save Footer Bar for Update Source Settings */}
-                    {isAdmin && (
+                    {showUpdateDetails && isAdmin && (
                       <div className="shrink-0 px-6 py-3 border-t border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/90 dark:bg-[#16161b]/95 backdrop-blur-md flex items-center justify-between gap-3">
                         <div className="text-[11px]">
                           {updateSourceDirty && (

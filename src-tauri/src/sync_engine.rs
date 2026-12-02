@@ -50,7 +50,7 @@ pub const LOCAL_ONLY_SETTING_KEYS: &[&str] = &[
     "custom_app_icons",
     "compact_toolbar",
     "show_import_button",
-    "expand_compliance_panel",
+    "expand_compliance_panel", // Legacy databases may still contain this local-only key.
     "sidebar_nav_config",
     "auto_check_updates",
     "github_repo",

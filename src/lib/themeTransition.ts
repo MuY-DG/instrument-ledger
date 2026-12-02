@@ -24,7 +24,7 @@ type DocumentWithViewTransition = Document & {
 };
 
 let activeRunId = 0;
-let cancelFallbackAnimation: (() => void) | null = null;
+let cancelThemeTransition: (() => void) | null = null;
 
 export function isTauriEnvironment(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -132,9 +132,8 @@ export function resolveThemeTransitionOrigin(
 }
 
 /**
- * Runs a bottom-left -> top-right expanding circular theme reveal.
- * Uses native View Transitions API (GPU clip-path on ::view-transition-new(root))
- * with an automatic SVG circular-mask fallback for older WebViews.
+ * Reveals the new theme from the trigger, capturing only the dialog panel
+ * when a modal is open so its backdrop can keep rendering live.
  */
 export function runThemeTransition(options: {
   currentTheme: ThemeMode;
@@ -144,10 +143,8 @@ export function runThemeTransition(options: {
 }): void {
   const { currentTheme, nextTheme, applyTheme, triggerEl } = options;
 
-  if (cancelFallbackAnimation) {
-    cancelFallbackAnimation();
-    cancelFallbackAnimation = null;
-  }
+  cancelThemeTransition?.();
+  const runId = ++activeRunId;
 
   if (
     currentTheme === nextTheme ||
@@ -182,72 +179,70 @@ export function runThemeTransition(options: {
     return;
   }
 
-  const origin = resolveThemeTransitionOrigin(triggerEl);
-  const vw = window.innerWidth || 1400;
-  const vh = window.innerHeight || 880;
+  const modal =
+    triggerEl?.closest<HTMLElement>('[aria-modal="true"]') ??
+    document.querySelector<HTMLElement>('[aria-modal="true"]');
+  const bounds = modal?.getBoundingClientRect();
+  const width = bounds?.width ?? (window.innerWidth || 1400);
+  const height = bounds?.height ?? (window.innerHeight || 880);
+  const triggerOrigin = resolveThemeTransitionOrigin(triggerEl);
+  const origin = bounds
+    ? triggerEl && modal?.contains(triggerEl)
+      ? { x: triggerOrigin.x - bounds.left, y: triggerOrigin.y - bounds.top }
+      : { x: 0, y: height }
+    : triggerOrigin;
   const endRadius = Math.ceil(
     Math.hypot(
-      Math.max(origin.x, vw - origin.x),
-      Math.max(origin.y, vh - origin.y)
+      Math.max(origin.x, width - origin.x),
+      Math.max(origin.y, height - origin.y)
     )
   );
   const duration = Math.min(720, Math.max(560, Math.round(endRadius * 0.4)));
-  const runId = ++activeRunId;
-
   const doc = document as DocumentWithViewTransition;
 
   // Primary path: Native View Transitions API
   if (typeof doc.startViewTransition === "function") {
-    root.setAttribute("data-theme-transition", "active");
+    root.setAttribute("data-theme-transition", modal ? "dialog" : "active");
+    modal?.setAttribute("data-theme-transition-panel", "");
+    root.style.setProperty("--theme-reveal-origin", `${origin.x}px ${origin.y}px`);
+    root.style.setProperty("--theme-reveal-radius", `${endRadius}px`);
+    root.style.setProperty("--theme-reveal-duration", `${duration}ms`);
+
+    const cleanup = () => {
+      if (runId !== activeRunId) return;
+      root.removeAttribute("data-theme-transition");
+      root.style.removeProperty("--theme-reveal-origin");
+      root.style.removeProperty("--theme-reveal-radius");
+      root.style.removeProperty("--theme-reveal-duration");
+      modal?.removeAttribute("data-theme-transition-panel");
+      cancelThemeTransition = null;
+    };
 
     let transition: ViewTransitionHandle;
     try {
       transition = doc.startViewTransition(() => {
-        commitDomTheme();
+        if (runId === activeRunId) commitDomTheme();
       });
     } catch {
-      if (runId === activeRunId) {
-        root.removeAttribute("data-theme-transition");
-      }
+      cleanup();
       commitDomTheme();
       return;
     }
 
-    transition.ready
-      .then(() => {
-        if (runId !== activeRunId) return;
-        root.animate(
-          {
-            clipPath: [
-              `circle(0px at ${origin.x}px ${origin.y}px)`,
-              `circle(${endRadius}px at ${origin.x}px ${origin.y}px)`,
-            ],
-          },
-          {
-            duration,
-            easing: "cubic-bezier(0.36, 0.06, 0.2, 1)",
-            fill: "forwards",
-            pseudoElement: "::view-transition-new(root)",
-          }
-        );
-      })
-      .catch(() => {
-        // Safely ignore AbortError when superseded by rapid consecutive switches
-      });
-
-    transition.finished
-      .catch(() => {})
-      .finally(() => {
-        if (runId === activeRunId) {
-          root.removeAttribute("data-theme-transition");
-        }
-      });
+    cancelThemeTransition = () => {
+      transition.skipTransition?.();
+      cleanup();
+    };
+    transition.ready.catch(() => {});
+    transition.finished.catch(() => {}).finally(cleanup);
 
     return;
   }
 
   // Fallback path for older WebViews without document.startViewTransition
-  const prevSurfaceColor = currentTheme === "dark" ? "#09090b" : "#f7f7f5";
+  const prevSurfaceColor = modal
+    ? window.getComputedStyle(modal).backgroundColor
+    : currentTheme === "dark" ? "#09090b" : "#f7f7f5";
   const rimStrokeColor =
     nextTheme === "dark"
       ? "rgba(255, 255, 255, 0.16)"
@@ -261,7 +256,7 @@ export function runThemeTransition(options: {
   overlay.setAttribute("aria-hidden", "true");
   overlay.className = "no-print";
   overlay.style.cssText =
-    "position:fixed;inset:0;z-index:9999;pointer-events:none;overflow:hidden;";
+    `position:${modal ? "absolute" : "fixed"};inset:0;z-index:9999;pointer-events:none;overflow:hidden;`;
 
   const svgNs = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(svgNs, "svg");
@@ -292,6 +287,7 @@ export function runThemeTransition(options: {
   coverRect.setAttribute("width", "100%");
   coverRect.setAttribute("height", "100%");
   coverRect.setAttribute("fill", prevSurfaceColor);
+  if (modal) coverRect.setAttribute("opacity", "0.45");
   coverRect.setAttribute("mask", `url(#${maskId})`);
 
   const rimCircle = document.createElementNS(svgNs, "circle");
@@ -306,7 +302,7 @@ export function runThemeTransition(options: {
   svg.appendChild(coverRect);
   svg.appendChild(rimCircle);
   overlay.appendChild(svg);
-  document.body.appendChild(overlay);
+  (modal ?? document.body).appendChild(overlay);
 
   let rafId = 0;
   let cleaned = false;
@@ -317,12 +313,10 @@ export function runThemeTransition(options: {
     overlay.remove();
     if (runId === activeRunId) {
       root.removeAttribute("data-theme-transition");
-    }
-    if (cancelFallbackAnimation === cleanup) {
-      cancelFallbackAnimation = null;
+      cancelThemeTransition = null;
     }
   };
-  cancelFallbackAnimation = cleanup;
+  cancelThemeTransition = cleanup;
 
   const startTs = performance.now();
   const step = (now: number) => {

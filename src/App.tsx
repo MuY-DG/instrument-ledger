@@ -87,7 +87,8 @@ import {
 import { SlidingNumber } from "@/components/ui/MotionPrimitives";
 import { PrecisionSelect, SearchField } from "@/components/ui/FormControls";
 import { SidebarAccountMenu } from "@/components/SidebarAccountMenu";
-import { ComplianceMeterCard } from "@/components/ComplianceMeterCard";
+import { ComplianceIndicator } from "@/components/ComplianceIndicator";
+import sidebarBrandMark from "@/assets/sidebar-brand.png";
 import {
   MorphTooltip,
   MorphTooltipProvider,
@@ -171,7 +172,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   customAppIcons: [],
   compactToolbar: true,
   showImportButton: false,
-  expandCompliancePanel: false,
   sidebarNavConfig: "",
   keepAdminSession: true,
   adminSessionDays: 7,
@@ -283,10 +283,18 @@ export default function App() {
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [instrumentsLoaded, setInstrumentsLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [persistedSettings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [pendingAppearancePatches, setPendingAppearancePatches] = useState<AppearancePreferencesInput[]>([]);
+  const appearanceWriteQueue = useRef<Promise<AppSettings | null>>(Promise.resolve(null));
+  const settings = useMemo(
+    () => pendingAppearancePatches.reduce<AppSettings>(
+      (current, patch) => ({ ...current, ...patch }),
+      persistedSettings
+    ),
+    [persistedSettings, pendingAppearancePatches]
+  );
   const [logoDataUrl, setLogoDataUrl] = useState("");
   const [avatarDataUrl, setAvatarDataUrl] = useState("");
-  const [complianceDockHost, setComplianceDockHost] = useState<HTMLDivElement | null>(null);
   const [auth, setAuth] = useState<AuthStatus>({
     isInitialized: true,
     isAdmin: false,
@@ -315,6 +323,7 @@ export default function App() {
   const systemThemeRef = useRef<ThemeMode>(systemTheme);
   systemThemeRef.current = systemTheme;
   const themeToggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const themeSelectionRevision = useRef(0);
   const [accountBg, setAccountBg] = useState<AccountBgId>(loadAccountBg);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => readStorage(SIDEBAR_COLLAPSED_KEY) === "1"
@@ -621,6 +630,7 @@ export default function App() {
   const handleSelectThemePreference = useCallback(
     (nextPref: ThemePreference, triggerEl?: HTMLElement | null) => {
       const originEl = triggerEl ?? themeToggleBtnRef.current;
+      const revision = ++themeSelectionRevision.current;
 
       if (nextPref === "system" && isTauriEnvironment()) {
         // Clear any explicit NSWindow appearance override first so OS theme is read accurately
@@ -629,6 +639,7 @@ export default function App() {
           .setTheme(null)
           .then(() => win.theme())
           .then((osTheme) => {
+            if (revision !== themeSelectionRevision.current) return;
             const realSys: ThemeMode =
               osTheme === "dark" || osTheme === "light"
                 ? osTheme
@@ -649,6 +660,7 @@ export default function App() {
             flashThemeCapsule(willSweep ? 85 : 0);
           })
           .catch(() => {
+            if (revision !== themeSelectionRevision.current) return;
             const fallbackSys = getSystemTheme();
             const willSweep = themeRef.current !== fallbackSys;
             systemThemeRef.current = fallbackSys;
@@ -812,31 +824,40 @@ export default function App() {
     }
   }, [auth.isLocked]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl + L (Lock), Cmd/Ctrl + K (Search), Cmd/Ctrl + B (Sidebar), Cmd/Ctrl + +/-/0 (Zoom)
+  useEffect(() => {
+    if (booting) return;
+    const language = settings.uiLanguage || "system";
+    setUiLanguage(language);
+    saveStoredUiLanguage(language);
+    setUiScaleMode(settings.uiScaleMode || "auto");
+    setUiScaleManual(clampUiScale(settings.uiScale || 1.0));
+  }, [booting, settings.uiLanguage, settings.uiScaleMode, settings.uiScale]);
+
   const applyAppearancePatch = useCallback(
-    async (patch: AppearancePreferencesInput) => {
-      if (patch.uiLanguage !== undefined) {
-        setUiLanguage(patch.uiLanguage);
-        saveStoredUiLanguage(patch.uiLanguage);
-      }
-      if (patch.uiScaleMode !== undefined) {
-        setUiScaleMode(patch.uiScaleMode);
-      }
-      if (patch.uiScale !== undefined) {
-        setUiScaleManual(clampUiScale(patch.uiScale));
-      }
-      try {
-        const updated = await api.updateAppearancePreferences(patch);
-        setSettings(updated);
-        return updated;
-      } catch (err) {
-        notify(String(err), "error");
-        return null;
-      }
+    (patch: AppearancePreferencesInput) => {
+      setPendingAppearancePatches((pending) => [...pending, patch]);
+      // Keep rapid edits ordered and apply only the fields this request wrote.
+      const write = appearanceWriteQueue.current.then(async () => {
+        try {
+          const updated = await api.updateAppearancePreferences(patch);
+          const keys = Object.keys(patch) as Array<keyof AppearancePreferencesInput>;
+          const savedPatch = Object.fromEntries(keys.map((key) => [key, updated[key]]));
+          setSettings((prev) => ({ ...prev, ...savedPatch }));
+          return updated;
+        } catch (err) {
+          notify(String(err), "error");
+          return null;
+        } finally {
+          setPendingAppearancePatches((pending) => pending.filter((item) => item !== patch));
+        }
+      });
+      appearanceWriteQueue.current = write;
+      return write;
     },
     [notify]
   );
 
+  // Global shortcuts for lock, search, sidebar, and zoom.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!auth.isInitialized || auth.isLocked || onboardingPreviewOpen) return;
@@ -2244,6 +2265,7 @@ export default function App() {
     setSearchQuery("");
   };
 
+  const compactToolbar = settings.compactToolbar !== false;
   const hasActiveFilters =
     statusFilter !== "all" ||
     expiryFilter !== "all" ||
@@ -2299,17 +2321,44 @@ export default function App() {
     );
   }
 
+  const sidebarHidden = activeWorkspace === "workbench" && workbenchImmersive;
+  const sidebarWidth = sidebarCollapsed ? 60 : 280;
+  const showWorkspaceSurface = auth.isInitialized && !sidebarHidden;
+
   return (
     <I18nProvider language={uiLanguage}>
     <MorphTooltipProvider>
-    <div className="h-screen w-screen overflow-hidden bg-white dark:bg-[#09090b] text-zinc-950 dark:text-zinc-50 flex flex-col">
+    <div className={cn(
+      "relative flex h-screen w-screen flex-col overflow-hidden text-zinc-950 dark:text-zinc-50",
+      showWorkspaceSurface ? "bg-[#f7f7f8] dark:bg-[#111114]" : "bg-white dark:bg-[#09090b]"
+    )}>
+      {showWorkspaceSurface && (
+        <motion.div
+          aria-hidden="true"
+          initial={false}
+          animate={{ left: sidebarWidth }}
+          transition={SPRING_SMOOTH}
+          className="pointer-events-none absolute inset-y-0 right-0 rounded-tl-xl bg-white dark:bg-[#09090b] no-print"
+        />
+      )}
       <WindowTitleBar
         minimalDragOnly={!auth.isInitialized}
         hideActions={auth.isLocked || onboardingPreviewOpen}
         blockActions={hostOverlayOpen}
-        sidebarCollapsed={sidebarCollapsed}
+        sidebarCollapsed={sidebarCollapsed || sidebarHidden}
+        sidebarWidth={sidebarHidden ? 0 : sidebarWidth}
         onToggleSidebar={toggleSidebar}
         uiZoom={effectiveUiZoom}
+        workspaceTitle={activeWorkspace === "ledger" && (
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h1 className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
+              {activeHeading}
+            </h1>
+            <span className="shrink-0 px-2 py-0.5 rounded-md bg-zinc-100/95 dark:bg-white/[0.06] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] font-mono font-medium text-zinc-600 dark:text-zinc-300">
+              <SlidingNumber value={filteredInstruments.length} />
+            </span>
+          </div>
+        )}
         rightActions={
           <>
             <ThemeSwitcherButton
@@ -2409,27 +2458,49 @@ export default function App() {
           initial={{ opacity: 0, scale: 0.994 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.32, ease: EASE_PRECISION }}
-          className="relative flex-1 flex min-h-0 no-print"
+          className="relative flex min-h-0 flex-1 no-print"
         >
-          <div ref={setComplianceDockHost} className="pointer-events-none absolute inset-0 z-30 overflow-hidden" />
           {/* Collapsible desktop navigation sidebar */}
           <div
             className={cn(
               "relative shrink-0 h-full z-20",
-              activeWorkspace === "workbench" && workbenchImmersive ? "hidden" : "flex"
+              sidebarHidden ? "hidden" : "flex"
             )}
           >
           <motion.aside
             initial={false}
-            animate={{ width: sidebarCollapsed ? 60 : 236 }}
+            animate={{ width: sidebarWidth }}
             transition={SPRING_SMOOTH}
-            className="h-full flex flex-col select-none overflow-hidden bg-gradient-to-b from-white to-zinc-50 to-[6rem] dark:from-[#09090b] dark:to-[#111114]"
+            id="ledger-sidebar"
+            className="flex h-full select-none flex-col overflow-hidden"
           >
+            <div
+              className={cn(
+                "flex h-12 shrink-0 items-center whitespace-nowrap",
+                sidebarCollapsed ? "justify-center" : "gap-2.5 px-4"
+              )}
+            >
+              <img
+                src={sidebarBrandMark}
+                className="size-7 shrink-0 object-contain dark:invert"
+                alt={sidebarCollapsed ? "MuYbaby CALIBER" : ""}
+              />
+              {!sidebarCollapsed && (
+                <>
+                  <span className="relative -top-0.5 text-xl font-bold leading-6 tracking-tight">
+                    MuYbaby
+                  </span>
+                  <span className="inline-flex h-4 shrink-0 items-center rounded-[3px] bg-zinc-950 px-1.5 font-mono text-[10px] font-semibold leading-none tracking-wide text-white dark:bg-zinc-100 dark:text-zinc-950">
+                    CALIBER
+                  </span>
+                </>
+              )}
+            </div>
             {/* Scrollable Navigation Groups (Dynamic Visibility & Custom Drag Order) */}
             <div
               className={cn(
-                "flex-1 overflow-y-auto overflow-x-hidden pt-1 space-y-5",
-                sidebarCollapsed ? "px-2 scrollbar-none" : "px-2.5"
+                "min-h-0 flex-1 overflow-y-auto overflow-x-hidden pt-2 pb-2 space-y-4",
+                sidebarCollapsed ? "px-2 scrollbar-none" : "px-3"
               )}
             >
               {(() => {
@@ -2515,7 +2586,7 @@ export default function App() {
                             <div className="mx-auto mb-2 h-px w-6 bg-zinc-200/90 dark:bg-white/[0.08]" />
                           )
                         ) : (
-                          <div className="px-2.5 pb-1.5 text-[10.5px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                          <div className="px-2.5 pb-1.5 text-xs font-medium tracking-wide text-zinc-500 dark:text-zinc-400">
                             {t("台账分类", "Categories")}
                           </div>
                         )}
@@ -2543,10 +2614,10 @@ export default function App() {
                                 }}
                                 aria-label={item.label}
                                 className={cn(
-                                  "relative rounded-lg text-xs font-medium flex items-center transition-colors",
+                                  "relative rounded-lg text-sm font-medium flex items-center transition-colors",
                                   sidebarCollapsed
                                     ? "h-9 w-9 justify-center"
-                                    : "w-full px-2.5 py-2 justify-between",
+                                    : "min-h-9 w-full justify-between gap-2 px-2.5 py-1.5",
                                   active
                                     ? "text-zinc-950 dark:text-white"
                                     : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]"
@@ -2559,16 +2630,16 @@ export default function App() {
                                     className="absolute inset-0 rounded-lg bg-white dark:bg-white/[0.08] border border-zinc-200/85 dark:border-white/[0.08] shadow-tactile"
                                   />
                                 )}
-                                <span className="relative z-10 inline-flex items-center gap-2">
+                                <span className="relative z-10 inline-flex min-w-0 items-center gap-2.5">
                                   <Icon
                                     className={cn(
-                                      "h-3.5 w-3.5 transition-colors",
+                                      "size-4 shrink-0 transition-colors",
                                       active
                                         ? "text-zinc-900 dark:text-white"
                                         : "text-zinc-400 dark:text-zinc-500"
                                     )}
                                   />
-                                  {!sidebarCollapsed && <span>{item.label}</span>}
+                                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                                 </span>
                                 {!sidebarCollapsed && (
                                   <SlidingNumber
@@ -2609,7 +2680,7 @@ export default function App() {
                             <div className="mx-auto mb-2 h-px w-6 bg-zinc-200/90 dark:bg-white/[0.08]" />
                           )
                         ) : (
-                          <div className="px-2.5 pb-1.5 flex items-center justify-between text-[10.5px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                          <div className="px-2.5 pb-1.5 flex items-center justify-between text-xs font-medium tracking-wide text-zinc-500 dark:text-zinc-400">
                             <span>{t("效期状态", "Calibration Status")}</span>
                             <button
                               type="button"
@@ -2643,10 +2714,10 @@ export default function App() {
                                 }}
                                 aria-label={`${st.label} (${st.count})`}
                                 className={cn(
-                                  "relative rounded-lg text-xs flex items-center transition-colors",
+                                  "relative rounded-lg text-sm flex items-center transition-colors",
                                   sidebarCollapsed
                                     ? "h-8 w-10 justify-center"
-                                    : "w-full px-2.5 py-1.5 justify-between",
+                                    : "min-h-8 w-full justify-between gap-2 px-2.5 py-1",
                                   active
                                     ? "text-zinc-950 dark:text-white font-medium"
                                     : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/45 dark:hover:bg-white/[0.04]"
@@ -2667,7 +2738,7 @@ export default function App() {
                                       st.dot
                                     )}
                                   />
-                                  {!sidebarCollapsed && <span>{st.label}</span>}
+                                  {!sidebarCollapsed && <span className="truncate">{st.label}</span>}
                                 </span>
                                 {!sidebarCollapsed ? (
                                   <span
@@ -2722,7 +2793,7 @@ export default function App() {
                           <div className="mx-auto mb-2 h-px w-6 bg-zinc-200/90 dark:bg-white/[0.08]" />
                         )
                       ) : (
-                        <div className="px-2.5 pb-1.5 flex items-center justify-between text-[10.5px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                        <div className="px-2.5 pb-1.5 flex items-center justify-between text-xs font-medium tracking-wide text-zinc-500 dark:text-zinc-400">
                           <span>{t("QI / QC 工具台", "QI / QC Workbench")}</span>
                           {mountedWorkbenchTools.length > 0 && (
                             <span className="font-mono normal-case text-[10px] text-emerald-600 dark:text-emerald-400">
@@ -2749,10 +2820,10 @@ export default function App() {
                                 onClick={openWorkbenchHub}
                                 aria-label="QI/QC 工具台"
                                 className={cn(
-                                  "relative rounded-lg text-xs font-medium flex items-center transition-colors",
+                                  "relative rounded-lg text-sm font-medium flex items-center transition-colors",
                                   sidebarCollapsed
                                     ? "h-9 w-9 justify-center"
-                                    : "w-full px-2.5 py-2 justify-between",
+                                    : "min-h-9 w-full justify-between gap-2 px-2.5 py-1.5",
                                   hubActive
                                     ? "text-zinc-950 dark:text-white"
                                     : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]"
@@ -2765,10 +2836,10 @@ export default function App() {
                                     className="absolute inset-0 rounded-lg bg-white dark:bg-white/[0.08] border border-zinc-200/85 dark:border-white/[0.08] shadow-tactile"
                                   />
                                 )}
-                                <span className="relative z-10 inline-flex items-center gap-2">
+                                <span className="relative z-10 inline-flex min-w-0 items-center gap-2.5">
                                   <LayoutGrid
                                     className={cn(
-                                      "h-3.5 w-3.5 transition-colors",
+                                      "size-4 shrink-0 transition-colors",
                                       hubActive
                                         ? "text-indigo-600 dark:text-indigo-400"
                                         : "text-zinc-400 dark:text-zinc-500"
@@ -2815,10 +2886,10 @@ export default function App() {
                               onClick={() => launchWorkbenchTool(tool.id)}
                               aria-label={tool.shortName}
                               className={cn(
-                                "relative rounded-lg text-xs font-medium flex items-center transition-colors",
+                                "relative rounded-lg text-sm font-medium flex items-center transition-colors",
                                 sidebarCollapsed
                                   ? "h-9 w-9 justify-center"
-                                  : "w-full px-2.5 py-2 justify-between",
+                                  : "min-h-9 w-full justify-between gap-2 px-2.5 py-1.5",
                                 active
                                   ? "text-zinc-950 dark:text-white"
                                   : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]"
@@ -2831,9 +2902,9 @@ export default function App() {
                                   className="absolute inset-0 rounded-lg bg-white dark:bg-white/[0.08] border border-zinc-200/85 dark:border-white/[0.08] shadow-tactile"
                                 />
                               )}
-                              <span className="relative z-10 inline-flex items-center gap-2 min-w-0">
+                              <span className="relative z-10 inline-flex min-w-0 items-center gap-2.5">
                                 <Icon
-                                  className="h-3.5 w-3.5 shrink-0 transition-colors"
+                                  className="size-4 shrink-0 transition-colors"
                                   style={{ color: active ? tool.accent : undefined }}
                                 />
                                 {!sidebarCollapsed && (
@@ -2873,25 +2944,11 @@ export default function App() {
               })()}
             </div>
 
-            {/* Interactive Expandable Compliance Meter (Storage Meter style) */}
-            <ComplianceMeterCard
-              collapsed={sidebarCollapsed || !settings.expandCompliancePanel}
-              dockHost={activeWorkspace === "workbench" && workbenchImmersive ? null : complianceDockHost}
-              controlled={stats.controlled}
-              compliancePct={stats.compliancePct}
-              valid={stats.valid}
-              expired={stats.expired}
-              tierSegments={stats.tierSegments}
-              onFilterStatus={handleSelectStatusFilter}
-              onFilterExpiry={handleSelectExpiryFilter}
-            />
-
             <SidebarAccountMenu
               collapsed={sidebarCollapsed}
               disabled={hostOverlayOpen}
               username={auth.isAdmin ? auth.username : undefined}
               avatarUrl={auth.isAdmin ? avatarDataUrl : ""}
-              accountBg={accountBg}
               hasUpdate={Boolean(availableUpdate?.hasUpdate)}
               onSettings={() => openSettingsTab("appearance")}
               onFeedback={handleOpenFeedback}
@@ -2901,7 +2958,7 @@ export default function App() {
           </motion.aside>
           </div>
 
-          <div className="relative flex-1 flex min-w-0 min-h-0 overflow-hidden">
+          <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {/* Main Workspace Canvas (Ledger, supports direct .xlsx drag-and-drop import for admins) */}
           <div
             ref={ledgerDropRef}
@@ -2937,406 +2994,16 @@ export default function App() {
               )}
             </AnimatePresence>
 
-            {/* Minimalist Workspace Header */}
-            <header className="h-14 px-6 flex items-center justify-between gap-4 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <h1 className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
-                  {activeHeading}
-                </h1>
-                <span className="px-2 py-0.5 rounded-md bg-zinc-100/95 dark:bg-white/[0.06] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] font-mono font-medium text-zinc-600 dark:text-zinc-300">
-                  <SlidingNumber value={filteredInstruments.length} />
-                </span>
-
-                <AnimatePresence>
-                  {statusFilter !== "all" && (
-                    <motion.button
-                      key="status-chip"
-                      type="button"
-                      initial={{ opacity: 0, scale: 0.88, x: -4 }}
-                      animate={{ opacity: 1, scale: 1, x: 0 }}
-                      exit={{ opacity: 0, scale: 0.88, x: -4 }}
-                      whileTap={TAP_SCALE}
-                      transition={SPRING_SNAPPY}
-                      onClick={() => handleSelectStatusFilter("all")}
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[11px] text-zinc-700 dark:text-zinc-200 transition-colors"
-                    >
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          statusMeta[statusFilter].dot
-                        )}
-                      />
-                      <span>{statusMeta[statusFilter].label}</span>
-                      <X className="h-3 w-3 text-zinc-400" />
-                    </motion.button>
-                  )}
-
-                  {typeof expiryFilter === "number" &&
-                    (() => {
-                      const matched = descThresholds.find(
-                        (t) => t.days === expiryFilter
-                      );
-                      const visuals = getThresholdVisuals(
-                        matched?.color || "#f59e0b"
-                      );
-                      return (
-                        <motion.button
-                          key="expiry-chip"
-                          type="button"
-                          initial={{ opacity: 0, scale: 0.88, x: -4 }}
-                          animate={{ opacity: 1, scale: 1, x: 0 }}
-                          exit={{ opacity: 0, scale: 0.88, x: -4 }}
-                          whileTap={TAP_SCALE}
-                          transition={SPRING_SNAPPY}
-                          onClick={() => handleSelectExpiryFilter("all")}
-                          style={visuals.cssVars}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-medium bg-[var(--tier-bg)] dark:bg-[var(--tier-bg-dark)] text-[var(--tier-text)] dark:text-[var(--tier-text-dark)] border-[var(--tier-border)] dark:border-[var(--tier-border-dark)] transition-colors"
-                        >
-                          <span
-                            className="h-1.5 w-1.5 rounded-full"
-                            style={{ backgroundColor: visuals.hex }}
-                          />
-                          <span>≤{expiryFilter}天到期</span>
-                          <X className="h-3 w-3 opacity-70" />
-                        </motion.button>
-                      );
-                    })()}
-                </AnimatePresence>
-
-                {!auth.isAdmin && (
-                  <span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-zinc-200/80 dark:border-white/[0.08] text-[10.5px] text-zinc-400">
-                    <Eye className="h-3 w-3" />
-                    {t("只读模式", "Read-only")}
-                  </span>
-                )}
-              </div>
-
-              {/* Primary Action Toolbar (Decluttered Compact Icon Mode / Full Label Mode) */}
-              {(() => {
-                const compactToolbar = settings.compactToolbar !== false;
-                const showImportButton = Boolean(settings.showImportButton);
-                const hasAlerts = alertSummary.totalAlertCount > 0;
-                const alertColor =
-                  alertSummary.highestSeverityColor || "#10b981";
-                const alertVisuals = getThresholdVisuals(alertColor);
-
-                const alertButton = (
-                  <motion.button
-                    type="button"
-                    whileTap={TAP_SCALE}
-                    transition={SPRING_SNAPPY}
-                    onMouseEnter={() => setBellHovered(true)}
-                    onMouseLeave={() => setBellHovered(false)}
-                    onClick={() => openAlertModal()}
-                    style={hasAlerts ? alertVisuals.cssVars : undefined}
-                    aria-label={t("到期预警", "Expiry Alerts")}
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-lg border text-xs font-medium shadow-tactile transition-colors cursor-pointer",
-                      compactToolbar
-                        ? hasAlerts
-                          ? "h-8 px-2 gap-1.5"
-                          : "h-8 w-8"
-                        : "gap-1.5 px-2.5 py-1.5",
-                      hasAlerts
-                        ? "bg-[var(--tier-bg)] dark:bg-[var(--tier-bg-dark)] border-[var(--tier-border)] dark:border-[var(--tier-border-dark)] text-[var(--tier-text)] dark:text-[var(--tier-text-dark)] hover:opacity-90"
-                        : "border-zinc-200/95 dark:border-white/[0.09] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] text-zinc-700 dark:text-zinc-200"
-                    )}
-                  >
-                    <span className="relative flex items-center justify-center">
-                      <AnimatedBellIcon
-                        hasAlerts={hasAlerts}
-                        alertCount={alertSummary.totalAlertCount}
-                        hovered={bellHovered}
-                      />
-                      {hasAlerts && (
-                        <span
-                          className="animate-ping absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full opacity-75"
-                          style={{ backgroundColor: alertColor }}
-                        />
-                      )}
-                    </span>
-                    {!compactToolbar && <span>{t("到期预警", "Alerts")}</span>}
-                    {hasAlerts && (
-                      <span
-                        className="px-1.5 py-0.2 rounded-full text-[10.5px] font-mono tabular-nums font-semibold text-white"
-                        style={{ backgroundColor: alertColor }}
-                      >
-                        <SlidingNumber value={alertSummary.totalAlertCount} />
-                      </span>
-                    )}
-                  </motion.button>
-                );
-
-                const importButton = (
-                  <motion.button
-                    type="button"
-                    whileTap={TAP_SCALE}
-                    transition={SPRING_SNAPPY}
-                    onClick={() => setImportModalOpen(true)}
-                    aria-label={t("导入 Excel", "Import Excel")}
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-lg border border-zinc-200/95 dark:border-white/[0.09] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] shadow-tactile text-zinc-700 dark:text-zinc-200 text-xs font-medium transition-colors cursor-pointer",
-                      compactToolbar ? "h-8 w-8" : "gap-1.5 px-2.5 py-1.5"
-                    )}
-                  >
-                    <Upload className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
-                    {!compactToolbar && <span>{t("导入", "Import")}</span>}
-                  </motion.button>
-                );
-
-                const exportTriggerBtn = (
-                  <motion.button
-                    type="button"
-                    disabled={exportStatus === "loading"}
-                    whileTap={exportStatus === "loading" ? undefined : TAP_SCALE}
-                    transition={SPRING_SNAPPY}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setExportMenuOpen((v) => !v);
-                    }}
-                    aria-label={t("导出 Excel", "Export Excel")}
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-lg border shadow-tactile text-xs font-medium transition-all cursor-pointer",
-                      compactToolbar ? "h-8 px-2 gap-1" : "gap-1.5 px-2.5 py-1.5",
-                      exportStatus === "success"
-                        ? "bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
-                        : exportMenuOpen
-                          ? "bg-white dark:bg-white/[0.03] border-zinc-400 dark:border-white/25 ring-[3px] ring-zinc-900/[0.06] dark:ring-white/[0.08] text-zinc-700 dark:text-zinc-200"
-                          : "bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] border-zinc-200/95 dark:border-white/[0.09] text-zinc-700 dark:text-zinc-200"
-                    )}
-                  >
-                    <AnimatePresence mode="wait" initial={false}>
-                      {exportStatus === "loading" ? (
-                        <motion.span
-                          key="exp-load"
-                          initial={{ opacity: 0, scale: 0.8 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          exit={{ opacity: 0, scale: 0.8 }}
-                          transition={{ duration: 0.14 }}
-                          className="inline-flex items-center gap-1.5"
-                        >
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400" />
-                          {!compactToolbar && (
-                            <span>{t("导出中...", "Exporting...")}</span>
-                          )}
-                        </motion.span>
-                      ) : exportStatus === "success" ? (
-                        <motion.span
-                          key="exp-ok"
-                          initial={{ opacity: 0, scale: 0.75 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          exit={{ opacity: 0, scale: 0.8 }}
-                          transition={SPRING_SNAPPY}
-                          className="inline-flex items-center gap-1.5"
-                        >
-                          <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                          {!compactToolbar && <span>{t("已导出", "Exported")}</span>}
-                        </motion.span>
-                      ) : (
-                        <motion.span
-                          key="exp-idle"
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          transition={{ duration: 0.12 }}
-                          className="inline-flex items-center gap-1.5"
-                        >
-                          <Download className="h-3.5 w-3.5 text-zinc-600 dark:text-zinc-300" />
-                          {!compactToolbar && <span>{t("导出", "Export")}</span>}
-                        </motion.span>
-                      )}
-                    </AnimatePresence>
-                    <motion.span
-                      animate={{ rotate: exportMenuOpen ? 180 : 0 }}
-                      transition={SPRING_SNAPPY}
-                      className="flex items-center"
-                    >
-                      <ChevronDown className="h-3 w-3 text-zinc-400" />
-                    </motion.span>
-                  </motion.button>
-                );
-
-                const printButton = (
-                  <motion.button
-                    type="button"
-                    whileTap={TAP_SCALE}
-                    transition={SPRING_SNAPPY}
-                    onClick={() => handlePrint()}
-                    aria-label={t("打印台账", "Print Ledger")}
-                    className={cn(
-                      "inline-flex items-center justify-center rounded-lg border border-zinc-200/95 dark:border-white/[0.09] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07] shadow-tactile text-zinc-700 dark:text-zinc-200 text-xs font-medium transition-colors cursor-pointer",
-                      compactToolbar ? "h-8 w-8" : "gap-1.5 px-2.5 py-1.5"
-                    )}
-                  >
-                    <Printer className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
-                    {!compactToolbar && <span>{t("打印", "Print")}</span>}
-                  </motion.button>
-                );
-
-                const addButton = (
-                  <motion.button
-                    type="button"
-                    whileTap={TAP_SCALE}
-                    transition={SPRING_SNAPPY}
-                    onClick={openCreateDrawer}
-                    aria-label={t("新增设备", "Add Item")}
-                    className={cn(
-                      "btn-sheen inline-flex items-center justify-center rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-medium shadow-tactile-primary transition-colors cursor-pointer",
-                      compactToolbar ? "h-8 w-8" : "gap-1.5 px-3 py-1.5"
-                    )}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {!compactToolbar && <span>{t("新增设备", "Add Item")}</span>}
-                  </motion.button>
-                );
-
-                return (
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {compactToolbar ? (
-                      <MorphTooltip
-                        placement="bottom"
-                        content={
-                          hasAlerts
-                            ? t(
-                                `到期预警 · ${alertSummary.totalAlertCount} 台需关注`,
-                                `Expiry Alerts · ${alertSummary.totalAlertCount} items`
-                              )
-                            : t("到期预警", "Expiry Alerts")
-                        }
-                      >
-                        {alertButton}
-                      </MorphTooltip>
-                    ) : (
-                      alertButton
-                    )}
-
-                    {auth.isAdmin &&
-                      showImportButton &&
-                      (compactToolbar ? (
-                        <MorphTooltip
-                          placement="bottom"
-                          content={t("导入 Excel (.xlsx)", "Import Excel (.xlsx)")}
-                        >
-                          {importButton}
-                        </MorphTooltip>
-                      ) : (
-                        importButton
-                      ))}
-
-                    {/* Export Menu with Download Icon & Loading -> Success Micro-Morph */}
-                    <div className="relative">
-                      {compactToolbar ? (
-                        <MorphTooltip
-                          placement="bottom"
-                          content={
-                            exportStatus === "loading"
-                              ? t("正在导出...", "Exporting...")
-                              : exportStatus === "success"
-                                ? t("导出完成", "Exported")
-                                : t("导出 Excel", "Export Excel")
-                          }
-                        >
-                          {exportTriggerBtn}
-                        </MorphTooltip>
-                      ) : (
-                        exportTriggerBtn
-                      )}
-
-                      <AnimatePresence>
-                        {exportMenuOpen && (
-                          <motion.div
-                            {...POPOVER_MOTION}
-                            style={{ transformOrigin: "top right" }}
-                            onClick={(e) => e.stopPropagation()}
-                            className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-white/[0.1] shadow-modal-light dark:shadow-popover p-1 z-40"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleExportExcel("all")}
-                              className="w-full px-3 py-2 rounded-lg text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors"
-                            >
-                              <span className="inline-flex items-center gap-2 font-medium">
-                                <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                <span>{t("导出全部 (.xlsx)", "Export All (.xlsx)")}</span>
-                              </span>
-                              <InfoTip
-                                content={t(
-                                  `按 ${settings.docCode} 标准双台账格式导出`,
-                                  `Export using ${settings.docCode} standard dual-sheet template`
-                                )}
-                              />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleExportExcel("filtered")}
-                              className="w-full px-3 py-2 rounded-lg text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors"
-                            >
-                              <Download className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                              <span className="font-medium">
-                                {t(
-                                  `导出当前视图 (${filteredInstruments.length})`,
-                                  `Export Current View (${filteredInstruments.length})`
-                                )}
-                              </span>
-                            </button>
-                            {selectedInstruments.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => handleExportExcel("selected")}
-                                className="w-full px-3 py-2 rounded-lg text-left text-xs text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/10 flex items-center gap-2 transition-colors"
-                              >
-                                <Download className="h-3.5 w-3.5 shrink-0" />
-                                <span className="font-medium">
-                                  {t(
-                                    `导出已选设备 (${selectedInstruments.length})`,
-                                    `Export Selected (${selectedInstruments.length})`
-                                  )}
-                                </span>
-                              </button>
-                            )}
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-
-                    {compactToolbar ? (
-                      <MorphTooltip
-                        placement="bottom"
-                        content={t("打印台账", "Print Ledger")}
-                      >
-                        {printButton}
-                      </MorphTooltip>
-                    ) : (
-                      printButton
-                    )}
-
-                    {auth.isAdmin &&
-                      (compactToolbar ? (
-                        <MorphTooltip
-                          placement="bottom"
-                          content={t("新增设备", "Add Item")}
-                        >
-                          {addButton}
-                        </MorphTooltip>
-                      ) : (
-                        addButton
-                      ))}
-                  </div>
-                );
-              })()}
-            </header>
-
-            {/* Sleek Filter & Sort Strip */}
-            <div className="border-b border-zinc-200/75 dark:border-white/[0.06] bg-white dark:bg-[#09090b] shrink-0">
-              <div className="px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+            <div className="shrink-0 bg-white dark:bg-[#09090b]">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-6 py-2">
+                <div className="flex min-w-0 flex-[1_1_24.5rem] flex-wrap items-center gap-2">
                   {/* Inline Search */}
                   <SearchField
                     value={searchQuery}
                     onChange={setSearchQuery}
-                    placeholder={t("过滤名称、编号、规格、位置...", "Filter by name, serial, spec, location...")}
+                    placeholder={t("搜索名称、编号、规格、位置", "Search name, serial, spec, location")}
                     icon={<Search className="h-3.5 w-3.5" />}
-                    className="flex-1 max-w-xs min-w-[200px]"
+                    className="h-8 min-w-[8rem] max-w-xs flex-1 bg-zinc-50 shadow-none dark:bg-white/[0.04]"
                   />
 
                   {/* Custom Animated Department Select */}
@@ -3348,7 +3015,7 @@ export default function App() {
                       ...departmentOptions.map((d) => ({ value: d, label: d })),
                       { value: "__empty__", label: t("未填部门", "Unassigned") },
                     ]}
-                    className="min-w-[116px]"
+                    className="h-8 w-[6.75rem] shadow-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:bg-transparent dark:focus-visible:ring-zinc-500"
                   />
 
                   {/* Custom Animated Sort Select */}
@@ -3361,10 +3028,34 @@ export default function App() {
                       { value: "expiry", label: t("到期日优先", "Due Soonest") },
                       { value: "name", label: t("名称排序", "By Name") },
                     ]}
-                    className="min-w-[116px]"
+                    className="h-8 w-[8.75rem] gap-1 px-2 shadow-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:bg-transparent dark:focus-visible:ring-zinc-500"
                   />
 
                   <AnimatePresence>
+                    {statusFilter !== "all" && (
+                      <motion.button
+                        key="status-chip"
+                        type="button"
+                        initial={{ opacity: 0, scale: 0.88, x: -4 }}
+                        animate={{ opacity: 1, scale: 1, x: 0 }}
+                        exit={{ opacity: 0, scale: 0.88, x: -4 }}
+                        whileTap={TAP_SCALE}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => handleSelectStatusFilter("all")}
+                        title={t("清除效期状态筛选", "Clear Status Filter")}
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-zinc-100 px-2 text-[11px] text-zinc-700 transition-colors hover:bg-zinc-200 dark:bg-white/[0.07] dark:text-zinc-200 dark:hover:bg-white/[0.12]"
+                      >
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            statusMeta[statusFilter].dot
+                          )}
+                        />
+                        <span>{statusMeta[statusFilter].label}</span>
+                        <X className="h-3 w-3 text-zinc-400" />
+                      </motion.button>
+                    )}
+
                     {hasActiveFilters && (
                       <motion.button
                         key="reset-filters-btn"
@@ -3375,7 +3066,7 @@ export default function App() {
                         whileTap={TAP_SCALE}
                         transition={SPRING_SNAPPY}
                         onClick={resetAllFilters}
-                        className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 px-2 py-1 rounded-md hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors"
+                        className="h-8 shrink-0 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
                       >
                         {t("重置筛选", "Reset Filters")}
                       </motion.button>
@@ -3383,48 +3074,352 @@ export default function App() {
                   </AnimatePresence>
                 </div>
 
-                {/* Segmented Calibration Method Control */}
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-200/65 dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.06]">
-                  {(
-                    [
-                      { id: "all", label: t("全部方式", "All") },
-                      { id: "external", label: t("外校", "External") },
-                      { id: "internal", label: t("内校", "Internal") },
-                      { id: "exempt", label: t("免校", "Exempt") },
-                    ] as const
-                  ).map((item) => {
-                    const active = calTypeFilter === item.id;
-                    return (
-                      <motion.button
-                        key={item.id}
-                        type="button"
-                        whileTap={TAP_SCALE_SUBTLE}
-                        onClick={() => setCalTypeFilter(item.id)}
-                        className={cn(
-                          "relative px-2.5 py-1 rounded-md text-[11.5px] font-medium transition-colors",
-                          active
-                            ? "text-zinc-900 dark:text-white"
-                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
-                        )}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="cal-type-pill"
-                            transition={SPRING_SNAPPY}
-                            className="absolute inset-0 rounded-md bg-white dark:bg-white/[0.11] shadow-tactile"
+                {(() => {
+                  const showImportButton = Boolean(settings.showImportButton);
+                  const hasAlerts = alertSummary.totalAlertCount > 0;
+                  const alertColor =
+                    alertSummary.highestSeverityColor || "#10b981";
+                  const alertVisuals = getThresholdVisuals(alertColor);
+
+                  const alertButton = (
+                    <motion.button
+                      type="button"
+                      whileTap={TAP_SCALE}
+                      transition={SPRING_SNAPPY}
+                      onMouseEnter={() => setBellHovered(true)}
+                      onMouseLeave={() => setBellHovered(false)}
+                      onClick={() => openAlertModal()}
+                      style={hasAlerts ? alertVisuals.cssVars : undefined}
+                      aria-label={t("到期预警", "Expiry Alerts")}
+                      className={cn(
+                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium transition-colors cursor-pointer",
+                        compactToolbar ? "w-8" : "gap-1.5 border px-2",
+                        hasAlerts
+                          ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)] hover:opacity-90"
+                          : "text-zinc-700 dark:text-zinc-200",
+                        !compactToolbar &&
+                          (hasAlerts
+                            ? "bg-[var(--tier-bg)] dark:bg-[var(--tier-bg-dark)] border-[var(--tier-border)] dark:border-[var(--tier-border-dark)]"
+                            : "border-zinc-200/95 dark:border-white/[0.09] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07]")
+                      )}
+                    >
+                      <span className="relative flex items-center justify-center">
+                        <AnimatedBellIcon
+                          hasAlerts={hasAlerts}
+                          alertCount={alertSummary.totalAlertCount}
+                          hovered={bellHovered}
+                        />
+                        {hasAlerts && (
+                          <span
+                            className="animate-ping absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full opacity-75"
+                            style={{ backgroundColor: alertColor }}
                           />
                         )}
-                        <span className="relative z-10">{item.label}</span>
-                      </motion.button>
-                    );
-                  })}
-                </div>
+                      </span>
+                      {!compactToolbar && <span>{t("到期预警", "Alerts")}</span>}
+                      {!compactToolbar && hasAlerts && (
+                        <span
+                          className="px-1.5 py-0.2 rounded-full text-[10.5px] font-mono tabular-nums font-semibold text-white"
+                          style={{ backgroundColor: alertColor }}
+                        >
+                          <SlidingNumber value={alertSummary.totalAlertCount} />
+                        </span>
+                      )}
+                    </motion.button>
+                  );
+
+                  const importButton = (
+                    <motion.button
+                      type="button"
+                      whileTap={TAP_SCALE}
+                      transition={SPRING_SNAPPY}
+                      onClick={() => setImportModalOpen(true)}
+                      aria-label={t("导入 Excel", "Import Excel")}
+                      className={cn(
+                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] cursor-pointer",
+                        compactToolbar ? "w-8" : "gap-1.5 px-2"
+                      )}
+                    >
+                      <Upload className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
+                      {!compactToolbar && <span>{t("导入", "Import")}</span>}
+                    </motion.button>
+                  );
+
+                  const exportTriggerBtn = (
+                    <motion.button
+                      type="button"
+                      disabled={exportStatus === "loading"}
+                      whileTap={exportStatus === "loading" ? undefined : TAP_SCALE}
+                      transition={SPRING_SNAPPY}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setExportMenuOpen((v) => !v);
+                      }}
+                      aria-label={t("导出 Excel", "Export Excel")}
+                      aria-expanded={exportMenuOpen}
+                      className={cn(
+                        "inline-flex h-8 items-center justify-center rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait",
+                        compactToolbar ? "w-8" : "gap-1.5 px-2",
+                        exportStatus === "success"
+                          ? "bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
+                          : exportMenuOpen
+                            ? "border-zinc-200 bg-zinc-100 text-zinc-700 dark:border-white/[0.1] dark:bg-white/[0.08] dark:text-zinc-200"
+                            : "border-transparent text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07]"
+                      )}
+                    >
+                      <AnimatePresence mode="wait" initial={false}>
+                        {exportStatus === "loading" ? (
+                          <motion.span
+                            key="exp-load"
+                            initial={{ opacity: 0, scale: 0.8 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.8 }}
+                            transition={{ duration: 0.14 }}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400" />
+                            {!compactToolbar && (
+                              <span>{t("导出中...", "Exporting...")}</span>
+                            )}
+                          </motion.span>
+                        ) : exportStatus === "success" ? (
+                          <motion.span
+                            key="exp-ok"
+                            initial={{ opacity: 0, scale: 0.75 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.8 }}
+                            transition={SPRING_SNAPPY}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                            {!compactToolbar && <span>{t("已导出", "Exported")}</span>}
+                          </motion.span>
+                        ) : (
+                          <motion.span
+                            key="exp-idle"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            transition={{ duration: 0.12 }}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <Download className="h-3.5 w-3.5 text-zinc-600 dark:text-zinc-300" />
+                            {!compactToolbar && <span>{t("导出", "Export")}</span>}
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
+                      {!compactToolbar && (
+                        <motion.span
+                          animate={{ rotate: exportMenuOpen ? 180 : 0 }}
+                          transition={SPRING_SNAPPY}
+                          className="flex items-center"
+                        >
+                          <ChevronDown className="h-3 w-3 text-zinc-400" />
+                        </motion.span>
+                      )}
+                    </motion.button>
+                  );
+
+                  const printButton = (
+                    <motion.button
+                      type="button"
+                      whileTap={TAP_SCALE}
+                      transition={SPRING_SNAPPY}
+                      onClick={() => handlePrint()}
+                      aria-label={t("打印台账", "Print Ledger")}
+                      className={cn(
+                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] cursor-pointer",
+                        compactToolbar ? "w-8" : "gap-1.5 px-2"
+                      )}
+                    >
+                      <Printer className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
+                      {!compactToolbar && <span>{t("打印", "Print")}</span>}
+                    </motion.button>
+                  );
+
+                  const addButton = (
+                    <motion.button
+                      type="button"
+                      whileTap={TAP_SCALE}
+                      transition={SPRING_SNAPPY}
+                      onPointerDown={(event) => {
+                        if (compactToolbar && event.pointerType === "touch") {
+                          event.currentTarget.firstElementChild?.setAttribute("data-sheen-active", "");
+                        }
+                      }}
+                      onClick={openCreateDrawer}
+                      aria-label={t("新增设备", "Add Item")}
+                      className={cn(
+                        "ml-1 inline-flex h-8 items-center justify-center rounded-md text-xs font-medium text-white transition-colors dark:text-zinc-950 cursor-pointer",
+                        compactToolbar
+                          ? "group w-8"
+                          : "btn-sheen gap-1.5 bg-zinc-900 px-2.5 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200"
+                      )}
+                    >
+                      {compactToolbar ? (
+                        <span
+                          className="btn-sheen inline-flex size-6 items-center justify-center rounded-md bg-zinc-900 transition-colors group-hover:bg-zinc-800 dark:bg-white dark:group-hover:bg-zinc-200"
+                          onAnimationEnd={(event) => event.currentTarget.removeAttribute("data-sheen-active")}
+                        >
+                          <Plus className="size-3.5" />
+                        </span>
+                      ) : (
+                        <>
+                          <Plus className="size-3.5" />
+                          <span>{t("新增设备", "Add Item")}</span>
+                        </>
+                      )}
+                    </motion.button>
+                  );
+
+                  return (
+                    <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 whitespace-nowrap">
+                      {!auth.isAdmin && (
+                        <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 xl:inline-flex">
+                          <Eye className="h-3 w-3" />
+                          {t("只读模式", "Read-only")}
+                        </span>
+                      )}
+
+                      {compactToolbar ? (
+                        <MorphTooltip
+                          placement="bottom"
+                          content={t("到期预警", "Expiry Alerts")}
+                        >
+                          {alertButton}
+                        </MorphTooltip>
+                      ) : (
+                        alertButton
+                      )}
+
+                      {auth.isAdmin &&
+                        showImportButton &&
+                        (compactToolbar ? (
+                          <MorphTooltip
+                            placement="bottom"
+                            content={t("导入 Excel (.xlsx)", "Import Excel (.xlsx)")}
+                          >
+                            {importButton}
+                          </MorphTooltip>
+                        ) : (
+                          importButton
+                        ))}
+
+                      {/* Export Menu with Download Icon & Loading -> Success Micro-Morph */}
+                      <div className="relative">
+                        {compactToolbar ? (
+                          <MorphTooltip
+                            placement="bottom"
+                            content={
+                              exportStatus === "loading"
+                                ? t("正在导出...", "Exporting...")
+                                : exportStatus === "success"
+                                  ? t("导出完成", "Exported")
+                                  : t("导出 Excel", "Export Excel")
+                            }
+                          >
+                            {exportTriggerBtn}
+                          </MorphTooltip>
+                        ) : (
+                          exportTriggerBtn
+                        )}
+
+                        <AnimatePresence>
+                          {exportMenuOpen && (
+                            <motion.div
+                              {...POPOVER_MOTION}
+                              style={{ transformOrigin: "top right" }}
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-white/[0.1] shadow-modal-light dark:shadow-popover p-1 z-40"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleExportExcel("all")}
+                                className="w-full px-3 py-2 rounded-lg text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 transition-colors"
+                              >
+                                <span className="inline-flex items-center gap-2 font-medium">
+                                  <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                  <span>{t("导出全部 (.xlsx)", "Export All (.xlsx)")}</span>
+                                </span>
+                                <InfoTip
+                                  content={t(
+                                    `按 ${settings.docCode} 标准双台账格式导出`,
+                                    `Export using ${settings.docCode} standard dual-sheet template`
+                                  )}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleExportExcel("filtered")}
+                                className="w-full px-3 py-2 rounded-lg text-left text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] flex items-center gap-2 transition-colors"
+                              >
+                                <Download className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                                <span className="font-medium">
+                                  {t(
+                                    `导出当前视图 (${filteredInstruments.length})`,
+                                    `Export Current View (${filteredInstruments.length})`
+                                  )}
+                                </span>
+                              </button>
+                              {selectedInstruments.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleExportExcel("selected")}
+                                  className="w-full px-3 py-2 rounded-lg text-left text-xs text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/10 flex items-center gap-2 transition-colors"
+                                >
+                                  <Download className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="font-medium">
+                                    {t(
+                                      `导出已选设备 (${selectedInstruments.length})`,
+                                      `Export Selected (${selectedInstruments.length})`
+                                    )}
+                                  </span>
+                                </button>
+                              )}
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      {compactToolbar ? (
+                        <MorphTooltip
+                          placement="bottom"
+                          content={t("打印台账", "Print Ledger")}
+                        >
+                          {printButton}
+                        </MorphTooltip>
+                      ) : (
+                        printButton
+                      )}
+
+                      {auth.isAdmin &&
+                        (compactToolbar ? (
+                          <MorphTooltip
+                            placement="bottom"
+                            content={t("新增设备", "Add Item")}
+                          >
+                            {addButton}
+                          </MorphTooltip>
+                        ) : (
+                          addButton
+                        ))}
+                    </div>
+                  );
+                })()}
               </div>
 
-              {/* Dedicated Expiry Countdown Filter Strip (60d / 30d / 15d / Custom + Expired) */}
-              <div className="px-6 py-2 border-t border-zinc-200/65 dark:border-white/[0.05] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500 mr-1 select-none">
+              <div
+                className={cn(
+                  "flex flex-wrap items-center gap-x-4 gap-y-1.5 px-6 py-1.5",
+                  !compactToolbar && "bg-zinc-50/80 dark:bg-white/[0.025]"
+                )}
+              >
+                <div
+                  role="group"
+                  aria-label={t("到期筛选", "Due Window")}
+                  className="flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-1.5 min-[1160px]:gap-x-1"
+                >
+                  <span className="mr-1 inline-flex h-7 shrink-0 select-none items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                     <CalendarClock className="h-3.5 w-3.5" />
                     <span>{t("到期筛选", "Due Window")}</span>
                   </span>
@@ -3434,18 +3429,19 @@ export default function App() {
                     whileTap={TAP_SCALE}
                     transition={SPRING_SNAPPY}
                     onClick={() => handleSelectExpiryFilter("all")}
+                    aria-pressed={expiryFilter === "all"}
                     className={cn(
-                      "relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors",
+                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-1.5 text-[11px] min-[1160px]:px-2 font-medium transition-colors",
                       expiryFilter === "all"
-                        ? "text-white dark:text-zinc-950 border-transparent"
-                        : "bg-white dark:bg-white/[0.03] border-zinc-200/95 dark:border-white/[0.08] shadow-tactile text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:border-zinc-300 dark:hover:border-white/[0.15]"
+                        ? "text-zinc-900 dark:text-zinc-100"
+                        : "text-zinc-600 hover:bg-zinc-200/55 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
                     )}
                   >
                     {expiryFilter === "all" && (
                       <motion.span
                         layoutId="expiry-filter-pill"
                         transition={SPRING_SNAPPY}
-                        className="absolute inset-0 rounded-full bg-zinc-900 dark:bg-white shadow-tactile-primary"
+                        className="absolute inset-0 rounded-[5px] bg-zinc-200/75 dark:bg-white/[0.11]"
                       />
                     )}
                     <span className="relative z-10">{t("全部", "All")}</span>
@@ -3465,34 +3461,34 @@ export default function App() {
                           handleSelectExpiryFilter(active ? "all" : tier.days)
                         }
                         style={visuals.cssVars}
+                        aria-pressed={active}
                         className={cn(
-                          "relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors",
+                          "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-1.5 text-[11px] min-[1160px]:px-2 font-medium transition-colors",
                           active
-                            ? "border-transparent text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]"
-                            : "bg-white dark:bg-white/[0.03] border-zinc-200/95 dark:border-white/[0.08] shadow-tactile text-zinc-600 dark:text-zinc-300 hover:bg-[var(--tier-bg)] dark:hover:bg-[var(--tier-bg-dark)]"
+                            ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]"
+                            : "text-zinc-600 hover:bg-[var(--tier-bg)] dark:text-zinc-300 dark:hover:bg-[var(--tier-bg-dark)]"
                         )}
-                        title={`筛选未来 ${tier.days} 天内到期的设备（${tier.label}）`}
+                        title={t(
+                          `筛选未来 ${tier.days} 天内到期的设备（${tier.label}）`,
+                          `Filter equipment due within ${tier.days} days (${tier.label})`
+                        )}
                       >
                         {active && (
                           <motion.span
                             layoutId="expiry-filter-pill"
                             transition={SPRING_SNAPPY}
-                            style={{ borderColor: visuals.hex }}
-                            className="absolute inset-0 rounded-full border bg-[var(--tier-bg)] dark:bg-[var(--tier-bg-dark)] shadow-tactile"
+                            className="absolute inset-0 rounded-[5px] border border-[var(--tier-border)] bg-[var(--tier-bg)] dark:border-[var(--tier-border-dark)] dark:bg-[var(--tier-bg-dark)]"
                           />
                         )}
                         <span
                           className="relative z-10 h-1.5 w-1.5 rounded-full shrink-0"
-                          style={{
-                            backgroundColor: visuals.hex,
-                            boxShadow: active ? visuals.glow : undefined,
-                          }}
+                          style={{ backgroundColor: visuals.hex }}
                         />
                         <span className="relative z-10">{t(`${tier.days}天内`, `≤${tier.days}d`)}</span>
                         <SlidingNumber
                           value={count}
                           className={cn(
-                            "relative z-10 font-mono text-[10.5px]",
+                            "relative z-10 text-[10.5px] tabular-nums",
                             active
                               ? "font-semibold"
                               : count > 0
@@ -3514,18 +3510,19 @@ export default function App() {
                       )
                     }
                     className={cn(
-                      "relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors",
+                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-1.5 text-[11px] min-[1160px]:px-2 font-medium transition-colors",
                       expiryFilter === "expired"
-                        ? "border-transparent text-rose-700 dark:text-rose-300"
-                        : "bg-white dark:bg-white/[0.03] border-zinc-200/95 dark:border-white/[0.08] shadow-tactile text-zinc-600 dark:text-zinc-300 hover:bg-rose-500/[0.07] hover:border-rose-300 dark:hover:border-rose-500/40"
+                        ? "text-rose-700 dark:text-rose-300"
+                        : "text-zinc-600 hover:bg-rose-500/[0.07] dark:text-zinc-300 dark:hover:bg-rose-500/[0.12]"
                     )}
-                    title="筛选已超过下次检验日期的设备"
+                    aria-pressed={expiryFilter === "expired"}
+                    title={t("筛选已超过下次检验日期的设备", "Filter equipment past its next calibration date")}
                   >
                     {expiryFilter === "expired" && (
                       <motion.span
                         layoutId="expiry-filter-pill"
                         transition={SPRING_SNAPPY}
-                        className="absolute inset-0 rounded-full border border-rose-500 bg-rose-500/[0.12] dark:bg-rose-500/[0.18] shadow-tactile"
+                        className="absolute inset-0 rounded-[5px] border border-rose-500/25 bg-rose-500/[0.09] dark:border-rose-500/35 dark:bg-rose-500/[0.15]"
                       />
                     )}
                     <span className="relative z-10 h-1.5 w-1.5 rounded-full bg-rose-500 shrink-0" />
@@ -3533,25 +3530,66 @@ export default function App() {
                     <SlidingNumber
                       value={expiryFilterCounts.expired}
                       className={cn(
-                        "relative z-10 font-mono text-[10.5px]",
+                        "relative z-10 text-[10.5px] tabular-nums",
                         expiryFilterCounts.expired > 0
                           ? "text-rose-600 dark:text-rose-400 font-semibold"
                           : "text-zinc-300 dark:text-zinc-600"
                       )}
                     />
                   </motion.button>
+                  <motion.button
+                    type="button"
+                    whileTap={TAP_SCALE}
+                    onClick={() => openSettingsTab("alerts")}
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-200/55 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                    aria-label={t("预警设置", "Alert Settings")}
+                    title={t("预警设置", "Alert Settings")}
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    <span className="hidden min-[1160px]:inline">{t("预警设置", "Alert Rules")}</span>
+                  </motion.button>
                 </div>
 
-                <motion.button
-                  type="button"
-                  whileTap={TAP_SCALE}
-                  onClick={() => openSettingsTab("alerts")}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-white/[0.06] transition-colors shrink-0"
-                  title={t("预警设置", "Alert Settings")}
+                <div
+                  role="group"
+                  aria-label={t("校验方式", "Calibration Method")}
+                  className="ml-auto inline-flex shrink-0 items-center rounded-md bg-zinc-200/60 p-0.5 dark:bg-white/[0.06]"
                 >
-                  <SlidersHorizontal className="h-3 w-3" />
-                  <span>{t("预警设置", "Alert Rules")}</span>
-                </motion.button>
+                  {(
+                    [
+                      { id: "all", label: t("全部方式", "All") },
+                      { id: "external", label: t("外校", "External") },
+                      { id: "internal", label: t("内校", "Internal") },
+                      { id: "exempt", label: t("免校", "Exempt") },
+                    ] as const
+                  ).map((item) => {
+                    const active = calTypeFilter === item.id;
+                    return (
+                      <motion.button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={active}
+                        whileTap={TAP_SCALE_SUBTLE}
+                        onClick={() => setCalTypeFilter(item.id)}
+                        className={cn(
+                          "relative h-6 whitespace-nowrap rounded px-2 text-[11px] min-[1160px]:px-2.5 font-medium transition-colors",
+                          active
+                            ? "text-zinc-900 dark:text-white"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
+                        )}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="cal-type-pill"
+                            transition={SPRING_SNAPPY}
+                            className="absolute inset-0 rounded bg-white shadow-sm dark:bg-white/[0.12] dark:shadow-none"
+                          />
+                        )}
+                        <span className="relative z-10">{item.label}</span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -3632,9 +3670,10 @@ export default function App() {
                     : t("全选当前页", "Select all on page")
                 }
                 rowOffset={pageStartIndex}
+                pageSize={pageSize}
                 virtualize={isShowAll || pagedInstruments.length > 120}
                 virtualizeThreshold={virtualizeThreshold}
-                resetScrollKey={`${activeTab}|${statusFilter}|${expiryFilter}|${deptFilter}|${calTypeFilter}|${sortMode}|${pageSize}|${safePage}`}
+                resetScrollKey={`${activeTab}|${statusFilter}|${expiryFilter}|${deptFilter}|${calTypeFilter}|${sortMode}|${deferredSearchQuery}`}
                 onToggleSelect={handleToggleSelect}
                 onToggleSelectAllVisible={handleToggleSelectAllVisible}
                 onView={openViewDrawer}
@@ -3661,12 +3700,27 @@ export default function App() {
               onBatchDelete={handleBatchDelete}
             />
 
-            <footer className="flex shrink-0 items-center px-6 py-2">
+            <footer className="relative z-30 flex h-9 shrink-0 items-center px-6">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 -top-2 bottom-0 -z-10 bg-white/85 backdrop-blur-sm [mask-image:linear-gradient(transparent,black_0.5rem)] dark:bg-[#09090b]/85"
+              />
               <TablePagination
                 currentPage={safePage}
                 totalPages={totalPages}
                 totalItems={totalFilteredCount}
                 categoryTotal={categoryScoped.length}
+                complianceControl={
+                  <ComplianceIndicator
+                    controlled={stats.controlled}
+                    compliancePct={stats.compliancePct}
+                    valid={stats.valid}
+                    expired={stats.expired}
+                    tierSegments={stats.tierSegments}
+                    onFilterStatus={handleSelectStatusFilter}
+                    onFilterExpiry={handleSelectExpiryFilter}
+                  />
+                }
                 pageSize={pageSize}
                 onPageChange={setCurrentPage}
                 onPageSizeChange={handlePageSizeChange}
@@ -3869,13 +3923,15 @@ export default function App() {
         onOpenSyncConflict={() => setSyncConflictOpen(true)}
         onClose={() => setSettingsModalOpen(false)}
         onSettingsChanged={(next) => {
-          setSettings(next);
-          setAuth((prev) => ({
-            ...prev,
-            username: next.adminUsername || prev.username,
-            appLockEnabled: next.appLockEnabled,
-            appLockPinLength: next.appLockPinLength,
-          }));
+          setSettings((prev) => ({ ...prev, ...next }));
+          if (next.adminUsername !== undefined || next.appLockEnabled !== undefined || next.appLockPinLength !== undefined) {
+            setAuth((prev) => ({
+              ...prev,
+              username: next.adminUsername || prev.username,
+              appLockEnabled: next.appLockEnabled ?? prev.appLockEnabled,
+              appLockPinLength: next.appLockPinLength ?? prev.appLockPinLength,
+            }));
+          }
         }}
         onDataRestored={() => {
           setMountedWorkbenchTools((prev) => prev.filter((id) => id !== "pdf-balloon"));

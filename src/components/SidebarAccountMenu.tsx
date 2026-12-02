@@ -1,11 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
-import { ChevronUp, ExternalLink, LogIn, LogOut, MessageSquare, Settings, UserRound } from "lucide-react";
-import { SilkFlowCanvas } from "@/components/ui/SilkFlowCanvas";
-import { LIGHT_TONE_MESH_IDS, isGrainMeshId, type AccountBgId } from "@/lib/accountBackgrounds";
+import { LogIn, LogOut, Send, Settings, UserRound } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { POPOVER_MOTION } from "@/lib/motion";
+import { POPOVER_MOTION, SPRING_SNAPPY, TAP_SCALE_SUBTLE } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 interface SidebarAccountMenuProps {
@@ -13,7 +11,6 @@ interface SidebarAccountMenuProps {
   disabled: boolean;
   username?: string;
   avatarUrl: string;
-  accountBg: AccountBgId;
   hasUpdate: boolean;
   onSettings: () => void;
   onFeedback: () => void;
@@ -26,7 +23,6 @@ export function SidebarAccountMenu({
   disabled,
   username,
   avatarUrl,
-  accountBg,
   hasUpdate,
   onSettings,
   onFeedback,
@@ -35,6 +31,7 @@ export function SidebarAccountMenu({
 }: SidebarAccountMenuProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState("");
   const [position, setPosition] = useState({ left: 12, bottom: 12 });
   const footerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -42,9 +39,7 @@ export function SidebarAccountMenu({
   const menuId = useId();
   const isAdmin = username !== undefined;
   const visible = open && !disabled;
-  const useSilk = isAdmin && isGrainMeshId(accountBg);
-  const lightSilk = useSilk && LIGHT_TONE_MESH_IDS.has(accountBg);
-  const name = username || t("访客", "Guest");
+  const accountLabel = username || t("未登陆 CALIBER", "Not signed in to CALIBER");
   const menuLabel = t("账号菜单", "Account menu");
 
   useEffect(() => {
@@ -59,11 +54,10 @@ export function SidebarAccountMenu({
 
     const positionMenu = () => {
       const gap = 8;
-      const { right } = footer.getBoundingClientRect();
-      const { top, height } = trigger.getBoundingClientRect();
+      const { left, top } = trigger.getBoundingClientRect();
       setPosition({
-        left: Math.max(gap, Math.min(right + gap, window.innerWidth - menu.offsetWidth - gap)),
-        bottom: Math.max(gap, Math.min(window.innerHeight - top - height / 2, window.innerHeight - menu.offsetHeight - gap)),
+        left: Math.max(gap, Math.min(left, window.innerWidth - menu.offsetWidth - gap)),
+        bottom: Math.max(gap, Math.min(window.innerHeight - top + gap, window.innerHeight - menu.offsetHeight - gap)),
       });
     };
     positionMenu();
@@ -96,36 +90,25 @@ export function SidebarAccountMenu({
 
   const items = [
     { label: t("设置", "Settings"), icon: Settings, run: onSettings },
-    { label: t("意见反馈", "Feedback"), icon: MessageSquare, run: onFeedback },
+    { label: t("意见反馈", "Feedback"), icon: Send, run: onFeedback },
     isAdmin
       ? { label: t("退出登录", "Sign Out"), icon: LogOut, run: onSignOut }
       : { label: t("管理员登录", "Admin Sign In"), icon: LogIn, run: onSignIn },
   ];
 
   return (
-    <div ref={footerRef} className="relative flex min-h-12 shrink-0 items-center justify-center overflow-hidden px-2.5 py-1">
-      {isAdmin && (
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-          {useSilk ? (
-            <SilkFlowCanvas paletteId={accountBg} paused={disabled} />
-          ) : (
-            <div className="absolute inset-0 bg-gradient-to-br from-slate-100 via-indigo-100 to-sky-100 dark:from-[#161829] dark:via-[#17182a] dark:to-[#1b1730]">
-              <div
-                className="sidebar-account-grid absolute inset-0 bg-precision-grid-fine-light dark:bg-precision-grid-fine"
-                data-paused={disabled}
-              />
-            </div>
-          )}
-        </div>
-      )}
-      <button
+    <div ref={footerRef} className="flex shrink-0 justify-center px-2.5 pb-1.5 pt-1">
+      <motion.button
         ref={triggerRef}
         type="button"
-        aria-label={`${menuLabel} · ${name}`}
+        aria-label={`${menuLabel} · ${accountLabel}`}
+        title={accountLabel}
         aria-haspopup="menu"
         aria-expanded={visible}
         aria-controls={visible ? menuId : undefined}
         disabled={disabled}
+        whileTap={TAP_SCALE_SUBTLE}
+        transition={SPRING_SNAPPY}
         onClick={() => setOpen((current) => !current)}
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -133,42 +116,25 @@ export function SidebarAccountMenu({
           setOpen(true);
         }}
         className={cn(
-          "relative flex items-center text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500",
-          collapsed ? "size-9 justify-center rounded-lg" : "min-h-10 w-full gap-2 rounded-xl py-1.5 pl-1 pr-2.5",
-          useSilk
-            ? lightSilk
-              ? "text-zinc-950"
-              : "text-white focus-visible:outline-white"
-            : "text-zinc-900 dark:text-zinc-100",
-          !isAdmin && "border border-zinc-200/85 bg-white shadow-tactile dark:border-white/[0.08] dark:bg-white/[0.04]"
+          "relative flex items-center rounded-lg text-left text-zinc-950 transition-colors enabled:hover:bg-zinc-200/65 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-zinc-100 dark:enabled:hover:bg-white/[0.08]",
+          visible && "bg-zinc-200/65 dark:bg-white/[0.08]",
+          collapsed ? "size-9 shrink-0 justify-center" : "h-11 w-full min-w-0 gap-2 px-1.5"
         )}
       >
-        <span className={cn(
-          "grid size-7 shrink-0 place-items-center overflow-hidden rounded-full text-[11px] font-semibold uppercase",
-          !avatarUrl && !useSilk && "bg-zinc-100 dark:bg-white/[0.07]",
-          !avatarUrl && useSilk && (lightSilk ? "bg-white/50" : "bg-white/20")
-        )}>
-          {avatarUrl ? (
-            <img src={avatarUrl} alt="" className="size-full object-cover" />
-          ) : isAdmin ? (
-            name.slice(0, 1)
+        <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center overflow-hidden rounded-full bg-zinc-200 text-zinc-600 dark:bg-white/[0.11] dark:text-zinc-300">
+          {avatarUrl && failedAvatarUrl !== avatarUrl ? (
+            <img src={avatarUrl} alt="" className="size-full object-cover" onError={() => setFailedAvatarUrl(avatarUrl)} />
           ) : (
             <UserRound className="size-4" />
           )}
         </span>
         {!collapsed && (
-          <>
-            <span className={cn(
-              "ml-4 min-w-0 flex-1 truncate text-sm font-semibold",
-              useSilk && !lightSilk && "[text-shadow:0_1px_2px_#000d,0_0_1px_#000d]"
-            )}>{name}</span>
-            <ChevronUp className={cn("size-3.5 shrink-0", useSilk && !lightSilk && "drop-shadow-[0_1px_1px_#000c]", visible && "rotate-180")} />
-          </>
+          <span className="min-w-0 truncate text-sm">{accountLabel}</span>
         )}
         {hasUpdate && (
           <span aria-hidden="true" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-sky-500" />
         )}
-      </button>
+      </motion.button>
       {visible && createPortal(
         <motion.div
           {...POPOVER_MOTION}
@@ -178,7 +144,7 @@ export function SidebarAccountMenu({
           tabIndex={-1}
           aria-label={menuLabel}
           style={{ ...position, transformOrigin: "bottom left" }}
-          className="fixed z-[35] w-48 rounded-xl border border-zinc-200/90 bg-white p-1.5 text-xs shadow-modal-light outline-none dark:border-white/[0.12] dark:bg-[#16161b] dark:shadow-popover no-print"
+          className="fixed z-[35] w-44 rounded-xl border border-zinc-200/90 bg-white p-1.5 text-sm shadow-modal-light outline-none dark:border-white/[0.12] dark:bg-[#16161b] dark:shadow-popover no-print"
           onKeyDown={(event) => {
             if (event.key === "Escape" || event.key === "Tab") {
               if (event.key === "Escape") {
@@ -200,7 +166,7 @@ export function SidebarAccountMenu({
             event.preventDefault();
           }}
         >
-          {items.map(({ label, icon: Icon, run }, index) => (
+          {items.map(({ label, icon: Icon, run }) => (
             <button
               key={label}
               type="button"
@@ -210,11 +176,10 @@ export function SidebarAccountMenu({
                 closeMenu();
                 run();
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-zinc-700 outline-none hover:bg-zinc-100 focus-visible:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] dark:focus-visible:bg-white/[0.07]"
+              className="btn-tactile flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left font-medium text-zinc-700 outline-none hover:bg-zinc-100 focus-visible:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] dark:focus-visible:bg-white/[0.07]"
             >
               <Icon className="size-3.5 shrink-0 text-zinc-500 dark:text-zinc-400" />
               <span className="flex-1">{label}</span>
-              {index === 1 && <ExternalLink className="size-3 text-zinc-400" />}
             </button>
           ))}
         </motion.div>,
