@@ -629,7 +629,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
     [previewMode, onExitPreview, onCompleted, stopIntroAudio]
   );
 
-  /** Form submit handler for Step 1 (Clear tint=0 lg pull GlassButton) */
+  /** Form submit handler for Step 1 (Clear tint=1 lg pull GlassButton) */
   const handleCreateAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingSetup) return;
@@ -1177,7 +1177,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                         <GlassButton
                           material="clear"
                           size="lg"
-                          tint={isSwallow ? 0.35 : 0.48}
+                          tint={1}
                           icon={<ArrowRight />}
                           onClick={() => {
                             setStage("setup");
@@ -1595,12 +1595,12 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                     )}
                   </AnimatePresence>
 
-                  {/* Liquid Glass Clear Button (material="clear", tint=0, size="lg", Next ->, pull) */}
+                  {/* Liquid Glass Clear Button (material="clear", tint=1, size="lg", Next ->, pull) */}
                   <div className="pt-2 flex justify-center">
                     <GlassButton
                       type="submit"
                       material="clear"
-                      tint={0}
+                      tint={1}
                       size="lg"
                       pull
                       icon={<ArrowRight />}

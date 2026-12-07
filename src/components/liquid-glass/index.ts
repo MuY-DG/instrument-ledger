@@ -26,6 +26,7 @@ export {
 export {
   sweepPage,
   sweepFrom,
+  warmSweep,
   SWEEP,
   type SweepFrom,
   type SweepOptions,

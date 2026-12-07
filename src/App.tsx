@@ -615,10 +615,14 @@ export default function App() {
   // One-time recovery codes modal shown right after first-launch TOTP binding sweep completes
   const [onboardingRecoveryCodes, setOnboardingRecoveryCodes] = useState<string[] | null>(null);
   const recoveryModalTimerRef = useRef<number | null>(null);
+  const onboardingPostSweepTimerRef = useRef<number | null>(null);
   useEffect(() => {
     return () => {
       if (recoveryModalTimerRef.current !== null) {
         window.clearTimeout(recoveryModalTimerRef.current);
+      }
+      if (onboardingPostSweepTimerRef.current !== null) {
+        window.clearTimeout(onboardingPostSweepTimerRef.current);
       }
     };
   }, []);
@@ -2496,6 +2500,7 @@ export default function App() {
   const sidebarHidden = activeWorkspace === "workbench" && workbenchImmersive;
   const sidebarWidth = sidebarCollapsed ? 60 : 280;
   const showWorkspaceSurface = auth.isInitialized && !sidebarHidden;
+  const onboardingActive = !auth.isInitialized || (onboardingPreviewOpen && !auth.isLocked);
 
   return (
     <I18nProvider language={uiLanguage}>
@@ -2507,6 +2512,7 @@ export default function App() {
       {showWorkspaceSurface && (
         <motion.div
           aria-hidden="true"
+          data-glass-skip={onboardingActive ? "" : undefined}
           initial={false}
           animate={{ left: sidebarWidth }}
           transition={SPRING_SMOOTH}
@@ -2517,6 +2523,7 @@ export default function App() {
         minimalDragOnly={!auth.isInitialized}
         hideActions={auth.isLocked || onboardingPreviewOpen}
         blockActions={hostOverlayOpen}
+        glassSkip={onboardingActive}
         sidebarCollapsed={sidebarCollapsed || sidebarHidden}
         sidebarWidth={sidebarHidden ? 0 : sidebarWidth}
         onToggleSidebar={toggleSidebar}
@@ -2612,7 +2619,6 @@ export default function App() {
           onCompleted={(nextAuth, recoveryCodes) => {
             setAccountBg(loadAccountBg());
             setAuth(nextAuth);
-            refreshAll();
             if (recoveryCodes && recoveryCodes.length > 0) {
               if (recoveryModalTimerRef.current !== null) {
                 window.clearTimeout(recoveryModalTimerRef.current);
@@ -2622,24 +2628,33 @@ export default function App() {
                 setOnboardingRecoveryCodes(recoveryCodes);
               }, 1300);
             }
-            toast<AppToastData>({
-              title: isEn
-                ? `Welcome, ${nextAuth.username}`
-                : `欢迎使用，${nextAuth.username}`,
-              description: nextAuth.totpEnabled
-                ? isEn
-                  ? "Admin account and authenticator are ready"
-                  : "管理员账号与动态口令均已就绪"
-                : isEn
-                  ? "Admin workspace is ready"
-                  : "本地台账管理员工作区已就绪",
-              type: "success",
-              data: {
-                kind: "account",
-                username: nextAuth.username,
-                badge: isEn ? "Admin" : "管理员",
-              },
-            });
+            // Defer background reload & toast (whose gatherPage would otherwise fight
+            // the active sweep transition) until after the wave has cleared the screen.
+            if (onboardingPostSweepTimerRef.current !== null) {
+              window.clearTimeout(onboardingPostSweepTimerRef.current);
+            }
+            onboardingPostSweepTimerRef.current = window.setTimeout(() => {
+              onboardingPostSweepTimerRef.current = null;
+              refreshAll();
+              toast<AppToastData>({
+                title: isEn
+                  ? `Welcome, ${nextAuth.username}`
+                  : `欢迎使用，${nextAuth.username}`,
+                description: nextAuth.totpEnabled
+                  ? isEn
+                    ? "Admin account and authenticator are ready"
+                    : "管理员账号与动态口令均已就绪"
+                  : isEn
+                    ? "Admin workspace is ready"
+                    : "本地台账管理员工作区已就绪",
+                type: "success",
+                data: {
+                  kind: "account",
+                  username: nextAuth.username,
+                  badge: isEn ? "Admin" : "管理员",
+                },
+              });
+            }, 950);
           }}
         />
       ) : onboardingPreviewStyle && !auth.isLocked ? (
@@ -2658,6 +2673,7 @@ export default function App() {
       {/* Main Desktop Shell (Hidden during print) */}
       {auth.isInitialized && (
         <motion.div
+          data-glass-skip={onboardingActive ? "" : undefined}
           initial={false}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.32, ease: EASE_PRECISION }}

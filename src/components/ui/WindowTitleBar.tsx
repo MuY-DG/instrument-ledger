@@ -22,6 +22,8 @@ interface WindowTitleBarProps {
   onToggleSidebar?: () => void;
   /** Effective WebView zoom factor so macOS traffic-light safe inset never overlaps icons */
   uiZoom?: number;
+  /** Skip in Liquid Glass DOM snapshots while occluded by a fullscreen overlay */
+  glassSkip?: boolean;
 }
 
 const TOPBAR_HEIGHT_PX = 38;
@@ -74,6 +76,7 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   sidebarWidth = 0,
   onToggleSidebar,
   uiZoom = 1,
+  glassSkip = false,
 }) => {
   const { t } = useI18n();
   const [isMacDesktop] = useState(isTauriMacDesktop);
@@ -158,6 +161,7 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
     <div
       role="banner"
       data-tauri-drag-region="deep"
+      data-glass-skip={glassSkip ? "" : undefined}
       style={{ height: TOPBAR_HEIGHT_PX, paddingLeft: leftPaddingPx }}
       className="relative shrink-0 w-full flex items-center select-none no-print"
     >

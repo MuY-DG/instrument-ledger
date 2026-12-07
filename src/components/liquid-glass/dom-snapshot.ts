@@ -522,6 +522,7 @@ function drawText(
 }
 
 let scratch: HTMLCanvasElement | undefined
+let scratch2: HTMLCanvasElement | undefined
 
 /**
  * Blurs a box of the canvas in place (the counterpart of `backdrop-filter: blur()`).
@@ -530,35 +531,55 @@ let scratch: HTMLCanvasElement | undefined
  */
 function blurBackdrop(ctx: CanvasRenderingContext2D, box: Box, radius: number, blurPx: number) {
   const matrix = ctx.getTransform()
-  const scale = matrix.a
-  // (A context may be scaled a hair differently each way: the engine fits a small picture to its canvas.)
-  const scaleY = matrix.d
-  const left = Math.max(0, Math.floor(box.x * scale + matrix.e))
-  const top = Math.max(0, Math.floor(box.y * scaleY + matrix.f))
-  const w = Math.min(ctx.canvas.width, Math.ceil((box.x + box.w) * scale + matrix.e)) - left
-  const h = Math.min(ctx.canvas.height, Math.ceil((box.y + box.h) * scaleY + matrix.f)) - top
+  const scale = Math.abs(matrix.a)
+  const x0 = box.x * matrix.a + matrix.e
+  const x1 = (box.x + box.w) * matrix.a + matrix.e
+  const y0 = box.y * matrix.d + matrix.f
+  const y1 = (box.y + box.h) * matrix.d + matrix.f
+  const left = Math.max(0, Math.floor(Math.min(x0, x1)))
+  const top = Math.max(0, Math.floor(Math.min(y0, y1)))
+  const w = Math.min(ctx.canvas.width, Math.ceil(Math.max(x0, x1))) - left
+  const h = Math.min(ctx.canvas.height, Math.ceil(Math.max(y0, y1))) - top
   if (w < 1 || h < 1) return
-  const pad = Math.ceil(blurPx * scale * 3)
+  const blurDev = blurPx * scale
+  // Downsample large or heavily blurred regions so CPU canvas filter stays fast in WebKit.
+  const down = w * h > 40_000 || blurDev > 4 ? Math.max(1, Math.min(4, Math.ceil(blurDev / 2.5))) : 1
+  const sw = Math.max(1, Math.round(w / down))
+  const sh = Math.max(1, Math.round(h / down))
+  const effBlur = Math.max(0.5, blurDev * (sw / w))
+  const pad = Math.ceil(effBlur * 3)
   scratch ??= document.createElement('canvas')
-  scratch.width = w + 2 * pad
-  scratch.height = h + 2 * pad
+  scratch.width = sw + 2 * pad
+  scratch.height = sh + 2 * pad
   const copy = scratch.getContext('2d')
   if (!copy) return
+  copy.imageSmoothingEnabled = down > 1
+  copy.drawImage(ctx.canvas, left, top, w, h, pad, pad, sw, sh)
   copy.imageSmoothingEnabled = false
-  copy.drawImage(ctx.canvas, left, top, w, h, pad, pad, w, h)
-  copy.drawImage(scratch, pad, pad, 1, h, 0, pad, pad, h)
-  copy.drawImage(scratch, pad + w - 1, pad, 1, h, pad + w, pad, pad, h)
-  copy.drawImage(scratch, 0, pad, w + 2 * pad, 1, 0, 0, w + 2 * pad, pad)
-  copy.drawImage(scratch, 0, pad + h - 1, w + 2 * pad, 1, 0, pad + h, w + 2 * pad, pad)
+  copy.drawImage(scratch, pad, pad, 1, sh, 0, pad, pad, sh)
+  copy.drawImage(scratch, pad + sw - 1, pad, 1, sh, pad + sw, pad, pad, sh)
+  copy.drawImage(scratch, 0, pad, sw + 2 * pad, 1, 0, 0, sw + 2 * pad, pad)
+  copy.drawImage(scratch, 0, pad + sh - 1, sw + 2 * pad, 1, 0, pad + sh, sw + 2 * pad, pad)
+
+  scratch2 ??= document.createElement('canvas')
+  scratch2.width = sw
+  scratch2.height = sh
+  const blurred = scratch2.getContext('2d')
+  if (!blurred) return
+  blurred.clearRect(0, 0, sw, sh)
+  blurred.filter = `blur(${effBlur}px)`
+  blurred.drawImage(scratch, -pad, -pad)
+  blurred.filter = 'none'
+
   ctx.save()
   ctx.beginPath()
   ctx.roundRect(box.x, box.y, box.w, box.h, radius)
   ctx.clip()
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.globalAlpha = 1
-  ctx.clearRect(left, top, w, h)
-  ctx.filter = `blur(${blurPx * scale}px)`
-  ctx.drawImage(scratch, left - pad, top - pad)
+  ctx.filter = 'none'
+  ctx.imageSmoothingEnabled = true
+  ctx.drawImage(scratch2, 0, 0, sw, sh, left, top, w, h)
   ctx.restore()
 }
 

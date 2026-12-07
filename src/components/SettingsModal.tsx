@@ -893,6 +893,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       open={openModal}
       onClose={handleRequestClose}
       closeOnEsc={!resetDialogOpen && !previewingOnboarding}
+      glassSkip={previewingOnboarding}
       ariaLabelledBy="settings-dialog-title"
       panelClassName="w-full max-w-3xl h-[78vh] flex"
     >

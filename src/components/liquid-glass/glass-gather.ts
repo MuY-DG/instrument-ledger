@@ -114,6 +114,7 @@ uniform vec4  uWave;    // the haze, the crest, the trough and the wake, CSS px
 uniform float uSplit;   // how far apart the colours are read at the crest, CSS px
 uniform vec4  uKeep;    // what is left as it is: its centre and its half size, CSS px (no size: nothing is)
 uniform float uKeepR;   // its corner radius, CSS px
+uniform float uCut;     // circular inner cutout radius (CSS px from uO), for ring sweep reveals
 
 vec4 page(vec2 p, float lod) {
   return textureLod(uPage, clamp(p / uRes, vec2(0.0), vec2(1.0)), lod);
@@ -135,6 +136,10 @@ void main() {
   vec2 px = vUV * uRes;
   vec2 d = px - uO;
   float dist = length(d);
+  if (uCut > 0.0 && dist < uCut) {
+    outColor = vec4(0.0);
+    return;
+  }
   vec2 dir = dist > 0.001 ? d / dist : vec2(0.0);
   // The field ends where nothing is moved any more: past it the page itself shows.
   float within = 1.0 - smoothstep(0.6 * uReach, uReach, dist);
@@ -262,7 +267,7 @@ function fieldOf(): Field | null {
   gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
   gl.uniform1i(gl.getUniformLocation(program, 'uPage'), 0)
   const at: Field['at'] = {}
-  for (const name of ['uRes', 'uDpr', 'uO', 'uSpan', 'uReach', 'uScale', 'uGather', 'uHaze', 'uFront', 'uWidth', 'uRing', 'uLean', 'uWave', 'uSplit', 'uKeep', 'uKeepR']) at[name] = gl.getUniformLocation(program, name)
+  for (const name of ['uRes', 'uDpr', 'uO', 'uSpan', 'uReach', 'uScale', 'uGather', 'uHaze', 'uFront', 'uWidth', 'uRing', 'uLean', 'uWave', 'uSplit', 'uKeep', 'uKeepR', 'uCut']) at[name] = gl.getUniformLocation(program, name)
   // Over the page and under everything that opens over it; it takes no press, and no glass pictures it.
   canvas.setAttribute('aria-hidden', 'true')
   canvas.setAttribute('data-glass-skip', '')
@@ -297,7 +302,7 @@ export type GatherOptions = {
 }
 
 /** Where the page is, one frame of it: how far in, how soft the ring around the point is, where the crest is (CSS px from the point) and how strong. */
-type Frame = { gather: number; haze: number; front: number; ring: number }
+type Frame = { gather: number; haze: number; front: number; ring: number; cut?: number }
 
 /**
  * The field over the page, for one run: `frame` says where the page is `t` ms in (`from` is how
@@ -310,6 +315,7 @@ function play(
   options: GatherOptions,
   frame: (t: number, from: number, reach: number) => Frame | null,
   fixed?: () => boolean,
+  prime?: boolean,
 ): { end: () => void; canvas: HTMLCanvasElement } | null {
   if (!canGather()) return null
   const engine = getGlassEngine()
@@ -327,7 +333,8 @@ function play(
   const w = right - left
   const h = bottom - top
   if (w < 8 || h < 8) return null
-  const dpr = Math.min(2, devicePixelRatio || 1)
+  // Cap gather field backing pixels so large Retina desktop windows stay smooth in WebKit.
+  const dpr = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(1_500_000 / Math.max(1, w * h)))
 
   // The page takes over from where the last gather had it.
   const from = running?.gather ?? 0
@@ -413,7 +420,22 @@ function play(
   }
   gl.uniform4f(at.uKeep, 0, 0, 0, 0)
   gl.uniform1f(at.uKeepR, 0)
+  gl.uniform1f(at.uCut, 0)
   keepWhere()
+
+  if (prime) {
+    gl.uniform1f(at.uGather, 1)
+    gl.uniform1f(at.uHaze, 1)
+    gl.uniform1f(at.uFront, 0)
+    gl.uniform1f(at.uRing, 0)
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(0, 0, 1, 1)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    return null
+  }
 
   // On the clock, not on the engine's count of frames (which never takes a frame for longer than
   // a thirtieth of a second): what arrives is timed by CSS, and the two keep step on a slow frame.
@@ -473,6 +495,7 @@ function play(
     gl.uniform1f(at.uHaze, page.haze)
     gl.uniform1f(at.uFront, page.front)
     gl.uniform1f(at.uRing, page.ring)
+    gl.uniform1f(at.uCut, page.cut ?? 0)
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     // Only as far as it shows (a px to spare): past that every pixel would come out empty.
@@ -540,7 +563,7 @@ export function gatherPage(point: { x: number; y: number }, options: GatherOptio
  */
 export function warmLean(point: { x: number; y: number }, options: GatherOptions = {}): void {
   if (running) return
-  play(point, options, () => null)?.end()
+  play(point, options, () => null, undefined, true)?.end()
 }
 
 /** The furthest a lean goes: twice the gather's own. Past 1 the page is drawn in harder than a gather draws it (a blow, before it is let go). */
@@ -557,6 +580,8 @@ export type PageLean = {
    * the field (0 to 1), and how strong (0: none; 1: a gather's own).
    */
   ripple: (along: number, strength: number) => void
+  /** Circular inner cutout radius (CSS px from the lean point), masking revealed pixels on the GPU. */
+  cut: (radiusPx: number) => void
   /** The picture is not taken again from here on: the page under it is about to change. */
   still: () => void
   /** The field is taken away at once. */
@@ -576,11 +601,12 @@ export function leanPage(point: { x: number; y: number }, options: GatherOptions
   let haze = 0
   let front = 0
   let ring = 0
+  let cutRadius = 0
   let fixed = false
   const run = play(
     point,
     options,
-    (_t, _from, reach) => ({ gather, haze, front: front * reach, ring }),
+    (_t, _from, reach) => ({ gather, haze, front: front * reach, ring, cut: cutRadius }),
     () => fixed,
   )
   return (
@@ -592,6 +618,9 @@ export function leanPage(point: { x: number; y: number }, options: GatherOptions
       ripple: (along, strength) => {
         front = clamp(along)
         ring = clamp(strength, 0, DEEPEST)
+      },
+      cut: (radiusPx) => {
+        cutRadius = Math.max(0, radiusPx)
       },
       still: () => void (fixed = true),
       end: run.end,

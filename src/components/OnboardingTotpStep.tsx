@@ -18,6 +18,7 @@ import {
   sweepFrom,
   sweepPage,
   toast,
+  warmSweep,
 } from "@/components/liquid-glass";
 import type { AuthStatus, TotpSetupInfo } from "@/types";
 
@@ -87,11 +88,22 @@ export const OnboardingTotpStep: React.FC<OnboardingTotpStepProps> = ({
   const [error, setError] = useState("");
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [showManualKey, setShowManualKey] = useState(false);
-  const [skipping, setSkipping] = useState(false);
-  const [verifying, setVerifying] = useState(false);
 
   const verifyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const busyRef = useRef(false);
   const boundResultRef = useRef<{ auth?: AuthStatus; recoveryCodes?: string[] }>({});
+
+  // Pre-compile sweep WebGL2 shaders & Metal PSOs during idle right after card entry settles
+  useEffect(() => {
+    let cancelWarm: (() => void) | null = null;
+    const timer = window.setTimeout(() => {
+      cancelWarm = warmSweep(verifyBtnRef.current ?? undefined, "center");
+    }, 360);
+    return () => {
+      window.clearTimeout(timer);
+      cancelWarm?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (previewMode) return;
@@ -118,6 +130,7 @@ export const OnboardingTotpStep: React.FC<OnboardingTotpStepProps> = ({
   }, [previewMode]);
 
   const handleConfirmAction = async () => {
+    if (busyRef.current) return;
     setError("");
     const clean = code.replace(/\D/g, "");
     if (clean.length !== 6) {
@@ -126,7 +139,7 @@ export const OnboardingTotpStep: React.FC<OnboardingTotpStepProps> = ({
       throw new Error(msg);
     }
 
-    setVerifying(true);
+    busyRef.current = true;
     try {
       if (previewMode) {
         await new Promise((resolve) => window.setTimeout(resolve, 360));
@@ -140,19 +153,20 @@ export const OnboardingTotpStep: React.FC<OnboardingTotpStepProps> = ({
         recoveryCodes: res.recoveryCodes,
       };
     } catch (err) {
-      setVerifying(false);
+      busyRef.current = false;
       throw err;
     }
   };
 
   const handleSkipClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    if (skipping || verifying) return;
-    setSkipping(true);
+    if (busyRef.current) return;
+    busyRef.current = true;
+    if (verifyBtnRef.current) verifyBtnRef.current.inert = true;
     const btn = event.currentTarget;
     const started = sweepPage({
       ...sweepFrom(btn, "center"),
       under: null,
-      tune: { gather: 260, snap: 240 },
+      tune: { gather: 300, snap: 240 },
       work: Promise.resolve(),
       change: () => {
         flushSync(() => {
@@ -214,7 +228,9 @@ export const OnboardingTotpStep: React.FC<OnboardingTotpStepProps> = ({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          verifyBtnRef.current?.click();
+          if (!busyRef.current) {
+            verifyBtnRef.current?.click();
+          }
         }}
         className="space-y-4"
       >
@@ -395,8 +411,8 @@ export const OnboardingTotpStep: React.FC<OnboardingTotpStepProps> = ({
         <div className="flex items-center justify-between gap-3 pt-1">
           <GlassButton
             material="clear"
+            tint={1}
             size="md"
-            disabled={skipping || verifying}
             onClick={handleSkipClick}
             className={cn(
               dk ? "text-zinc-700 dark:text-zinc-200" : "text-zinc-700"
@@ -409,13 +425,13 @@ export const OnboardingTotpStep: React.FC<OnboardingTotpStepProps> = ({
             ref={verifyBtnRef}
             material="tinted"
             size="md"
-            disabled={skipping || loadingInfo || !setupInfo || code.length !== 6}
+            disabled={loadingInfo || !setupInfo || code.length !== 6}
             pendingLabel="验证中"
             successLabel="绑定成功"
             errorLabel="重试验证"
             onAction={handleConfirmAction}
             onActionError={(err) => {
-              setVerifying(false);
+              busyRef.current = false;
               setError(err instanceof Error ? err.message : String(err));
             }}
             sweep={{

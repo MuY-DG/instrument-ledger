@@ -219,6 +219,8 @@ interface ModalShellProps {
   role?: "dialog" | "alertdialog";
   ariaLabelledBy?: string;
   closeOnEsc?: boolean;
+  /** Skip this modal subtree in Liquid Glass DOM snapshots when occluded by a higher fullscreen layer */
+  glassSkip?: boolean;
   children: React.ReactNode;
 }
 
@@ -232,6 +234,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   role = "dialog",
   ariaLabelledBy,
   closeOnEsc = false,
+  glassSkip = false,
   children,
 }) => {
   const onCloseRef = useRef(onClose);
@@ -254,6 +257,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       {open && (
         <motion.div
           {...BACKDROP_MOTION}
+          data-glass-skip={glassSkip ? "" : undefined}
           className={cn(
             "fixed inset-0 bg-slate-900/35 dark:bg-black/70 backdrop-blur-[6px] flex justify-center px-4 pb-4 no-print",
             align === "top"

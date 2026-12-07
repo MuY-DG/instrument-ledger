@@ -57,13 +57,14 @@ uniform vec2 uStep;
 uniform float uSigma;
 out vec4 outColor;
 void main() {
-  float r = ceil(uSigma * 3.0);
+  int r = min(48, int(ceil(uSigma * 3.0)));
   vec4 acc = vec4(0.0);
   float wsum = 0.0;
-  for (float i = -48.0; i <= 48.0; i += 1.0) {
-    if (abs(i) > r) continue;
-    float w = exp(-0.5 * i * i / (uSigma * uSigma));
-    acc += texture(uTex, vUv + uStep * i) * w;
+  float inv = -0.5 / (uSigma * uSigma);
+  for (int i = -r; i <= r; i++) {
+    float fi = float(i);
+    float w = exp(fi * fi * inv);
+    acc += texture(uTex, vUv + uStep * fi) * w;
     wsum += w;
   }
   outColor = acc / wsum;
@@ -334,6 +335,10 @@ void main() {
   vec2 c = p - uSize * 0.5;
   float inset = max(-edgeSDF(c, uSize * 0.5, uCorner), 0.0);
   bool nearEdge = rim > 0.0 && inset < max(uRimWidth * 2.2 * (1.0 + 1.9 * uUneven), uHairW * 0.5 + 0.75);
+  if (own <= 0.0 && (glow <= 0.0 || d >= uLead) && !nearEdge) {
+    outColor = vec4(0.0);
+    return;
+  }
   if (glow <= 0.0 && !nearEdge) {
     outColor = vec4((col + dither(gl_FragCoord.xy) / 255.0) * own, own);
     return;
