@@ -547,52 +547,185 @@ interface AdminLoginModalProps {
   defaultUsername: string;
   defaultKeepSession?: boolean;
   defaultSessionDays?: number;
+  /** Whether a TOTP authenticator is bound on this device */
+  totpEnabled?: boolean;
+  /** RFC3339 timestamp while login attempts are temporarily locked */
+  authLockedUntil?: string | null;
   onClose: () => void;
-  onSuccess: (status: AuthStatus, keepSession: boolean, sessionDays: number) => void;
+  onSuccess: (
+    status: AuthStatus,
+    keepSession: boolean,
+    sessionDays: number,
+    reason?: "login" | "reset"
+  ) => void;
 }
+
+type AdminLoginMode = "password" | "totp" | "reset";
+
+function computeRemainingSeconds(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return 0;
+  return Math.max(0, Math.ceil((ts - Date.now()) / 1000));
+}
+
+function formatCountdown(totalSecs: number): string {
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+const LOGIN_FIELD_CLASS =
+  "precision-field w-full px-3.5 py-2.5 text-sm rounded-xl border border-zinc-200/95 dark:border-white/[0.1] bg-zinc-50/60 hover:bg-white dark:bg-white/[0.03] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:bg-white dark:focus:bg-white/[0.05]";
 
 export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   open,
   defaultUsername,
   defaultKeepSession = true,
   defaultSessionDays = 7,
+  totpEnabled = false,
+  authLockedUntil = null,
   onClose,
   onSuccess,
 }) => {
   const { t } = useI18n();
   const sessionDays = defaultSessionDays > 0 ? defaultSessionDays : 7;
+  const [mode, setMode] = useState<AdminLoginMode>("password");
   const [username, setUsername] = useState(defaultUsername || "");
   const [password, setPassword] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const [resetCode, setResetCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [remember, setRemember] = useState(defaultKeepSession);
   const [showPwd, setShowPwd] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [lockedUntilIso, setLockedUntilIso] = useState<string | null>(authLockedUntil);
+  const [lockRemainingSec, setLockRemainingSec] = useState<number>(() =>
+    computeRemainingSeconds(authLockedUntil)
+  );
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const totpInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isLockedOut = lockRemainingSec > 0;
+
+  useEffect(() => {
+    setLockedUntilIso(authLockedUntil);
+    setLockRemainingSec(computeRemainingSeconds(authLockedUntil));
+  }, [authLockedUntil]);
+
+  useEffect(() => {
+    if (!open || !lockedUntilIso) {
+      setLockRemainingSec(0);
+      return;
+    }
+    const tick = () => {
+      const rem = computeRemainingSeconds(lockedUntilIso);
+      setLockRemainingSec(rem);
+      if (rem <= 0) {
+        setLockedUntilIso(null);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [open, lockedUntilIso]);
+
+  const syncLockoutFromBackend = () => {
+    api
+      .getAuthStatus()
+      .then((st) => {
+        setLockedUntilIso(st.authLockedUntil);
+        setLockRemainingSec(computeRemainingSeconds(st.authLockedUntil));
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     if (open) {
+      setMode("password");
       setUsername(defaultUsername || "");
       setPassword("");
+      setTotpCode("");
+      setResetCode("");
+      setNewPassword("");
+      setConfirmPassword("");
       setRemember(defaultKeepSession);
       setError("");
+      syncLockoutFromBackend();
       setTimeout(() => inputRef.current?.focus(), 80);
     }
   }, [open, defaultUsername, defaultKeepSession]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const switchMode = (next: AdminLoginMode) => {
+    setMode(next);
+    setError("");
+    setPassword("");
+    setTotpCode("");
+    setResetCode("");
+    setNewPassword("");
+    setConfirmPassword("");
+    if (next === "password") setTimeout(() => inputRef.current?.focus(), 80);
+    if (next === "totp") setTimeout(() => totpInputRef.current?.focus(), 80);
+  };
+
+  const submitTotp = async (code: string) => {
+    if (loading || isLockedOut) return;
     setError("");
     setLoading(true);
     try {
-      const status = await api.adminLogin(username, password, remember, sessionDays);
-      onSuccess(status, remember, sessionDays);
+      const status = await api.adminLoginTotp(username, code, remember, sessionDays);
+      onSuccess(status, remember, sessionDays, "login");
       onClose();
     } catch (err) {
       setError(String(err));
+      setTotpCode("");
+      syncLockoutFromBackend();
+      setTimeout(() => totpInputRef.current?.focus(), 60);
     } finally {
       setLoading(false);
     }
   };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLockedOut) return;
+    if (mode === "totp") {
+      if (totpCode.length === 6) await submitTotp(totpCode);
+      return;
+    }
+    setError("");
+    if (mode === "reset") {
+      if (newPassword.length < 6) {
+        setError(t("新密码长度不能少于 6 位", "New password must be at least 6 characters"));
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setError(t("两次输入的新密码不一致", "Passwords do not match"));
+        return;
+      }
+    }
+    setLoading(true);
+    try {
+      if (mode === "reset") {
+        const status = await api.resetPasswordWithFactor(username, resetCode, newPassword);
+        onSuccess(status, defaultKeepSession, sessionDays, "reset");
+      } else {
+        const status = await api.adminLogin(username, password, remember, sessionDays);
+        onSuccess(status, remember, sessionDays, "login");
+      }
+      onClose();
+    } catch (err) {
+      setError(String(err));
+      syncLockoutFromBackend();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const title =
+    mode === "reset" ? t("找回密码", "Reset Password") : t("管理员身份验证", "Admin Sign In");
 
   return (
     <ModalShell
@@ -603,11 +736,22 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     >
             <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between bg-zinc-50/55 dark:bg-white/[0.015]">
               <div className="flex items-center gap-3">
-                <div className="h-8 w-8 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shrink-0 shadow-tactile-primary">
-                  <ShieldCheck className="h-4 w-4" />
-                </div>
+                {mode === "reset" ? (
+                  <button
+                    type="button"
+                    onClick={() => switchMode("password")}
+                    className="btn-tactile h-8 w-8 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
+                    aria-label={t("返回登录", "Back to sign in")}
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <div className="h-8 w-8 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shrink-0 shadow-tactile-primary">
+                    <ShieldCheck className="h-4 w-4" />
+                  </div>
+                )}
                 <h2 className="text-sm font-semibold text-zinc-950 dark:text-white tracking-tight">
-                  {t("管理员身份验证", "Admin Sign In")}
+                  {title}
                 </h2>
               </div>
               <button
@@ -620,6 +764,40 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4">
+              {totpEnabled && mode !== "reset" && (
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-100/80 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.07]">
+                  {(
+                    [
+                      ["password", t("密码", "Password")],
+                      ["totp", t("动态码", "Authenticator")],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => mode !== key && switchMode(key)}
+                      className={cn(
+                        "py-1.5 rounded-lg text-xs font-medium transition-colors",
+                        mode === key
+                          ? "bg-white dark:bg-white/[0.1] text-zinc-950 dark:text-white shadow-tactile"
+                          : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {mode === "reset" && (
+                <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  {t(
+                    "输入验证器 App 中的 6 位动态码，或绑定时保存的一次性恢复码（如 ABCD-EFGH），验证通过后即可设置新密码。",
+                    "Enter the 6-digit code from your authenticator app, or a one-time recovery code (e.g. ABCD-EFGH) to set a new password."
+                  )}
+                </p>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
                   {t("管理员账号", "Username")}
@@ -630,54 +808,180 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder={t("请输入管理员账号", "Enter admin username")}
-                  className="precision-field w-full px-3.5 py-2.5 text-sm rounded-xl border border-zinc-200/95 dark:border-white/[0.1] bg-zinc-50/60 hover:bg-white dark:bg-white/[0.03] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:bg-white dark:focus:bg-white/[0.05]"
+                  className={LOGIN_FIELD_CLASS}
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                  {t("登录密码", "Password")}
-                </label>
-                <div className="relative">
-                  <input
-                    ref={inputRef}
-                    type={showPwd ? "text" : "password"}
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t("请输入密码", "Enter password")}
-                    className="precision-field w-full pl-3.5 pr-10 py-2.5 text-sm rounded-xl border border-zinc-200/95 dark:border-white/[0.1] bg-zinc-50/60 hover:bg-white dark:bg-white/[0.03] text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 focus:bg-white dark:focus:bg-white/[0.05]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPwd((v) => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
-                  >
-                    {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
+              {mode === "password" && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      {t("登录密码", "Password")}
+                    </label>
+                    {totpEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => switchMode("reset")}
+                        className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition"
+                      >
+                        {t("忘记密码？", "Forgot password?")}
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      ref={inputRef}
+                      type={showPwd ? "text" : "password"}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={t("请输入密码", "Enter password")}
+                      className={cn(LOGIN_FIELD_CLASS, "pr-10")}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPwd((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
+                    >
+                      {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
-              <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-zinc-50/80 dark:bg-white/[0.03] border border-zinc-200/80 dark:border-white/[0.07]">
-                <PrecisionCheckbox
-                  checked={remember}
-                  onChange={setRemember}
-                  label={
-                    <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                      {t(`${sessionDays} 天内保持登录`, `Keep signed in for ${sessionDays} days`)}
-                    </span>
-                  }
-                />
-                <InfoTip
-                  content={t(
-                    `勾选后 ${sessionDays} 天内重启软件无需重输密码，到期自动恢复只读；可随时在侧边栏退出。`,
-                    `Stay signed in across restarts for ${sessionDays} days. You can sign out anytime from the sidebar.`
-                  )}
-                />
-              </div>
+              {mode === "totp" && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      {t("验证器 App 中的 6 位动态码", "6-digit code from your authenticator app")}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => switchMode("reset")}
+                      className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition"
+                    >
+                      {t("忘记密码？", "Reset password")}
+                    </button>
+                  </div>
+                  <PinSlotInput
+                    length={6}
+                    value={totpCode}
+                    onChange={(next) => {
+                      setTotpCode(next);
+                      setError("");
+                    }}
+                    onComplete={(code) => void submitTotp(code)}
+                    disabled={loading || isLockedOut}
+                    hasError={Boolean(error)}
+                    showDigits
+                    autoFocus={open && mode === "totp"}
+                    size="md"
+                    inputRef={totpInputRef}
+                  />
+                </div>
+              )}
+
+              {mode === "reset" && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                      {t("动态码或恢复码", "Code or recovery code")}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="one-time-code"
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value)}
+                      placeholder={t("123456 或 ABCD-EFGH", "123456 or ABCD-EFGH")}
+                      className={cn(LOGIN_FIELD_CLASS, "font-mono tracking-wider")}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                      {t("新密码", "New password")}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showPwd ? "text" : "password"}
+                        required
+                        minLength={6}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder={t("至少 6 位", "At least 6 characters")}
+                        className={cn(LOGIN_FIELD_CLASS, "pr-10")}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPwd((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
+                      >
+                        {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                      {t("确认新密码", "Confirm new password")}
+                    </label>
+                    <input
+                      type={showPwd ? "text" : "password"}
+                      required
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder={t("再次输入新密码", "Re-enter new password")}
+                      className={LOGIN_FIELD_CLASS}
+                    />
+                  </div>
+                </>
+              )}
+
+              {mode !== "reset" && (
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-zinc-50/80 dark:bg-white/[0.03] border border-zinc-200/80 dark:border-white/[0.07]">
+                  <PrecisionCheckbox
+                    checked={remember}
+                    onChange={setRemember}
+                    label={
+                      <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        {t(`${sessionDays} 天内保持登录`, `Keep signed in for ${sessionDays} days`)}
+                      </span>
+                    }
+                  />
+                  <InfoTip
+                    content={t(
+                      `勾选后 ${sessionDays} 天内重启软件无需重输密码，到期自动恢复只读；可随时在侧边栏退出。`,
+                      `Stay signed in across restarts for ${sessionDays} days. You can sign out anytime from the sidebar.`
+                    )}
+                  />
+                </div>
+              )}
 
               <AnimatePresence>
-                {error && (
+                {isLockedOut && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4, height: 0 }}
+                    animate={{ opacity: 1, y: 0, height: "auto" }}
+                    exit={{ opacity: 0, y: -4, height: 0 }}
+                    transition={SPRING_SNAPPY}
+                    className="overflow-hidden"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-500/[0.08] border border-amber-500/20 rounded-xl px-3.5 py-2.5">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {t("连续验证失败过多，已临时锁定", "Too many failed attempts; temporarily locked")}
+                        </span>
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums shrink-0">
+                        {formatCountdown(lockRemainingSec)}
+                      </span>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <AnimatePresence>
+                {error && !isLockedOut && (
                   <motion.div
                     initial={{ opacity: 0, y: -4, height: 0 }}
                     animate={{ opacity: 1, y: 0, height: "auto" }}
@@ -697,20 +1001,32 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   type="button"
                   whileTap={TAP_SCALE}
                   transition={SPRING_SNAPPY}
-                  onClick={onClose}
+                  onClick={mode === "reset" ? () => switchMode("password") : onClose}
                   className="px-4 py-2 rounded-xl border border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-white/[0.03] shadow-tactile text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-white/[0.06] transition-colors"
                 >
-                  {t("取消", "Cancel")}
+                  {mode === "reset" ? t("返回登录", "Back") : t("取消", "Cancel")}
                 </motion.button>
                 <motion.button
                   type="submit"
-                  disabled={loading}
-                  whileTap={loading ? undefined : TAP_SCALE}
+                  disabled={loading || isLockedOut || (mode === "totp" && totpCode.length !== 6)}
+                  whileTap={loading || isLockedOut ? undefined : TAP_SCALE}
                   transition={SPRING_SNAPPY}
                   className="btn-sheen inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-zinc-950 text-xs font-semibold shadow-tactile-primary transition-colors"
                 >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>{loading ? t("登录中...", "Signing in...") : t("登录", "Sign In")}</span>
+                  {loading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {mode === "reset"
+                      ? loading
+                        ? t("重置中...", "Resetting...")
+                        : t("重置密码并登录", "Reset & Sign In")
+                      : loading
+                        ? t("登录中...", "Signing in...")
+                        : t("登录", "Sign In")}
+                  </span>
                 </motion.button>
               </div>
             </form>

@@ -11,7 +11,16 @@ import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AnimatePresence, motion } from "motion/react";
-import { Toaster, toast } from "sonner";
+import {
+  GlassToast,
+  GlassToastAction,
+  GlassToastClose,
+  GlassToastDescription,
+  GlassToastTitle,
+  GlassToaster,
+  toast,
+  type GlassToastData,
+} from "@/components/liquid-glass";
 import {
   ArrowUpDown,
   CalendarClock,
@@ -49,7 +58,9 @@ import {
   sortThresholdsDesc,
 } from "@/lib/thresholdColors";
 import { cn } from "@/lib/utils";
-import { OnboardingSetup } from "@/components/OnboardingSetup";
+import { OnboardingSetup, type OnboardingIntroStyle } from "@/components/OnboardingSetup";
+import { RecoveryCodesModal } from "@/components/RecoveryCodesModal";
+import { UpdateTitleBarPopover } from "@/components/UpdateTitleBarPopover";
 import { VirtualInstrumentTable } from "@/components/VirtualInstrumentTable";
 import { BatchActionBar } from "@/components/BatchActionBar";
 import { BatchEditModal } from "@/components/BatchEditModal";
@@ -278,6 +289,106 @@ function loadInitialThemePreference(): ThemePreference {
   return "system";
 }
 
+type AppToastData =
+  | {
+      kind: "account";
+      username: string;
+      avatarUrl?: string;
+      badge?: string;
+    }
+  | {
+      kind: "brand";
+      badge?: string;
+    };
+
+function AppCustomToast({ item }: { item: GlassToastData }) {
+  const data = item.data as AppToastData | undefined;
+
+  if (data?.kind === "account") {
+    const initial = (data.username || "A").slice(0, 1).toUpperCase();
+    const avatar = data.avatarUrl ? (
+      <img
+        src={data.avatarUrl}
+        alt={data.username}
+        className="size-9 shrink-0 rounded-full object-cover ring-1 ring-black/10 dark:ring-white/20"
+      />
+    ) : (
+      <div className="size-9 shrink-0 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center text-xs font-semibold shadow-sm">
+        {initial}
+      </div>
+    );
+    return (
+      <GlassToast icon={avatar}>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <GlassToastTitle className="truncate" />
+            {data.badge && (
+              <span className="shrink-0 rounded-full bg-black/[0.08] dark:bg-white/[0.14] px-1.5 py-0.5 text-[10px] font-medium leading-none">
+                {data.badge}
+              </span>
+            )}
+          </div>
+          <GlassToastDescription />
+        </div>
+        {item.cancel && (
+          <GlassToastClose action={item.cancel.onCancel}>
+            {item.cancel.label}
+          </GlassToastClose>
+        )}
+        <GlassToastAction />
+      </GlassToast>
+    );
+  }
+
+  if (data?.kind === "brand") {
+    const brandIcon = (
+      <div className="size-8 shrink-0 rounded-xl bg-black/[0.06] dark:bg-white/[0.1] flex items-center justify-center">
+        <img
+          src={sidebarBrandMark}
+          alt=""
+          className="size-4.5 object-contain dark:invert"
+        />
+      </div>
+    );
+    return (
+      <GlassToast icon={brandIcon}>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <GlassToastTitle className="truncate" />
+            {data.badge && (
+              <span className="shrink-0 rounded-full bg-black/[0.08] dark:bg-white/[0.14] px-1.5 py-0.5 text-[10px] font-medium leading-none">
+                {data.badge}
+              </span>
+            )}
+          </div>
+          <GlassToastDescription />
+        </div>
+        {item.cancel && (
+          <GlassToastClose action={item.cancel.onCancel}>
+            {item.cancel.label}
+          </GlassToastClose>
+        )}
+        <GlassToastAction />
+      </GlassToast>
+    );
+  }
+
+  return (
+    <GlassToast icon={item.icon}>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-0.5">
+        <GlassToastTitle />
+        <GlassToastDescription />
+      </div>
+      {item.cancel && (
+        <GlassToastClose action={item.cancel.onCancel}>
+          {item.cancel.label}
+        </GlassToastClose>
+      )}
+      <GlassToastAction />
+    </GlassToast>
+  );
+}
+
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
@@ -303,6 +414,10 @@ export default function App() {
     appLockEnabled: false,
     appLockPinLength: 0,
     adminSessionExpiresAt: null,
+    totpEnabled: false,
+    recoveryCodesRemaining: 0,
+    totpKeyStorage: "",
+    authLockedUntil: null,
   });
   const authRef = useRef(auth);
   authRef.current = auth;
@@ -452,7 +567,8 @@ export default function App() {
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("appearance");
-  const [onboardingPreviewOpen, setOnboardingPreviewOpen] = useState(false);
+  const [onboardingPreviewStyle, setOnboardingPreviewStyle] = useState<OnboardingIntroStyle | null>(null);
+  const onboardingPreviewOpen = onboardingPreviewStyle !== null;
   const [appLockSetupState, setAppLockSetupState] = useState<{
     open: boolean;
     mode: "enable" | "change";
@@ -495,6 +611,17 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
   const startupUpdateCheckedRef = useRef(false);
   const manualUpdateResultRef = useRef(0);
+
+  // One-time recovery codes modal shown right after first-launch TOTP binding sweep completes
+  const [onboardingRecoveryCodes, setOnboardingRecoveryCodes] = useState<string[] | null>(null);
+  const recoveryModalTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (recoveryModalTimerRef.current !== null) {
+        window.clearTimeout(recoveryModalTimerRef.current);
+      }
+    };
+  }, []);
 
   // S3-compatible cloud sync state (manual button + startup check)
   const [syncConfig, setSyncConfig] = useState<SyncConfigView | null>(null);
@@ -712,13 +839,20 @@ export default function App() {
     [handleSelectThemePreference]
   );
 
-  const notify = useCallback((message: string, type: "success" | "error" = "success") => {
-    if (type === "error") {
-      toast.error(message);
-    } else {
-      toast.success(message);
-    }
-  }, []);
+  const notify = useCallback(
+    (message: string, type: "success" | "error" | "info" | "warning" = "success") => {
+      if (type === "error") {
+        toast.error(message);
+      } else if (type === "warning") {
+        toast.warning(message);
+      } else if (type === "info") {
+        toast.info(message);
+      } else {
+        toast.success(message);
+      }
+    },
+    []
+  );
 
   const refreshAll = useCallback(async () => {
     try {
@@ -804,7 +938,7 @@ export default function App() {
       if (current.isAdmin) {
         setAppLockSetupState({ open: true, mode: "enable", lockAfterSave: true });
       } else {
-        notify("请先登录管理员账号以开启并设置应用锁 PIN 码", "error");
+        notify("请先登录管理员账号以开启并设置应用锁 PIN 码", "warning");
         setLoginModalOpen(true);
       }
       return;
@@ -820,7 +954,7 @@ export default function App() {
   // Close onboarding preview automatically if app locks
   useEffect(() => {
     if (auth.isLocked) {
-      setOnboardingPreviewOpen(false);
+      setOnboardingPreviewStyle(null);
     }
   }, [auth.isLocked]);
 
@@ -929,6 +1063,9 @@ export default function App() {
   useEffect(() => {
     const unlisteners = [
       listen<AuthStatus>("auth-status-changed", (event) => {
+        // While first-launch OnboardingSetup is still open (e.g. during optional TOTP binding),
+        // don't flip isInitialized early and unmount the recovery-codes view; let onCompleted finish it.
+        if (!authRef.current.isInitialized) return;
         setAuth(event.payload);
         if (!event.payload.isLocked) {
           api.getSettings().then(setSettings).catch(() => {});
@@ -943,7 +1080,7 @@ export default function App() {
         if (current.isAdmin) {
           setAppLockSetupState({ open: true, mode: "enable", lockAfterSave: true });
         } else {
-          notify("请先登录管理员账号以开启并设置应用锁 PIN 码", "error");
+          notify("请先登录管理员账号以开启并设置应用锁 PIN 码", "warning");
           setLoginModalOpen(true);
         }
       }),
@@ -1033,110 +1170,115 @@ export default function App() {
       } catch {
         // ignore follow-up status refresh error
       }
-      if (res.safetyBackupPath) {
-        const bakPath = res.safetyBackupPath;
-        toast.success(res.message, {
-          duration: 6500,
-          action: {
-            label: "打开备份目录",
-            onClick: () => {
-              api.openFolderPath(bakPath).catch(() => {});
-            },
-          },
-        });
-      } else {
-        toast.success(res.message);
-      }
+      return res;
     },
     [refreshAll]
   );
 
-  const handleSyncFailure = useCallback(
-    async (err: unknown) => {
-      const msg = String(err);
-      if (msg.includes("CONFLICT:")) {
-        try {
-          const st = await api.checkSyncStatus();
-          setSyncStatus(st);
-        } catch {
-          // ignore
-        }
-        setSyncBannerOpen(false);
-        setSyncConflictOpen(true);
-        return;
-      }
-      notify(`同步失败：${msg}`, "error");
-    },
-    [notify]
-  );
-
-  const handleSyncNow = useCallback(async () => {
-    if (syncing) return;
-    setSyncing(true);
-    setSyncProgress({
-      phase: "checking",
-      message: "正在检查云端状态...",
-      current: 0,
-      total: 1,
-      percent: 5,
-    });
-    try {
-      const res = await api.syncNow();
-      await finalizeSyncSuccess(res);
-    } catch (err) {
-      await handleSyncFailure(err);
-    } finally {
-      setSyncing(false);
-      setSyncProgress(null);
-    }
-  }, [syncing, finalizeSyncSuccess, handleSyncFailure]);
-
-  const handleSyncPush = useCallback(
-    async (force = false) => {
+  const runSyncWithToast = useCallback(
+    async (
+      loadingTitle: string,
+      progressMessage: string,
+      phase: "checking" | "preparing",
+      runner: () => Promise<SyncActionResult>
+    ) => {
       if (syncing) return;
       setSyncing(true);
       setSyncProgress({
-        phase: "preparing",
-        message: "正在打包本地台账快照...",
+        phase,
+        message: progressMessage,
         current: 0,
         total: 1,
         percent: 5,
       });
+      const toastId = `sync-op-${Date.now()}`;
       try {
-        const res = await api.syncPush(force);
-        await finalizeSyncSuccess(res);
+        await toast.promise(
+          async () => {
+            const res = await runner();
+            return await finalizeSyncSuccess(res);
+          },
+          {
+            id: toastId,
+            loading: {
+              title: loadingTitle,
+              description: progressMessage,
+            },
+            success: (res) =>
+              res.safetyBackupPath
+                ? {
+                    title: res.message,
+                    description: "已自动保存安全备份快照",
+                    duration: 6500,
+                    action: {
+                      label: "打开备份目录",
+                      onAction: () => {
+                        api.openFolderPath(res.safetyBackupPath!).catch(() => {});
+                      },
+                    },
+                  }
+                : { title: res.message },
+            error: (err) => {
+              const msg = String(err);
+              if (msg.includes("CONFLICT:")) {
+                window.setTimeout(() => toast.dismiss(toastId), 0);
+                return { title: "检测到同步冲突", type: "warning", duration: 1500 };
+              }
+              return { title: "云端同步失败", description: msg };
+            },
+          }
+        );
       } catch (err) {
-        await handleSyncFailure(err);
+        const msg = String(err);
+        if (msg.includes("CONFLICT:")) {
+          try {
+            const st = await api.checkSyncStatus();
+            setSyncStatus(st);
+          } catch {
+            // ignore
+          }
+          setSyncBannerOpen(false);
+          setSyncConflictOpen(true);
+        }
       } finally {
         setSyncing(false);
         setSyncProgress(null);
       }
     },
-    [syncing, finalizeSyncSuccess, handleSyncFailure]
+    [syncing, finalizeSyncSuccess]
+  );
+
+  const handleSyncNow = useCallback(
+    () =>
+      runSyncWithToast(
+        "正在同步云端台账",
+        "正在检查云端状态...",
+        "checking",
+        () => api.syncNow()
+      ),
+    [runSyncWithToast]
+  );
+
+  const handleSyncPush = useCallback(
+    (force = false) =>
+      runSyncWithToast(
+        force ? "正在强制推送至云端" : "正在推送本地台账",
+        "正在打包本地台账快照...",
+        "preparing",
+        () => api.syncPush(force)
+      ),
+    [runSyncWithToast]
   );
 
   const handleSyncPull = useCallback(
-    async (force = false) => {
-      if (syncing) return;
-      setSyncing(true);
-      setSyncProgress({
-        phase: "checking",
-        message: "正在读取云端台账...",
-        current: 0,
-        total: 1,
-        percent: 5,
-      });
-      try {
-        const res = await api.syncPull(force);
-        await finalizeSyncSuccess(res);
-      } catch (err) {
-        await handleSyncFailure(err);
-      } finally {
-        setSyncing(false);
-        setSyncProgress(null);
-      }
-    },
-    [syncing, finalizeSyncSuccess, handleSyncFailure]
+    (force = false) =>
+      runSyncWithToast(
+        force ? "正在从云端强制拉取" : "正在拉取云端台账",
+        "正在读取云端台账...",
+        "checking",
+        () => api.syncPull(force)
+      ),
+    [runSyncWithToast]
   );
 
   // Silent background update check once after startup finishes
@@ -1737,7 +1879,7 @@ export default function App() {
       .then((m) => m.clearPdfResourceCache())
       .catch(() => {});
     setSettingsModalOpen(false);
-    setOnboardingPreviewOpen(false);
+    setOnboardingPreviewStyle(null);
     setDrawerOpen(false);
     setEditingInstrument(null);
     setAlertModalOpen(false);
@@ -1791,20 +1933,26 @@ export default function App() {
 
     if (res.backup) {
       const backupPath = res.backup.path;
-      toast.success(
-        `已自动备份 ${res.backup.instrumentCount} 台设备并完成初始化`,
-        {
-          duration: 7000,
-          action: {
-            label: "打开目录",
-            onClick: () => {
-              api.openFolderPath(backupPath).catch(() => {});
-            },
+      toast<AppToastData>({
+        title: `已自动备份 ${res.backup.instrumentCount} 台设备`,
+        description: "本地数据已重置并恢复至首次安装状态",
+        type: "success",
+        duration: 7000,
+        data: { kind: "brand", badge: "初始化" },
+        action: {
+          label: "打开目录",
+          onAction: () => {
+            api.openFolderPath(backupPath).catch(() => {});
           },
-        }
-      );
+        },
+      });
     } else {
-      toast.success("已完成初始化");
+      toast<AppToastData>({
+        title: "已完成初始化",
+        description: "已恢复至首次安装状态",
+        type: "success",
+        data: { kind: "brand" },
+      });
     }
   }, []);
 
@@ -1819,7 +1967,7 @@ export default function App() {
     try {
       const st = await api.adminLogout();
       setAuth(st);
-      notify("已退出管理员模式，当前为只读浏览视图", "success");
+      notify("已退出管理员模式，当前为只读浏览视图", "info");
     } catch (err) {
       notify(String(err), "error");
     }
@@ -1880,7 +2028,7 @@ export default function App() {
           ? filteredInstruments
           : instruments;
     if (list.length === 0) {
-      notify("当前没有可导出的台账记录", "error");
+      notify("当前没有可导出的台账记录", "warning");
       return;
     }
 
@@ -1902,24 +2050,47 @@ export default function App() {
       if (isBatch) setBatchExporting(true);
       else setExportStatus("loading");
 
-      let logoPayload: { mime: string; base64: string } | null = null;
-      if (settings.companyLogoPath) {
-        try {
-          const p = await api.readStoredFileBase64(settings.companyLogoPath);
-          logoPayload = { mime: p.mime, base64: p.base64 };
-        } catch {
-          logoPayload = null;
-        }
-      }
+      await toast.promise(
+        async () => {
+          let logoPayload: { mime: string; base64: string } | null = null;
+          if (settings.companyLogoPath) {
+            try {
+              const p = await api.readStoredFileBase64(settings.companyLogoPath);
+              logoPayload = { mime: p.mime, base64: p.base64 };
+            } catch {
+              logoPayload = null;
+            }
+          }
 
-      const bytes = await exportJsskExcel(list, settings, logoPayload);
-      const b64 = uint8ArrayToBase64(bytes);
-      await api.writeExternalFileBase64(dest, b64);
-      if (!isBatch) setExportSuccess();
-      notify(`Excel 台账已导出（共 ${list.length} 条记录）`, "success");
-    } catch (err) {
+          const bytes = await exportJsskExcel(list, settings, logoPayload);
+          const b64 = uint8ArrayToBase64(bytes);
+          await api.writeExternalFileBase64(dest, b64);
+          if (!isBatch) setExportSuccess();
+        },
+        {
+          loading: {
+            title: "正在导出 Excel 台账",
+            description: `共 ${list.length} 条记录`,
+          },
+          success: {
+            title: "Excel 台账已导出",
+            description: `共 ${list.length} 条记录`,
+            duration: 6000,
+            action: {
+              label: "打开目录",
+              onAction: () => {
+                api.openFolderPath(dest).catch(() => {});
+              },
+            },
+          },
+          error: (err) => ({
+            title: "导出 Excel 失败",
+            description: String(err),
+          }),
+        }
+      );
+    } catch {
       if (!isBatch) setExportStatus("idle");
-      notify(`导出 Excel 失败：${String(err)}`, "error");
     } finally {
       if (isBatch) setBatchExporting(false);
     }
@@ -2095,6 +2266,7 @@ export default function App() {
     appLockSetupState.open ||
     closePromptOpen ||
     onboardingPreviewOpen ||
+    Boolean(onboardingRecoveryCodes) ||
     syncConflictOpen ||
     auth.isLocked;
 
@@ -2361,6 +2533,14 @@ export default function App() {
         )}
         rightActions={
           <>
+            <UpdateTitleBarPopover
+              availableUpdate={availableUpdate}
+              updatingApp={updatingApp}
+              updateProgress={updateProgress}
+              disabled={hostOverlayOpen || !auth.isInitialized}
+              onInstallUpdate={() => handleInstallUpdate()}
+              onOpenUpdateSettings={() => openSettingsTab("update")}
+            />
             <ThemeSwitcherButton
               theme={theme}
               disabled={hostOverlayOpen}
@@ -2422,40 +2602,63 @@ export default function App() {
       />
 
       {/* First-Launch Intro Animation & Gradual Account Setup (or Settings Preview) */}
-      <AnimatePresence>
-        {!auth.isInitialized ? (
-          <OnboardingSetup
-            key="onboarding-setup"
-            defaultDocTitle={settings.docTitle}
-            defaultDocCode={settings.docCode}
-            onCompleted={(nextAuth) => {
-              setAccountBg(loadAccountBg());
-              setAuth(nextAuth);
-              refreshAll();
-              toast.success(
-                isEn
-                  ? `Welcome! Admin "${nextAuth.username}" is ready`
-                  : `欢迎使用，管理员「${nextAuth.username}」已就绪`
-              );
-            }}
-          />
-        ) : onboardingPreviewOpen && !auth.isLocked ? (
-          <OnboardingSetup
-            key="onboarding-preview"
-            previewMode
-            previewUsername={auth.username || settings.adminUsername}
-            defaultDocTitle={settings.docTitle}
-            defaultDocCode={settings.docCode}
-            onCompleted={() => setOnboardingPreviewOpen(false)}
-            onExitPreview={() => setOnboardingPreviewOpen(false)}
-          />
-        ) : null}
-      </AnimatePresence>
+      {/* Rendered without AnimatePresence so Liquid Glass sweep View Transitions capture the live app immediately */}
+      {!auth.isInitialized ? (
+        <OnboardingSetup
+          key="onboarding-setup"
+          introStyle="swallow"
+          defaultDocTitle={settings.docTitle}
+          defaultDocCode={settings.docCode}
+          onCompleted={(nextAuth, recoveryCodes) => {
+            setAccountBg(loadAccountBg());
+            setAuth(nextAuth);
+            refreshAll();
+            if (recoveryCodes && recoveryCodes.length > 0) {
+              if (recoveryModalTimerRef.current !== null) {
+                window.clearTimeout(recoveryModalTimerRef.current);
+              }
+              recoveryModalTimerRef.current = window.setTimeout(() => {
+                recoveryModalTimerRef.current = null;
+                setOnboardingRecoveryCodes(recoveryCodes);
+              }, 1300);
+            }
+            toast<AppToastData>({
+              title: isEn
+                ? `Welcome, ${nextAuth.username}`
+                : `欢迎使用，${nextAuth.username}`,
+              description: nextAuth.totpEnabled
+                ? isEn
+                  ? "Admin account and authenticator are ready"
+                  : "管理员账号与动态口令均已就绪"
+                : isEn
+                  ? "Admin workspace is ready"
+                  : "本地台账管理员工作区已就绪",
+              type: "success",
+              data: {
+                kind: "account",
+                username: nextAuth.username,
+                badge: isEn ? "Admin" : "管理员",
+              },
+            });
+          }}
+        />
+      ) : onboardingPreviewStyle && !auth.isLocked ? (
+        <OnboardingSetup
+          key={`onboarding-preview-${onboardingPreviewStyle}`}
+          introStyle={onboardingPreviewStyle}
+          previewMode
+          previewUsername={auth.username || settings.adminUsername}
+          defaultDocTitle={settings.docTitle}
+          defaultDocCode={settings.docCode}
+          onCompleted={() => setOnboardingPreviewStyle(null)}
+          onExitPreview={() => setOnboardingPreviewStyle(null)}
+        />
+      ) : null}
 
       {/* Main Desktop Shell (Hidden during print) */}
       {auth.isInitialized && (
         <motion.div
-          initial={{ opacity: 0, scale: 0.994 }}
+          initial={false}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.32, ease: EASE_PRECISION }}
           className="relative flex min-h-0 flex-1 no-print"
@@ -3864,20 +4067,35 @@ export default function App() {
         defaultUsername={auth.username}
         defaultKeepSession={settings.keepAdminSession}
         defaultSessionDays={settings.adminSessionDays}
+        totpEnabled={auth.totpEnabled}
+        authLockedUntil={auth.authLockedUntil}
         onClose={() => setLoginModalOpen(false)}
-        onSuccess={(st, keepSession, sessionDays) => {
+        onSuccess={(st, keepSession, sessionDays, reason) => {
           setAuth(st);
           setSettings((prev) => ({
             ...prev,
             keepAdminSession: keepSession,
             adminSessionDays: sessionDays,
           }));
-          notify(
-            keepSession
-              ? `登录成功，${sessionDays} 天内保持登录`
-              : "登录成功（仅本次有效）",
-            "success"
-          );
+          toast<AppToastData>({
+            title:
+              reason === "reset"
+                ? "密码已重置并自动登录"
+                : `欢迎回来，${st.username}`,
+            description:
+              reason === "reset"
+                ? "新密码已生效，当前已切换至管理员编辑模式"
+                : keepSession
+                  ? `${sessionDays} 天内保持管理员登录状态`
+                  : "仅本次会话有效，关闭软件后将自动退出",
+            type: "success",
+            data: {
+              kind: "account",
+              username: st.username,
+              avatarUrl: avatarDataUrl || undefined,
+              badge: reason === "reset" ? "已重置" : "管理员",
+            },
+          });
         }}
       />
 
@@ -3886,6 +4104,8 @@ export default function App() {
         initialTab={settingsInitialTab}
         isAdmin={auth.isAdmin}
         adminSessionExpiresAt={auth.adminSessionExpiresAt}
+        totpEnabled={auth.totpEnabled}
+        recoveryCodesRemaining={auth.recoveryCodesRemaining}
         accountBg={accountBg}
         onAccountBgChange={handleAccountBgChange}
         themePreference={themePreference}
@@ -3941,7 +4161,7 @@ export default function App() {
         }}
         onAppReset={handleAppReset}
         previewingOnboarding={onboardingPreviewOpen}
-        onPreviewOnboarding={() => setOnboardingPreviewOpen(true)}
+        onPreviewOnboarding={(style) => setOnboardingPreviewStyle(style)}
         onNotify={notify}
         onRequestLogin={() => setLoginModalOpen(true)}
         onOpenAppLockSetup={(mode) =>
@@ -4062,24 +4282,35 @@ export default function App() {
       {/* Global In-App Confirm Dialog */}
       <ConfirmDialogHost />
 
+      {/* One-Time Recovery Codes Modal (after first-launch onboarding TOTP binding sweep) */}
+      <RecoveryCodesModal
+        open={Boolean(onboardingRecoveryCodes && onboardingRecoveryCodes.length > 0)}
+        username={auth.username || settings.adminUsername || "admin"}
+        codes={onboardingRecoveryCodes ?? []}
+        onClose={() => setOnboardingRecoveryCodes(null)}
+      />
+
       {/* Bottom-Center Floating Theme Status Capsule (主题：跟随系统 / 亮色 / 暗色) */}
       <ThemeStatusCapsule
         visible={themeCapsuleVisible}
         preference={themePreference}
       />
 
-      {/* Sonner Stacked Toast Notifications (above Onboarding z-[120]) */}
-      <Toaster
-        theme={theme}
-        position="bottom-right"
-        style={{ zIndex: 220 }}
-        toastOptions={{
-          classNames: {
-            toast:
-              "rounded-xl border border-zinc-200/90 dark:border-white/[0.1] bg-white/95 dark:bg-[#141418]/95 backdrop-blur-xl shadow-modal-light dark:shadow-elevated text-xs",
-          },
+      {/* Liquid Glass Stacked Toast Notifications (above Onboarding z-[120]) */}
+      <GlassToaster
+        side="bottom"
+        align="end"
+        offset={18}
+        zIndex={220}
+        title={isEn ? "Notifications" : "通知"}
+        labels={{
+          less: isEn ? "Show less" : "收起",
+          clear: isEn ? "Clear" : "清空",
         }}
-      />
+        aria-label={isEn ? "Notifications" : "系统通知"}
+      >
+        {(item) => <AppCustomToast item={item} />}
+      </GlassToaster>
     </div>
     </MorphTooltipProvider>
     </I18nProvider>

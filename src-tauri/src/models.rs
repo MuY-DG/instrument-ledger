@@ -243,6 +243,32 @@ pub struct AuthStatus {
     pub app_lock_enabled: bool,
     pub app_lock_pin_length: usize,
     pub admin_session_expires_at: Option<String>,
+    #[serde(default)]
+    pub totp_enabled: bool,
+    #[serde(default)]
+    pub recovery_codes_remaining: usize,
+    /// "keychain" | "file" | "" (unknown / not bound)
+    #[serde(default)]
+    pub totp_key_storage: String,
+    /// RFC3339 timestamp while login attempts are temporarily locked.
+    #[serde(default)]
+    pub auth_locked_until: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpSetupInfo {
+    pub otpauth_url: String,
+    pub qr_png_base64: String,
+    pub secret_base32: String,
+    pub key_storage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpRecoveryCodesResult {
+    pub recovery_codes: Vec<String>,
+    pub auth: AuthStatus,
 }
 
 fn default_true_flag() -> bool {

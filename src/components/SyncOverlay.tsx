@@ -19,6 +19,7 @@ import {
   ActionStatusButton,
   HoldConfirmButton,
 } from "@/components/ui/InteractiveControls";
+import { GlassButton, GlassCard } from "@/components/liquid-glass";
 import type { SyncProgressEvent, SyncStatusResult } from "@/types";
 
 export function formatSyncTime(raw?: string | null): string {
@@ -63,14 +64,20 @@ export const SyncBannerToast: React.FC<SyncBannerToastProps> = ({
       {visible && status && (
         <motion.aside
           key="sync-slide-toast"
-          initial={{ opacity: 0, x: 112, scale: 0.98 }}
+          initial={{ opacity: 0, x: 96, scale: 0.96 }}
           animate={{ opacity: 1, x: 0, scale: 1 }}
-          exit={{ opacity: 0, x: 112, scale: 0.98 }}
+          exit={{ opacity: 0, x: 96, scale: 0.96 }}
           transition={{ type: "spring", stiffness: 360, damping: 32 }}
-          className="fixed right-5 top-[calc(var(--titlebar-h,0px)+4rem)] z-40 w-[364px] max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-200/90 dark:border-white/[0.12] bg-white dark:bg-zinc-900 shadow-modal-light dark:shadow-elevated overflow-hidden no-print"
+          className="fixed right-5 top-[calc(var(--titlebar-h,0px)+4rem)] z-40 w-[368px] max-w-[calc(100vw-2rem)] no-print"
           role="status"
           aria-live="polite"
         >
+          <GlassCard
+            material="clear"
+            blur={12}
+            tint={0.72}
+            className="rounded-[22px] overflow-hidden"
+          >
           <div
             className={cn(
               "h-[2px] w-full",
@@ -193,23 +200,26 @@ export const SyncBannerToast: React.FC<SyncBannerToastProps> = ({
                 )}
 
                 {hasPassError ? (
-                  <button
-                    type="button"
+                  <GlassButton
+                    material="tinted"
+                    size="sm"
                     onClick={onOpenSettings}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-xs font-semibold transition"
+                    className="bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 text-xs"
                   >
                     去填写口令
-                  </button>
+                  </GlassButton>
                 ) : isConflict ? (
-                  <button
-                    type="button"
+                  <GlassButton
+                    material="tinted"
+                    size="sm"
                     disabled={syncing}
+                    icon={<AlertTriangle />}
+                    iconPosition="start"
                     onClick={onOpenConflict}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                    className="bg-amber-600 text-white text-xs"
                   >
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>处理冲突</span>
-                  </button>
+                    处理冲突
+                  </GlassButton>
                 ) : (
                   <ActionStatusButton
                     size="sm"
@@ -225,6 +235,7 @@ export const SyncBannerToast: React.FC<SyncBannerToastProps> = ({
               </div>
             </div>
           </div>
+          </GlassCard>
         </motion.aside>
       )}
     </AnimatePresence>

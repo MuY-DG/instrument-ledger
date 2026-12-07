@@ -26,6 +26,8 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import sidebarBrandMark from "@/assets/sidebar-brand.png";
+import type { OnboardingIntroStyle } from "@/components/OnboardingSetup";
 import { normalizeAppIconToPngBase64 } from "@/lib/appIconUtils";
 import { useI18n } from "@/lib/i18n";
 import { SPRING_SNAPPY, TAP_SCALE, TAP_SCALE_SUBTLE } from "@/lib/motion";
@@ -80,7 +82,7 @@ interface AppearanceSettingsTabProps {
   onDirtyChange: (dirty: boolean) => void;
   onNotify: (msg: string, type?: "success" | "error") => void;
   onRequestLogin?: () => void;
-  onPreviewOnboarding?: () => void;
+  onPreviewOnboarding?: (style: OnboardingIntroStyle) => void;
   onOpenResetApp?: () => void;
 }
 
@@ -1011,33 +1013,94 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
           </div>
         </section>
 
-        {/* 8. Startup Intro Preview (Moved from Backup & Restore) */}
+        {/* 8. Startup Intro Preview (Supports previewing all available onboarding animations) */}
         {onPreviewOnboarding && (
-          <div className="px-4 py-3.5 rounded-xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-white/[0.02] flex items-center justify-between gap-4">
+          <div className="p-4 rounded-xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-white/[0.02] space-y-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="h-8 w-8 rounded-lg bg-violet-500/10 border border-violet-500/20 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
                 <Sparkles className="h-4 w-4" />
               </div>
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-xs font-semibold text-zinc-900 dark:text-white">
-                  {t("启动引导动画", "Startup Intro Animation")}
+                  {t("启动引导动画", "Startup Intro Animations")}
                 </span>
                 <InfoTip
                   content={t(
-                    "预览首次安装时的启动动画与引导界面，仅作效果演示，不会修改任何本地数据或账号配置。",
-                    "Preview the first-launch animation and onboarding UI without changing any local data or account settings."
+                    "预览首次安装时的启动动画与引导界面（包含账号注册与动态口令绑定引导），仅作效果演示，不会修改任何本地数据或账号配置。",
+                    "Preview the first-launch animations and onboarding flow (including account setup and optional TOTP binding) without modifying any local data."
                   )}
                 />
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onPreviewOnboarding}
-              className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-white/[0.04] hover:bg-zinc-50 dark:hover:bg-white/[0.08] shadow-tactile text-zinc-800 dark:text-zinc-100 text-xs font-medium shrink-0 cursor-pointer"
-            >
-              <Play className="h-3.5 w-3.5" />
-              <span>{t("预览动画", "Preview")}</span>
-            </button>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {/* 1. Minimalist Swallow (Default) */}
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/60 dark:bg-white/[0.025]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-lg bg-zinc-900/[0.05] dark:bg-white/[0.08] border border-zinc-900/[0.08] dark:border-white/[0.1] flex items-center justify-center shrink-0">
+                    <img
+                      src={sidebarBrandMark}
+                      alt=""
+                      className="h-4.5 w-4.5 object-contain dark:invert"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
+                        {t("简约灵燕", "Minimalist Swallow")}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-zinc-900 text-white dark:bg-white dark:text-zinc-950 text-[9.5px] font-semibold leading-none shrink-0">
+                        {t("默认", "Default")}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                      {t("呼吸光束加载 · 液态玻璃交互", "Breathing beam · Liquid Glass")}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPreviewOnboarding("swallow")}
+                  className="btn-tactile inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-zinc-50 dark:hover:bg-white/[0.1] shadow-tactile text-zinc-800 dark:text-zinc-100 text-[11.5px] font-medium shrink-0 cursor-pointer"
+                >
+                  <Play className="h-3 w-3" />
+                  <span>{t("预览", "Preview")}</span>
+                </button>
+              </div>
+
+              {/* 2. Classic Optical Silk */}
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/60 dark:bg-white/[0.025]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    data-av="1"
+                    className="h-8 w-8 rounded-lg border border-white/60 dark:border-white/15 flex items-center justify-center shrink-0 shadow-sm"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-white drop-shadow-sm" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
+                        {t("极光织绸", "Optical Silk")}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-zinc-200/80 dark:bg-white/[0.1] text-zinc-600 dark:text-zinc-300 text-[9.5px] font-medium leading-none shrink-0">
+                        {t("经典", "Classic")}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                      {t("丝带穿梭展开 · 12 色流体织绸", "Ribbon fly-through · 12 silk palettes")}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPreviewOnboarding("optical")}
+                  className="btn-tactile inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] hover:bg-zinc-50 dark:hover:bg-white/[0.1] shadow-tactile text-zinc-800 dark:text-zinc-100 text-[11.5px] font-medium shrink-0 cursor-pointer"
+                >
+                  <Play className="h-3 w-3" />
+                  <span>{t("预览", "Preview")}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
 

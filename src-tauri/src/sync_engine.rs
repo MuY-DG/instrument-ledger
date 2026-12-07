@@ -60,6 +60,14 @@ pub const LOCAL_ONLY_SETTING_KEYS: &[&str] = &[
     "backup_include_reports",
     "backup_include_settings",
     "backup_include_workbench",
+    // TOTP / login throttle state (sealed with a device-bound key; see totp.rs)
+    "totp_enabled",
+    "totp_secret_enc",
+    "totp_last_step",
+    "totp_recovery_hashes",
+    "totp_key_storage",
+    "auth_fail_count",
+    "auth_locked_until",
 ];
 
 /// Header, document metadata, and expiry alert preference keys controlled by the
@@ -2025,11 +2033,18 @@ mod tests {
         let s1 = compute_local_ledger_summary(&conn).unwrap();
         assert_eq!(s1.instrument_count, 1);
 
-        // Mutating local-only settings & workbench drafts MUST NOT change canonical hash
+        // Mutating local-only settings (including TOTP & throttle) & workbench drafts MUST NOT change canonical hash
         set_setting(&conn, "close_behavior", "minimize_to_tray").unwrap();
         set_setting(&conn, "admin_session_active", "1").unwrap();
         set_setting(&conn, "app_lock_active", "1").unwrap();
         set_setting(&conn, "update_proxy_url", "https://custom.proxy/").unwrap();
+        set_setting(&conn, "totp_enabled", "1").unwrap();
+        set_setting(&conn, "totp_secret_enc", "sealed-secret").unwrap();
+        set_setting(&conn, "totp_last_step", "58900000").unwrap();
+        set_setting(&conn, "totp_recovery_hashes", "[\"h1\",\"h2\"]").unwrap();
+        set_setting(&conn, "totp_key_storage", "keychain").unwrap();
+        set_setting(&conn, "auth_fail_count", "4").unwrap();
+        set_setting(&conn, "auth_locked_until", "2099-01-01T00:00:00Z").unwrap();
         save_pdf_source(
             &conn,
             &data_dir,
@@ -2071,6 +2086,10 @@ mod tests {
         let conn_a = init_db(&dir_a.join("ledger.db")).unwrap();
         set_setting(&conn_a, "doc_title", "云端最新台账").unwrap();
         set_setting(&conn_a, "close_behavior", "exit").unwrap(); // local-only on A
+        set_setting(&conn_a, "totp_enabled", "1").unwrap();
+        set_setting(&conn_a, "totp_secret_enc", "device-a-sealed").unwrap();
+        set_setting(&conn_a, "totp_recovery_hashes", "[\"a1\"]").unwrap();
+        set_setting(&conn_a, "auth_fail_count", "5").unwrap();
         fs::write(dir_a.join("images").join("photo_a.jpg"), b"jpeg-bytes-a").unwrap();
         conn_a
             .execute(
@@ -2087,6 +2106,9 @@ mod tests {
         let mut conn_b = init_db(&db_b_path).unwrap();
         set_setting(&conn_b, "close_behavior", "minimize_to_tray").unwrap();
         set_setting(&conn_b, "update_proxy_url", "https://my-proxy.example/").unwrap();
+        set_setting(&conn_b, "totp_enabled", "1").unwrap();
+        set_setting(&conn_b, "totp_secret_enc", "device-b-sealed").unwrap();
+        set_setting(&conn_b, "totp_recovery_hashes", "[\"b1\"]").unwrap();
         fs::write(dir_b.join("images").join("stale.jpg"), b"old-stale-img").unwrap();
         save_pdf_source(
             &conn_b,
@@ -2111,6 +2133,18 @@ mod tests {
         fs::create_dir_all(stage.join("blobs").join("images")).unwrap();
         let staged_db = stage.join("ledger.db");
         fs::write(&staged_db, &snap_bytes).unwrap();
+        {
+            // Verify Device A's TOTP keys were stripped from the exported sync snapshot
+            let snap_conn = Connection::open(&staged_db).unwrap();
+            for key in crate::totp::TOTP_SETTING_KEYS {
+                assert_eq!(
+                    crate::db::get_setting(&snap_conn, key).unwrap(),
+                    None,
+                    "sync snapshot must not contain {}",
+                    key
+                );
+            }
+        }
         fs::write(stage.join("blobs").join("images").join("photo_a.jpg"), b"jpeg-bytes-a").unwrap();
 
         let blobs = vec![ManifestBlob {
@@ -2156,6 +2190,18 @@ mod tests {
         assert_eq!(
             crate::db::get_setting(&conn_b, "update_proxy_url").unwrap().as_deref(),
             Some("https://my-proxy.example/")
+        );
+        assert_eq!(
+            crate::db::get_setting(&conn_b, "totp_enabled").unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            crate::db::get_setting(&conn_b, "totp_secret_enc").unwrap().as_deref(),
+            Some("device-b-sealed")
+        );
+        assert_eq!(
+            crate::db::get_setting(&conn_b, "totp_recovery_hashes").unwrap().as_deref(),
+            Some("[\"b1\"]")
         );
         let draft = read_pdf_draft_meta(&conn_b, &dir_b, "localpdf1").unwrap();
         assert!(draft.is_some());

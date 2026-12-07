@@ -12,6 +12,13 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
+  /* Calibrate Windows typography metrics so Microsoft YaHei UI (~6% larger em-box fill
+     than macOS PingFang SC) renders with the same crisp visual density at 100% zoom. */
+  html[data-platform="windows"] {
+    font-size: 15px;
+    font-optical-sizing: auto;
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: rgba(161, 161, 170, 0.35) transparent;
@@ -299,6 +306,40 @@ html[data-theme-transition] *::after {
 }
 
 /* Landscape A4 Printing Styles (always crisp monochrome + semantic print tint) */
+@keyframes swallow-breath {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
+@keyframes swallow-beam-sweep {
+  0% {
+    transform: translateX(-145%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(185%) skewX(-22deg);
+  }
+}
+
+.animate-swallow-breath {
+  animation: swallow-breath 1.65s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.animate-swallow-beam {
+  animation: swallow-beam-sweep 1.35s cubic-bezier(0.42, 0, 0.22, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-swallow-breath,
+  .animate-swallow-beam {
+    animation: none;
+  }
+}
+
 @media print {
   @page {
     size: A4 landscape;

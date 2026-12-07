@@ -28,8 +28,10 @@ use crate::models::{
     BatchOperationResult, BatchUpdateInstrumentsInput, CalibrationReport, CustomAppIcon,
     DataDirInfo, ImportResult, Instrument, InstrumentInput, ReleaseHistoryItem, ResetAppResult,
     RestoreResult, SaveSyncConfigInput, SettingsUpdateInput, SyncActionResult, SyncConfigView,
-    SyncProgressEvent, SyncStatusResult, SyncTestResult, TestSyncConfigInput, UpdateCheckResult,
+    SyncProgressEvent, SyncStatusResult, SyncTestResult, TestSyncConfigInput, TotpRecoveryCodesResult,
+    TotpSetupInfo, UpdateCheckResult,
 };
+use crate::totp;
 use crate::storage::{
     dir_total_size, mime_from_ext, remove_stored_file, resolve_stored_path,
     save_app_icon_from_base64, save_image_from_base64, save_image_from_path,
@@ -106,6 +108,18 @@ pub fn build_auth_status(conn: &Connection, session: &SessionState) -> Result<Au
         (false, 0)
     };
     let is_admin = initialized && session.is_admin;
+    let totp_enabled = initialized && totp::is_totp_enabled(conn)?;
+    let recovery_codes_remaining = if totp_enabled {
+        totp::load_recovery_hashes(conn)?.len()
+    } else {
+        0
+    };
+    let totp_key_storage = if totp_enabled {
+        get_setting(conn, "totp_key_storage")?.unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let auth_locked_until = totp::locked_until(conn)?.map(|d| d.to_rfc3339());
 
     Ok(AuthStatus {
         is_initialized: initialized,
@@ -119,6 +133,10 @@ pub fn build_auth_status(conn: &Connection, session: &SessionState) -> Result<Au
         } else {
             None
         },
+        totp_enabled,
+        recovery_codes_remaining,
+        totp_key_storage,
+        auth_locked_until,
     })
 }
 
@@ -230,7 +248,7 @@ pub fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, String>
 }
 
 #[tauri::command]
-pub fn setup_initial_admin(
+pub async fn setup_initial_admin(
     state: State<'_, AppState>,
     username: String,
     password: String,
@@ -246,12 +264,22 @@ pub fn setup_initial_admin(
         return Err("管理员密码长度不能少于 6 位".to_string());
     }
 
+    {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if is_account_initialized(&conn)? {
+            return Err("管理员账号已完成初始化，请直接登录".to_string());
+        }
+    }
+
+    let pwd_hash = tauri::async_runtime::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|e| format!("后台任务异常: {}", e))??;
+
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     if is_account_initialized(&conn)? {
         return Err("管理员账号已完成初始化，请直接登录".to_string());
     }
 
-    let pwd_hash = hash_password(&password)?;
     let expires_at = Utc::now() + Duration::days(DEFAULT_ADMIN_SESSION_DAYS);
     set_setting(&conn, "admin_username", &clean_user)?;
     set_setting(&conn, "admin_password_hash", &pwd_hash)?;
@@ -283,45 +311,33 @@ pub fn setup_initial_admin(
     session.is_admin = true;
     session.is_locked = false;
     session.admin_expires_at = Some(expires_at);
+    session.pending_totp_secret = None;
 
     build_auth_status(&conn, &session)
 }
 
-#[tauri::command]
-pub fn admin_login(
-    state: State<'_, AppState>,
-    username: String,
-    password: String,
+/// Persists the "remember me" preference and marks the in-memory session as admin.
+fn establish_admin_session(
+    conn: &Connection,
+    session: &mut SessionState,
     remember: Option<bool>,
     remember_days: Option<i64>,
-) -> Result<AuthStatus, String> {
-    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    if !is_account_initialized(&conn)? {
-        return Err("管理员账号尚未初始化，请先完成首次安装向导".to_string());
-    }
-    let stored_user = get_setting(&conn, "admin_username")?.unwrap_or_default();
-    let stored_hash = get_setting(&conn, "admin_password_hash")?
-        .ok_or_else(|| "管理员密码未初始化".to_string())?;
-
-    if username.trim() != stored_user || !verify_password(&password, &stored_hash) {
-        return Err("账号或密码错误".to_string());
-    }
-
+) -> Result<(), String> {
     let keep = match remember {
         Some(flag) => {
-            set_setting(&conn, "keep_admin_session", if flag { "1" } else { "0" })?;
+            set_setting(conn, "keep_admin_session", if flag { "1" } else { "0" })?;
             flag
         }
-        None => get_setting(&conn, "keep_admin_session")?.as_deref() != Some("0"),
+        None => get_setting(conn, "keep_admin_session")?.as_deref() != Some("0"),
     };
 
     let days = match remember_days {
         Some(d) => {
             let clean = sanitize_admin_session_days(d);
-            set_setting(&conn, "admin_session_days", &clean.to_string())?;
+            set_setting(conn, "admin_session_days", &clean.to_string())?;
             clean
         }
-        None => get_setting(&conn, "admin_session_days")?
+        None => get_setting(conn, "admin_session_days")?
             .and_then(|s| s.parse::<i64>().ok())
             .map(sanitize_admin_session_days)
             .unwrap_or(DEFAULT_ADMIN_SESSION_DAYS),
@@ -329,20 +345,409 @@ pub fn admin_login(
 
     let expires_at = if keep {
         let exp = Utc::now() + Duration::days(days);
-        set_setting(&conn, "admin_session_active", "1")?;
-        set_setting(&conn, "admin_session_expires_at", &exp.to_rfc3339())?;
+        set_setting(conn, "admin_session_active", "1")?;
+        set_setting(conn, "admin_session_expires_at", &exp.to_rfc3339())?;
         Some(exp)
     } else {
-        set_setting(&conn, "admin_session_active", "0")?;
-        set_setting(&conn, "admin_session_expires_at", "")?;
+        set_setting(conn, "admin_session_active", "0")?;
+        set_setting(conn, "admin_session_expires_at", "")?;
         None
     };
 
-    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
     session.is_admin = true;
     session.admin_expires_at = expires_at;
+    Ok(())
+}
 
+fn record_throttle_fail_and_emit(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    conn: &Connection,
+    base_msg: &str,
+) -> String {
+    let msg = totp::throttle_fail(conn, base_msg);
+    if totp::locked_until(conn).ok().flatten().is_some() {
+        if let Ok(session) = state.session.lock() {
+            if let Ok(status) = build_auth_status(conn, &session) {
+                emit_auth_status(app, &status);
+            }
+        }
+    }
+    msg
+}
+
+#[tauri::command]
+pub async fn admin_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+    remember: Option<bool>,
+    remember_days: Option<i64>,
+) -> Result<AuthStatus, String> {
+    let (stored_user, stored_hash) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if !is_account_initialized(&conn)? {
+            return Err("管理员账号尚未初始化，请先完成首次安装向导".to_string());
+        }
+        totp::throttle_check(&conn)?;
+        let stored_user = get_setting(&conn, "admin_username")?.unwrap_or_default();
+        let stored_hash = get_setting(&conn, "admin_password_hash")?
+            .ok_or_else(|| "管理员密码未初始化".to_string())?;
+        (stored_user, stored_hash)
+    };
+
+    let user_matches = username.trim() == stored_user;
+    let password_ok = if user_matches {
+        tauri::async_runtime::spawn_blocking(move || verify_password(&password, &stored_hash))
+            .await
+            .map_err(|e| format!("后台任务异常: {}", e))?
+    } else {
+        false
+    };
+
+    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    totp::throttle_check(&conn)?;
+    if !password_ok {
+        return Err(record_throttle_fail_and_emit(&app, &state, &conn, "账号或密码错误"));
+    }
+    totp::throttle_reset(&conn);
+
+    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    establish_admin_session(&conn, &mut session, remember, remember_days)?;
     build_auth_status(&conn, &session)
+}
+
+#[tauri::command]
+pub async fn admin_login_totp(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    username: String,
+    code: String,
+    remember: Option<bool>,
+    remember_days: Option<i64>,
+) -> Result<AuthStatus, String> {
+    let (stored_user, sealed, last_step) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if !is_account_initialized(&conn)? {
+            return Err("管理员账号尚未初始化，请先完成首次安装向导".to_string());
+        }
+        if !totp::is_totp_enabled(&conn)? {
+            return Err("此设备尚未绑定动态口令，请使用密码登录".to_string());
+        }
+        totp::throttle_check(&conn)?;
+        let stored_user = get_setting(&conn, "admin_username")?.unwrap_or_default();
+        let sealed = get_setting(&conn, "totp_secret_enc")?.unwrap_or_default();
+        let last_step = totp::load_last_step(&conn)?;
+        (stored_user, sealed, last_step)
+    };
+
+    let user_matches = username.trim() == stored_user;
+    let data_dir = state.data_dir.clone();
+    let matched = if user_matches {
+        tauri::async_runtime::spawn_blocking(move || -> Result<Option<u64>, String> {
+            let (key, _) = totp::device_key(&data_dir)?;
+            let secret = totp::open_secret(&key, &sealed)?;
+            Ok(totp::verify_code_now(&secret, &code, last_step))
+        })
+        .await
+        .map_err(|e| format!("后台任务异常: {}", e))??
+    } else {
+        None
+    };
+
+    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    totp::throttle_check(&conn)?;
+    let Some(step) = matched else {
+        return Err(record_throttle_fail_and_emit(&app, &state, &conn, "账号或动态码错误"));
+    };
+    set_setting(&conn, "totp_last_step", &step.to_string())?;
+    totp::throttle_reset(&conn);
+
+    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    establish_admin_session(&conn, &mut session, remember, remember_days)?;
+    build_auth_status(&conn, &session)
+}
+
+/// Forgot-password flow: accepts a 6-digit TOTP code or a one-time recovery code.
+#[tauri::command]
+pub async fn reset_password_with_factor(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    username: String,
+    code: String,
+    new_password: String,
+) -> Result<AuthStatus, String> {
+    if new_password.chars().count() < 6 {
+        return Err("新密码长度不能少于 6 位".to_string());
+    }
+    let (stored_user, sealed, last_step, hashes) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if !is_account_initialized(&conn)? {
+            return Err("管理员账号尚未初始化".to_string());
+        }
+        if !totp::is_totp_enabled(&conn)? {
+            return Err("此设备尚未绑定动态口令，无法通过动态码找回密码".to_string());
+        }
+        totp::throttle_check(&conn)?;
+        let stored_user = get_setting(&conn, "admin_username")?.unwrap_or_default();
+        let sealed = get_setting(&conn, "totp_secret_enc")?.unwrap_or_default();
+        let last_step = totp::load_last_step(&conn)?;
+        let hashes = totp::load_recovery_hashes(&conn)?;
+        (stored_user, sealed, last_step, hashes)
+    };
+
+    let user_ok = username.trim() == stored_user;
+    let data_dir = state.data_dir.clone();
+
+    enum FactorOutcome {
+        Failed,
+        Totp { step: u64, new_hash: String },
+        Recovery { remaining_hashes: Vec<String>, new_hash: String },
+    }
+
+    let outcome = tauri::async_runtime::spawn_blocking(move || -> Result<FactorOutcome, String> {
+        if !user_ok {
+            return Ok(FactorOutcome::Failed);
+        }
+        if totp::normalize_totp_code(&code).is_some() {
+            let (key, _) = totp::device_key(&data_dir)?;
+            let secret = totp::open_secret(&key, &sealed)?;
+            match totp::verify_code_now(&secret, &code, last_step) {
+                Some(step) => {
+                    let new_hash = hash_password(&new_password)?;
+                    Ok(FactorOutcome::Totp { step, new_hash })
+                }
+                None => Ok(FactorOutcome::Failed),
+            }
+        } else {
+            let mut remaining = hashes;
+            if totp::consume_recovery_code(&code, &mut remaining) {
+                let new_hash = hash_password(&new_password)?;
+                Ok(FactorOutcome::Recovery {
+                    remaining_hashes: remaining,
+                    new_hash,
+                })
+            } else {
+                Ok(FactorOutcome::Failed)
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("后台任务异常: {}", e))??;
+
+    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    totp::throttle_check(&conn)?;
+    let new_hash = match outcome {
+        FactorOutcome::Failed => {
+            return Err(record_throttle_fail_and_emit(
+                &app,
+                &state,
+                &conn,
+                "账号、动态码或恢复码错误",
+            ));
+        }
+        FactorOutcome::Totp { step, new_hash } => {
+            set_setting(&conn, "totp_last_step", &step.to_string())?;
+            new_hash
+        }
+        FactorOutcome::Recovery {
+            remaining_hashes,
+            new_hash,
+        } => {
+            totp::save_recovery_hashes(&conn, &remaining_hashes)?;
+            new_hash
+        }
+    };
+    totp::throttle_reset(&conn);
+
+    set_setting(&conn, "admin_password_hash", &new_hash)?;
+    set_setting(&conn, "must_change_password", "0")?;
+
+    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    establish_admin_session(&conn, &mut session, None, None)?;
+    // Proving account ownership also clears an active app lock.
+    session.is_locked = false;
+    set_setting(&conn, "app_lock_active", "0")?;
+    let status = build_auth_status(&conn, &session)?;
+    emit_auth_status(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn totp_begin_setup(state: State<'_, AppState>) -> Result<TotpSetupInfo, String> {
+    check_admin(&state)?;
+    let username = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if totp::is_totp_enabled(&conn)? {
+            return Err("已绑定动态口令，如需重新绑定请先解除原绑定".to_string());
+        }
+        get_setting(&conn, "admin_username")?.unwrap_or_default()
+    };
+    let data_dir = state.data_dir.clone();
+    let (secret, info) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<u8>, TotpSetupInfo), String> {
+            let (_, storage) = totp::device_key(&data_dir)?;
+            let secret = totp::generate_secret();
+            let t = totp::build_totp(&secret, &username)?;
+            let info = TotpSetupInfo {
+                otpauth_url: t.get_url(),
+                qr_png_base64: t.get_qr_base64()?,
+                secret_base32: t.get_secret_base32(),
+                key_storage: storage.as_str().to_string(),
+            };
+            Ok((secret, info))
+        })
+        .await
+        .map_err(|e| format!("后台任务异常: {}", e))??;
+
+    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    session.pending_totp_secret = Some(secret);
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn totp_confirm_setup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<TotpRecoveryCodesResult, String> {
+    check_admin(&state)?;
+    let secret = {
+        let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+        session
+            .pending_totp_secret
+            .clone()
+            .ok_or_else(|| "绑定会话已失效，请重新开始绑定".to_string())?
+    };
+    {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if totp::is_totp_enabled(&conn)? {
+            return Err("已绑定动态口令，如需重新绑定请先解除原绑定".to_string());
+        }
+    }
+    let step = totp::verify_code_now(&secret, &code, None)
+        .ok_or_else(|| "动态码不正确，请确认手机时间准确后重试".to_string())?;
+
+    let data_dir = state.data_dir.clone();
+    let (storage, sealed, codes, hashes) = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(totp::KeyStorage, String, Vec<String>, Vec<String>), String> {
+            let (key, storage) = totp::device_key(&data_dir)?;
+            let sealed = totp::seal_secret(&key, &secret)?;
+            let (codes, hashes) = totp::generate_recovery_codes()?;
+            Ok((storage, sealed, codes, hashes))
+        },
+    )
+    .await
+    .map_err(|e| format!("后台任务异常: {}", e))??;
+
+    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    if totp::is_totp_enabled(&conn)? {
+        return Err("已绑定动态口令，如需重新绑定请先解除原绑定".to_string());
+    }
+    set_setting(&conn, "totp_secret_enc", &sealed)?;
+    set_setting(&conn, "totp_last_step", &step.to_string())?;
+    set_setting(&conn, "totp_key_storage", storage.as_str())?;
+    totp::save_recovery_hashes(&conn, &hashes)?;
+    set_setting(&conn, "totp_enabled", "1")?;
+
+    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    session.pending_totp_secret = None;
+    let status = build_auth_status(&conn, &session)?;
+    emit_auth_status(&app, &status);
+    Ok(TotpRecoveryCodesResult {
+        recovery_codes: codes,
+        auth: status,
+    })
+}
+
+fn verify_admin_password_throttled(
+    conn: &Connection,
+    password: &str,
+    err_msg: &str,
+) -> Result<(), String> {
+    totp::throttle_check(conn)?;
+    let stored_hash = get_setting(conn, "admin_password_hash")?
+        .ok_or_else(|| "管理员密码未初始化".to_string())?;
+    if !verify_password(password, &stored_hash) {
+        return Err(totp::throttle_fail(conn, err_msg));
+    }
+    totp::throttle_reset(conn);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn totp_disable(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<AuthStatus, String> {
+    check_admin(&state)?;
+    let stored_hash = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        totp::throttle_check(&conn)?;
+        get_setting(&conn, "admin_password_hash")?
+            .ok_or_else(|| "管理员密码未初始化".to_string())?
+    };
+    let ok = tauri::async_runtime::spawn_blocking(move || verify_password(&password, &stored_hash))
+        .await
+        .map_err(|e| format!("后台任务异常: {}", e))?;
+
+    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    totp::throttle_check(&conn)?;
+    if !ok {
+        return Err(totp::throttle_fail(&conn, "管理员密码错误"));
+    }
+    totp::throttle_reset(&conn);
+    totp::clear_totp(&conn)?;
+    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    session.pending_totp_secret = None;
+    let status = build_auth_status(&conn, &session)?;
+    emit_auth_status(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn totp_regenerate_recovery_codes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<TotpRecoveryCodesResult, String> {
+    check_admin(&state)?;
+    let stored_hash = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        if !totp::is_totp_enabled(&conn)? {
+            return Err("尚未绑定动态口令".to_string());
+        }
+        totp::throttle_check(&conn)?;
+        get_setting(&conn, "admin_password_hash")?
+            .ok_or_else(|| "管理员密码未初始化".to_string())?
+    };
+    let (ok, generated) = tauri::async_runtime::spawn_blocking(move || {
+        if !verify_password(&password, &stored_hash) {
+            return Ok((false, None));
+        }
+        let pair = totp::generate_recovery_codes()?;
+        Ok::<_, String>((true, Some(pair)))
+    })
+    .await
+    .map_err(|e| format!("后台任务异常: {}", e))??;
+
+    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    totp::throttle_check(&conn)?;
+    if !ok {
+        return Err(totp::throttle_fail(&conn, "管理员密码错误"));
+    }
+    totp::throttle_reset(&conn);
+    let (codes, hashes) = generated.ok_or_else(|| "生成恢复码失败".to_string())?;
+    totp::save_recovery_hashes(&conn, &hashes)?;
+    let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    let status = build_auth_status(&conn, &session)?;
+    emit_auth_status(&app, &status);
+    Ok(TotpRecoveryCodesResult {
+        recovery_codes: codes,
+        auth: status,
+    })
 }
 
 #[tauri::command]
@@ -354,6 +759,7 @@ pub fn admin_logout(state: State<'_, AppState>) -> Result<AuthStatus, String> {
     let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
     session.is_admin = false;
     session.admin_expires_at = None;
+    session.pending_totp_secret = None;
 
     build_auth_status(&conn, &session)
 }
@@ -466,11 +872,7 @@ pub fn unlock_app_with_admin(
     if !is_account_initialized(&conn)? {
         return Err("管理员账号尚未初始化".to_string());
     }
-    let stored_hash = get_setting(&conn, "admin_password_hash")?
-        .ok_or_else(|| "管理员密码未初始化".to_string())?;
-    if !verify_password(&admin_password, &stored_hash) {
-        return Err("管理员密码错误".to_string());
-    }
+    verify_admin_password_throttled(&conn, &admin_password, "管理员密码错误")?;
 
     if disable_lock == Some(true) {
         set_setting(&conn, "app_lock_enabled", "0")?;
@@ -696,11 +1098,7 @@ pub fn change_admin_password(
         return Err("新密码长度不能少于 6 位".to_string());
     }
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
-    let stored_hash = get_setting(&conn, "admin_password_hash")?
-        .ok_or_else(|| "管理员密码未初始化".to_string())?;
-    if !verify_password(&old_password, &stored_hash) {
-        return Err("原密码不正确".to_string());
-    }
+    verify_admin_password_throttled(&conn, &old_password, "原密码不正确")?;
     let new_hash = hash_password(&new_password)?;
     set_setting(&conn, "admin_password_hash", &new_hash)?;
     set_setting(&conn, "account_initialized", "1")?;
@@ -2115,6 +2513,7 @@ pub fn reset_app_with_backup(
     session.is_admin = false;
     session.is_locked = false;
     session.admin_expires_at = None;
+    session.pending_totp_secret = None;
 
     let auth = build_auth_status(&conn, &session)?;
     emit_auth_status(&app, &auth);

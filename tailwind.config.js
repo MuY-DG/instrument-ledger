@@ -6,18 +6,21 @@ export default {
     extend: {
       fontFamily: {
         sans: [
-          '"Inter"',
           "-apple-system",
           "BlinkMacSystemFont",
+          '"SF Pro Text"',
           '"SF Pro Display"',
           '"PingFang SC"',
-          '"Microsoft YaHei"',
+          '"Segoe UI Variable Text"',
           '"Segoe UI"',
+          '"Microsoft YaHei UI"',
+          '"Microsoft YaHei"',
           "sans-serif",
         ],
         mono: [
-          '"JetBrains Mono"',
           '"SF Mono"',
+          '"Cascadia Mono"',
+          '"Cascadia Code"',
           "ui-monospace",
           "Menlo",
           "Consolas",

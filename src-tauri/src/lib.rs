@@ -7,6 +7,7 @@ mod models;
 mod s3_client;
 mod storage;
 mod sync_crypto;
+mod totp;
 mod sync_engine;
 mod updater;
 mod workbench_store;
@@ -190,6 +191,7 @@ pub fn run() {
                     is_admin: restore_admin,
                     is_locked: start_locked,
                     admin_expires_at,
+                    ..Default::default()
                 }),
                 pending_update: Mutex::new(None),
                 allow_exit: AtomicBool::new(false),
@@ -256,6 +258,12 @@ pub fn run() {
             commands::get_auth_status,
             commands::setup_initial_admin,
             commands::admin_login,
+            commands::admin_login_totp,
+            commands::reset_password_with_factor,
+            commands::totp_begin_setup,
+            commands::totp_confirm_setup,
+            commands::totp_disable,
+            commands::totp_regenerate_recovery_codes,
             commands::admin_logout,
             commands::configure_app_lock,
             commands::disable_app_lock,

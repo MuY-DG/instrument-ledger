@@ -53,11 +53,13 @@ import { formatFileSize, getTodayStr } from "@/lib/status";
 import type { ThemePreference } from "@/lib/themeTransition";
 import { cn } from "@/lib/utils";
 import { AppearanceSettingsTab } from "@/components/AppearanceSettingsTab";
+import type { OnboardingIntroStyle } from "@/components/OnboardingSetup";
 import { isMacPlatform } from "@/components/AuthLockModals";
 import { confirmDialog } from "@/components/ConfirmDialog";
 import { InfoTip } from "@/components/InfoTip";
 import { MarkdownNotes } from "@/components/MarkdownNotes";
 import { SyncSettingsPanel } from "@/components/SyncSettingsPanel";
+import { TotpSettingsCard, type TotpGuardState } from "@/components/TotpSettingsCard";
 import { ThresholdSettingsEditor } from "@/components/ThresholdSettingsEditor";
 import {
   EASE_PRECISION,
@@ -127,12 +129,14 @@ interface SettingsModalProps {
   onDataRestored: () => void;
   onAppReset?: (res: ResetAppResult) => void;
   previewingOnboarding?: boolean;
-  onPreviewOnboarding?: () => void;
+  onPreviewOnboarding?: (style: OnboardingIntroStyle) => void;
   onNotify: (msg: string, type?: "success" | "error") => void;
   onRequestLogin?: () => void;
   onOpenAppLockSetup?: (mode: "enable" | "change") => void;
   onLockNow?: () => void;
   onDisableAppLock?: () => Promise<void>;
+  totpEnabled?: boolean;
+  recoveryCodesRemaining?: number;
 }
 
 const INPUT_CLS =
@@ -196,6 +200,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenAppLockSetup,
   onLockNow,
   onDisableAppLock,
+  totpEnabled = false,
+  recoveryCodesRemaining = 0,
 }) => {
   const { t } = useI18n();
   const mac = isMacPlatform();
@@ -279,6 +285,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Unsaved-changes guard across tabs & modal close
   const [appearanceDirty, setAppearanceDirty] = useState(false);
   const [alertsDirty, setAlertsDirty] = useState(false);
+  const [totpGuard, setTotpGuard] = useState<TotpGuardState>({
+    active: false,
+    isRecoveryCodes: false,
+  });
   const confirmingDiscardRef = useRef(false);
 
   const updateSourceDirty =
@@ -292,7 +302,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       (profileUsername !== settings.adminUsername ||
         profileTitle !== (settings.adminTitle || "系统管理员"))) ||
       (editingPassword &&
-        Boolean(oldPassword || newPassword || confirmPassword)));
+        Boolean(oldPassword || newPassword || confirmPassword)) ||
+      totpGuard.active);
 
   const currentTabDirty =
     (tab === "appearance" && appearanceDirty) ||
@@ -308,6 +319,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       wasOpenRef.current = false;
       setAppearanceDirty(false);
       setAlertsDirty(false);
+      setTotpGuard({ active: false, isRecoveryCodes: false });
       return;
     }
     if (!wasOpenRef.current) {
@@ -791,6 +803,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (confirmingDiscardRef.current) return false;
     confirmingDiscardRef.current = true;
     try {
+      if (tab === "account" && totpGuard.isRecoveryCodes) {
+        return await confirmDialog({
+          title: t("尚未确认保存恢复码", "Recovery Codes Not Saved"),
+          description: t(
+            "一次性恢复码仅展示这一次，离开后将无法再次查看。确定已经妥善保存并离开吗？",
+            "These one-time recovery codes are shown only once and cannot be viewed again. Leave anyway?"
+          ),
+          cancelText: t("返回保存", "Go Back"),
+          confirmText: isClosing
+            ? t("仍要关闭", "Close Anyway")
+            : t("仍要切换", "Switch Anyway"),
+          destructive: true,
+        });
+      }
       return await confirmDialog({
         title: t("有未保存的更改", "Unsaved Changes"),
         description: isClosing
@@ -1442,6 +1468,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         )}
                       </AnimatePresence>
                     </div>
+
+                    {/* TOTP single-factor sign-in & password recovery */}
+                    <TotpSettingsCard
+                      username={settings.adminUsername}
+                      totpEnabled={totpEnabled}
+                      recoveryCodesRemaining={recoveryCodesRemaining}
+                      onNotify={onNotify}
+                      onGuardChange={setTotpGuard}
+                    />
                   </div>
                 )}
 

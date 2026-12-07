@@ -4,6 +4,8 @@ import type {
   AppSettings,
   AppearancePreferencesInput,
   AuthStatus,
+  TotpRecoveryCodesResult,
+  TotpSetupInfo,
   BackupResult,
   Base64FilePayload,
   BatchOperationResult,
@@ -143,6 +145,26 @@ export const api = {
       remember: remember ?? null,
       rememberDays: rememberDays ?? null,
     }),
+  adminLoginTotp: (
+    username: string,
+    code: string,
+    remember?: boolean,
+    rememberDays?: number
+  ) =>
+    invoke<AuthStatus>("admin_login_totp", {
+      username,
+      code,
+      remember: remember ?? null,
+      rememberDays: rememberDays ?? null,
+    }),
+  resetPasswordWithFactor: (username: string, code: string, newPassword: string) =>
+    invoke<AuthStatus>("reset_password_with_factor", { username, code, newPassword }),
+  totpBeginSetup: () => invoke<TotpSetupInfo>("totp_begin_setup"),
+  totpConfirmSetup: (code: string) =>
+    invoke<TotpRecoveryCodesResult>("totp_confirm_setup", { code }),
+  totpDisable: (password: string) => invoke<AuthStatus>("totp_disable", { password }),
+  totpRegenerateRecoveryCodes: (password: string) =>
+    invoke<TotpRecoveryCodesResult>("totp_regenerate_recovery_codes", { password }),
   adminLogout: () => invoke<AuthStatus>("admin_logout"),
   configureAppLock: (
     pin: string,

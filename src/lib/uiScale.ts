@@ -23,28 +23,23 @@ export function clampUiScale(value: number): number {
 }
 
 /**
- * Computes the adaptive default UI zoom factor so that Windows displays
- * achieve the same comfortable visual readability as macOS Retina displays:
- * Screen and window widths are in logical pixels before WebView zoom.
+ * Computes the adaptive default UI zoom factor on Windows.
+ *
+ * WebView2 already applies Windows's system DPI scaling (100% / 125% / 150% / 200%)
+ * natively before CSS pixels, so stacking extra WebView zoom on top of 100%–150% DPI
+ * double-scales the UI (making 27" 2K/4K Windows displays look oversized and blurry).
+ * Keep auto zoom at a crisp 1.0 across normal Windows DPI configurations, and only step
+ * in when an ultra-high-resolution (4K+) monitor is run unscaled at 100% DPI.
  */
 function computeAutoUiScale(dpr: number, screenW: number, innerW: number): number {
   let target = 1.0;
-  if (dpr <= 1.05) {
-    // Windows 100% DPI (1080p / 2K desktop monitor looks very small at 1.0)
-    target = screenW >= 2200 ? 1.25 : 1.2;
-  } else if (dpr <= 1.3) {
-    // Windows 125% DPI
-    target = screenW >= 1800 ? 1.15 : 1.1;
-  } else if (dpr <= 1.6) {
-    // Windows 150% DPI
-    target = screenW >= 1600 ? 1.08 : 1.0;
-  } else {
-    // Windows 175%–200% HiDPI (already comparable to macOS Retina)
-    target = 1.0;
+  if (dpr <= 1.05 && screenW >= 3200) {
+    // 4K+ desktop monitor explicitly left at 100% OS DPI
+    target = 1.25;
   }
 
   // Keep effective logical width >= 1060px so tables and dialogs never feel cramped
-  if (innerW > 0 && innerW / target < 1060) {
+  if (target > 1.0 && innerW > 0 && innerW / target < 1060) {
     target = Math.max(1.0, Math.floor((innerW / 1060) * 20) / 20);
   }
 

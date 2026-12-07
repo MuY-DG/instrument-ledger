@@ -42,14 +42,29 @@ import {
 } from "@/components/ui/MotionPrimitives";
 import {
   OpticalStartupCanvas,
+  type OnboardingPhase,
   type OpticalStartupHandle,
 } from "@/components/ui/OpticalStartupCanvas";
+import {
+  SwallowBackdrop,
+  SwallowLogoMark,
+  type SwallowAnimPhase,
+} from "@/components/ui/SwallowStartupCanvas";
+import {
+  GlassButton,
+  GlassCard,
+} from "@/components/liquid-glass";
+import { OnboardingTotpStep } from "@/components/OnboardingTotpStep";
 import type { AuthStatus } from "@/types";
+
+export type OnboardingIntroStyle = "swallow" | "optical";
 
 interface OnboardingSetupProps {
   defaultDocTitle: string;
   defaultDocCode: string;
-  onCompleted: (auth: AuthStatus) => void;
+  onCompleted: (auth: AuthStatus, recoveryCodes?: string[]) => void;
+  /** Startup animation style. Defaults to the new minimalist `"swallow"` style. */
+  introStyle?: OnboardingIntroStyle;
   /** Preview-only mode triggered from Settings: never mutates backend or localStorage */
   previewMode?: boolean;
   /** Optional display name shown in the simulated completion step during preview */
@@ -57,8 +72,6 @@ interface OnboardingSetupProps {
   /** Callback to close preview mode */
   onExitPreview?: () => void;
 }
-
-type Stage = "intro" | "welcome" | "setup" | "complete";
 
 const GRAIN_MESH_PRESETS = ACCOUNT_BG_PRESETS.filter(
   (p): p is { id: GrainMeshId; name: string; isGrainMesh: true } =>
@@ -100,7 +113,7 @@ function evaluatePasswordStrength(pwd: string): {
     return {
       score: 0,
       label: "",
-      barColor: "bg-zinc-200",
+      barColor: "bg-zinc-200 dark:bg-white/10",
       textColor: "text-zinc-400",
     };
   }
@@ -116,13 +129,13 @@ function evaluatePasswordStrength(pwd: string): {
     number,
     { label: string; barColor: string; textColor: string }
   > = {
-    1: { label: "较弱", barColor: "bg-rose-500", textColor: "text-rose-600" },
-    2: { label: "标准", barColor: "bg-amber-500", textColor: "text-amber-600" },
-    3: { label: "良好", barColor: "bg-violet-500", textColor: "text-violet-600" },
+    1: { label: "较弱", barColor: "bg-rose-500", textColor: "text-rose-600 dark:text-rose-400" },
+    2: { label: "标准", barColor: "bg-amber-500", textColor: "text-amber-600 dark:text-amber-400" },
+    3: { label: "良好", barColor: "bg-violet-500", textColor: "text-violet-600 dark:text-violet-400" },
     4: {
       label: "高强度",
       barColor: "bg-emerald-500",
-      textColor: "text-emerald-600",
+      textColor: "text-emerald-600 dark:text-emerald-400",
     },
   };
   const clamped = Math.max(1, Math.min(4, score));
@@ -130,7 +143,7 @@ function evaluatePasswordStrength(pwd: string): {
 }
 
 /**
- * Clean Satin-Porcelain Calibration Emblem (zero outer halo rings, crisp over any mesh color)
+ * Clean Satin-Porcelain Calibration Emblem (used by the preserved `"optical"` animation)
  */
 const LuminousEmblem: React.FC<{
   revealed: boolean;
@@ -289,11 +302,15 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
   defaultDocTitle,
   defaultDocCode,
   onCompleted,
+  introStyle = "swallow",
   previewMode = false,
   previewUsername,
   onExitPreview,
 }) => {
-  const [stage, setStage] = useState<Stage>("intro");
+  const [activeStyle, setActiveStyle] = useState<OnboardingIntroStyle>(introStyle);
+  const [stage, setStage] = useState<OnboardingPhase>("intro");
+  const [swallowPhase, setSwallowPhase] = useState<SwallowAnimPhase>("breathing");
+  const [swallowPlayKey, setSwallowPlayKey] = useState(0);
   const [emblemReady, setEmblemReady] = useState(false);
   const [titleReady, setTitleReady] = useState(false);
   const [actionReady, setActionReady] = useState(false);
@@ -301,7 +318,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
   const [soundMuted, setSoundMuted] = useState(false);
   const soundMutedRef = useRef(false);
 
-  // Active fluid mesh background — defaults to "1" (霓虹粉紫) as requested!
+  // Active fluid mesh background for optical style — defaults to "1" (霓虹粉紫)
   const [bgId, setBgId] = useState<GrainMeshId>("1");
   const [showBgPicker, setShowBgPicker] = useState(false);
 
@@ -316,10 +333,11 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
     defaultDocTitle || "监视与测量管理台账"
   );
   const [docCode, setDocCode] = useState(defaultDocCode || "JSSK-MPR-170");
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [shakeKey, setShakeKey] = useState(0);
+  const [submittingSetup, setSubmittingSetup] = useState(false);
   const [createdUser, setCreatedUser] = useState("");
+  const [createdAuth, setCreatedAuth] = useState<AuthStatus | null>(null);
   const [focusedField, setFocusedField] = useState<string | null>(null);
 
   const usernameRef = useRef<HTMLInputElement | null>(null);
@@ -327,15 +345,19 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
   const revealStageRef = useRef<HTMLDivElement | null>(null);
   const pickerWrapRef = useRef<HTMLDivElement | null>(null);
   const timersRef = useRef<number[]>([]);
-  const completeTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioGenRef = useRef(0);
   const audioUnlockCleanupRef = useRef<(() => void) | null>(null);
 
+  const isSwallow = activeStyle === "swallow";
   const isLightMesh = LIGHT_TONE_MESH_IDS.has(bgId);
   const activeAccent = PALETTE_ACCENTS[bgId] || PALETTE_ACCENTS["1"];
   const activePresetName =
     GRAIN_MESH_PRESETS.find((p) => p.id === bgId)?.name || "霓虹粉紫";
+
+  useEffect(() => {
+    setActiveStyle(introStyle);
+  }, [introStyle]);
 
   const handleSelectBg = useCallback(
     (nextId: GrainMeshId) => {
@@ -353,15 +375,6 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       saveAccountBg("1");
     }
   }, [previewMode]);
-
-  useEffect(() => {
-    return () => {
-      if (completeTimerRef.current !== null) {
-        window.clearTimeout(completeTimerRef.current);
-        completeTimerRef.current = null;
-      }
-    };
-  }, []);
 
   // Close background popover when clicking outside
   useEffect(() => {
@@ -381,22 +394,6 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
     }
     timersRef.current = [];
   }, []);
-
-  const scheduleIntroTimeline = useCallback(() => {
-    clearIntroTimers();
-    const tSkip = window.setTimeout(() => setShowSkip(true), 520);
-    // Spectra ribbons part from center -> unveiling fluid mesh & emblem
-    const tEmblem = window.setTimeout(() => setEmblemReady(true), 1580);
-    // Fluid mesh blossoms full-screen -> title focuses in
-    const tTitle = window.setTimeout(() => {
-      setTitleReady(true);
-      setStage((prev) => (prev === "intro" ? "welcome" : prev));
-    }, 2080);
-    // CTA button & background switcher dock appear
-    const tAction = window.setTimeout(() => setActionReady(true), 2480);
-
-    timersRef.current = [tSkip, tEmblem, tTitle, tAction];
-  }, [clearIntroTimers]);
 
   const clearAudioUnlock = useCallback(() => {
     if (audioUnlockCleanupRef.current) {
@@ -474,14 +471,65 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
     });
   }, [stopIntroAudio, clearAudioUnlock]);
 
+  const startIntroForStyle = useCallback(
+    (style: OnboardingIntroStyle) => {
+      clearIntroTimers();
+
+      if (revealStageRef.current) {
+        revealStageRef.current.style.maskImage = "";
+        revealStageRef.current.style.webkitMaskImage = "";
+      }
+
+      setShowBgPicker(false);
+      setShowSkip(false);
+      setEmblemReady(false);
+      setTitleReady(false);
+      setActionReady(false);
+      setSubmittingSetup(false);
+      setStage("intro");
+
+      if (style === "swallow") {
+        stopIntroAudio(80);
+        setSwallowPhase("breathing");
+        setSwallowPlayKey((k) => k + 1);
+
+        const tSkip = window.setTimeout(() => setShowSkip(true), 460);
+        // Breathing smoothly settles to solid steady luminance & loading beam dissolves
+        const tSettle = window.setTimeout(() => setSwallowPhase("settling"), 2150);
+        // Swallow lifts up and begins gliding -> title resolves
+        const tGlide = window.setTimeout(() => {
+          setSwallowPhase("gliding");
+          setTitleReady(true);
+          setStage((prev) => (prev === "intro" ? "welcome" : prev));
+        }, 2750);
+        // Liquid Glass "开始使用" button enters
+        const tAction = window.setTimeout(() => setActionReady(true), 3120);
+
+        timersRef.current = [tSkip, tSettle, tGlide, tAction];
+      } else {
+        const tSkip = window.setTimeout(() => setShowSkip(true), 520);
+        const tEmblem = window.setTimeout(() => setEmblemReady(true), 1580);
+        const tTitle = window.setTimeout(() => {
+          setTitleReady(true);
+          setStage((prev) => (prev === "intro" ? "welcome" : prev));
+        }, 2080);
+        const tAction = window.setTimeout(() => setActionReady(true), 2480);
+
+        timersRef.current = [tSkip, tEmblem, tTitle, tAction];
+        canvasRef.current?.replay();
+        playIntroAudio();
+      }
+    },
+    [clearIntroTimers, playIntroAudio, stopIntroAudio]
+  );
+
   useEffect(() => {
-    scheduleIntroTimeline();
-    playIntroAudio();
+    startIntroForStyle(activeStyle);
     return () => {
       clearIntroTimers();
       stopIntroAudio(0);
     };
-  }, [scheduleIntroTimeline, clearIntroTimers, playIntroAudio, stopIntroAudio]);
+  }, [activeStyle, startIntroForStyle, clearIntroTimers, stopIntroAudio]);
 
   const handleToggleSound = useCallback(() => {
     setSoundMuted((prev) => {
@@ -501,6 +549,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       revealStageRef.current.style.maskImage = "";
       revealStageRef.current.style.webkitMaskImage = "";
     }
+    setSwallowPhase("gliding");
     setEmblemReady(true);
     setTitleReady(true);
     setActionReady(true);
@@ -508,21 +557,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
   };
 
   const handleReplayIntro = () => {
-    clearIntroTimers();
-    if (completeTimerRef.current !== null) {
-      window.clearTimeout(completeTimerRef.current);
-      completeTimerRef.current = null;
-    }
-    setSubmitting(false);
-    setShowBgPicker(false);
-    setShowSkip(false);
-    setEmblemReady(false);
-    setTitleReady(false);
-    setActionReady(false);
-    setStage("intro");
-    canvasRef.current?.replay();
-    scheduleIntroTimeline();
-    playIntroAudio();
+    startIntroForStyle(activeStyle);
   };
 
   // Esc shortcut to exit preview mode at any stage
@@ -571,29 +606,43 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
     confirmPassword.length > 0 && password !== confirmPassword;
 
   const canSubmit = previewMode
-    ? !submitting
+    ? true
     : username.trim().length >= 2 &&
       password.length >= 6 &&
-      password === confirmPassword &&
-      !submitting;
+      password === confirmPassword;
 
   const triggerError = (msg: string) => {
     setError(msg);
     setShakeKey((k) => k + 1);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const finishOnboarding = useCallback(
+    (finalAuth?: AuthStatus | null, recoveryCodes?: string[]) => {
+      stopIntroAudio(80);
+      setShowBgPicker(false);
+      if (previewMode) {
+        onExitPreview?.();
+      } else if (finalAuth) {
+        onCompleted(finalAuth, recoveryCodes);
+      }
+    },
+    [previewMode, onExitPreview, onCompleted, stopIntroAudio]
+  );
+
+  /** Form submit handler for Step 1 (Clear tint=0 lg pull GlassButton) */
+  const handleCreateAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingSetup) return;
     setError("");
 
     if (previewMode) {
-      setSubmitting(true);
-      setCreatedUser(username.trim() || previewUsername?.trim() || "管理员");
+      setSubmittingSetup(true);
+      const displayName = username.trim() || previewUsername?.trim() || "管理员";
+      await new Promise((resolve) => window.setTimeout(resolve, 220));
+      setCreatedUser(displayName);
       setShowBgPicker(false);
-      setStage("complete");
-      completeTimerRef.current = window.setTimeout(() => {
-        onExitPreview?.();
-      }, 1450);
+      setSubmittingSetup(false);
+      setStage("totp");
       return;
     }
 
@@ -611,7 +660,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       return;
     }
 
-    setSubmitting(true);
+    setSubmittingSetup(true);
     try {
       saveAccountBg(bgId);
       const authStatus = await api.setupInitialAdmin(
@@ -621,15 +670,57 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
         docCode.trim() || undefined
       );
       setCreatedUser(authStatus.username);
+      setCreatedAuth(authStatus);
       setShowBgPicker(false);
-      setStage("complete");
-      completeTimerRef.current = window.setTimeout(() => {
-        onCompleted(authStatus);
-      }, 1250);
+      setStage("totp");
     } catch (err) {
-      triggerError(String(err));
-      setSubmitting(false);
+      triggerError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmittingSetup(false);
     }
+  };
+
+  const inputFieldCls = isSwallow
+    ? "precision-field w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl bg-zinc-900/[0.045] hover:bg-zinc-900/[0.06] focus:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.08] dark:focus:bg-white/[0.1] border border-zinc-900/[0.12] dark:border-white/[0.14] text-zinc-950 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-500"
+    : "precision-field w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl bg-zinc-100/75 hover:bg-zinc-100/45 focus:bg-white border border-zinc-300/90 text-zinc-950 placeholder-zinc-400 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)]";
+
+  const renderCardShell = (content: React.ReactNode) => {
+    if (isSwallow) {
+      return (
+        <div
+          key={shakeKey}
+          className={cn(shakeKey > 0 && error && "animate-shake")}
+        >
+          <GlassCard
+            material="clear"
+            blur={14}
+            tint={0.82}
+            className="w-full overflow-hidden"
+          >
+            <div className="relative z-10 p-7">{content}</div>
+          </GlassCard>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={shakeKey}
+        className={cn(
+          "p-2 rounded-[30px] bg-white/35 backdrop-blur-2xl border border-white/65 shadow-[0_32px_80px_-12px_rgba(9,9,11,0.45),0_12px_28px_-8px_rgba(9,9,11,0.22),0_0_0_1px_rgba(9,9,11,0.08)]",
+          shakeKey > 0 && error && "animate-shake"
+        )}
+      >
+        <div className="relative rounded-[22px] bg-white border border-zinc-900/[0.08] shadow-[0_4px_16px_rgba(9,9,11,0.08)] overflow-hidden">
+          <BorderBeam
+            duration={9}
+            colorFrom={activeAccent.from}
+            colorTo={activeAccent.to}
+          />
+          <div className="relative z-10 p-7">{content}</div>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -638,19 +729,28 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0, scale: 1.02, filter: "blur(10px)" }}
       transition={{ duration: previewMode ? 0.35 : 0.5, ease: EASE_PRECISION }}
-      className="fixed inset-0 z-[120] bg-black text-zinc-900 overflow-hidden select-none flex items-center justify-center p-6"
+      className={cn(
+        "fixed inset-0 z-[120] overflow-hidden select-none flex items-center justify-center p-6",
+        isSwallow
+          ? "bg-[#f4f5f7] dark:bg-[#090a0d] text-zinc-900 dark:text-zinc-100"
+          : "bg-black text-zinc-900"
+      )}
     >
-      {/* 1:1 Netflix Intro -> Autonomous 21st.dev Silk Background */}
-      <OpticalStartupCanvas
-        ref={canvasRef}
-        phase={stage}
-        paletteId={bgId}
-        revealTargetRef={revealStageRef}
-      />
+      {/* Active Startup Backdrop */}
+      {isSwallow ? (
+        <SwallowBackdrop phase={stage} swallowPhase={swallowPhase} />
+      ) : (
+        <OpticalStartupCanvas
+          ref={canvasRef}
+          phase={stage}
+          paletteId={bgId}
+          revealTargetRef={revealStageRef}
+        />
+      )}
 
-      {/* Subtle depth-of-field scrim during account setup so the form pops cleanly */}
+      {/* Subtle depth-of-field scrim during account setup in optical mode */}
       <AnimatePresence>
-        {stage === "setup" && (
+        {!isSwallow && (stage === "setup" || stage === "totp") && (
           <motion.div
             key="setup-scrim"
             aria-hidden="true"
@@ -663,10 +763,59 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Top-Right Sound / Skip / Replay & Preview Exit Pills (clear of macOS top drag strip) */}
+      {/* Top-Right Controls (clear of macOS top drag strip) */}
       <div className="fixed top-[max(1.5rem,calc(var(--titlebar-safe-top,0px)+0.75rem))] right-7 z-30 flex items-center gap-2">
-        {(stage === "intro" && showSkip) ||
-        ((stage === "welcome" || stage === "setup") && actionReady) ? (
+        {/* Preview-mode animation switcher */}
+        {previewMode && (
+          <div
+            className={cn(
+              "inline-flex items-center p-0.5 rounded-full backdrop-blur-md border text-[11px] font-medium",
+              !isSwallow && stage === "intro"
+                ? "bg-black/65 border-white/20 text-white"
+                : isSwallow
+                  ? "bg-white/75 dark:bg-white/[0.08] border-zinc-900/10 dark:border-white/15 text-zinc-700 dark:text-zinc-200 shadow-tactile"
+                  : "bg-white/85 border-white/70 text-zinc-700 shadow-tactile"
+            )}
+          >
+            {(
+              [
+                ["swallow", "简约灵燕"],
+                ["optical", "极光织绸"],
+              ] as const
+            ).map(([styleId, label]) => {
+              const selected = activeStyle === styleId;
+              return (
+                <button
+                  key={styleId}
+                  type="button"
+                  onClick={() => {
+                    if (activeStyle === styleId) {
+                      startIntroForStyle(styleId);
+                    } else {
+                      setActiveStyle(styleId);
+                    }
+                  }}
+                  className={cn(
+                    "px-2.5 py-1 rounded-full transition-colors cursor-pointer",
+                    selected
+                      ? !isSwallow && stage === "intro"
+                        ? "bg-white text-zinc-950"
+                        : "bg-zinc-900 text-white dark:bg-white dark:text-zinc-950"
+                      : "hover:opacity-100 opacity-75"
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Sound toggle (Optical style only) */}
+        {!isSwallow &&
+        ((stage === "intro" && showSkip) ||
+          ((stage === "welcome" || stage === "setup" || stage === "totp") &&
+            actionReady)) ? (
           <motion.button
             type="button"
             initial={{ opacity: 0 }}
@@ -678,7 +827,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
             title={soundMuted ? "开启开场音效" : "静音开场音效"}
             aria-label={soundMuted ? "开启开场音效" : "静音开场音效"}
             className={cn(
-              "inline-flex items-center justify-center h-7 w-7 rounded-full backdrop-blur-md transition-colors cursor-pointer",
+              "inline-flex items-center justify-center h-8 w-8 rounded-full backdrop-blur-md transition-colors cursor-pointer",
               stage === "intro"
                 ? "bg-black/65 border border-white/20 text-white hover:bg-black/85"
                 : "bg-white/85 border border-white/70 shadow-tactile text-zinc-800 hover:bg-white hover:text-zinc-950"
@@ -694,223 +843,238 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
 
         <AnimatePresence mode="wait">
           {stage === "intro" && showSkip ? (
-            <motion.button
+            <motion.div
               key="skip-btn"
-              type="button"
               initial={{ opacity: 0 }}
-              animate={{ opacity: 0.85 }}
-              whileHover={{ opacity: 1 }}
+              animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.25 }}
-              onClick={handleSkipIntro}
-              className="px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/20 text-xs font-medium text-white hover:bg-black/80 transition-colors cursor-pointer"
             >
-              跳过
-            </motion.button>
-          ) : (stage === "welcome" || stage === "setup") && actionReady ? (
-            <motion.button
+              <GlassButton
+                material="clear"
+                size="sm"
+                onClick={handleSkipIntro}
+                className={cn(
+                  !isSwallow && "text-white",
+                  "text-xs font-medium"
+                )}
+              >
+                跳过
+              </GlassButton>
+            </motion.div>
+          ) : (stage === "welcome" || stage === "setup" || stage === "totp") &&
+            actionReady ? (
+            <motion.div
               key="replay-btn"
-              type="button"
               initial={{ opacity: 0 }}
-              animate={{ opacity: 0.9 }}
-              whileHover={{ opacity: 1 }}
+              animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.3 }}
-              onClick={handleReplayIntro}
-              title="重播开场动画"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/85 backdrop-blur-md border border-white/70 shadow-tactile text-[11.5px] font-medium text-zinc-800 hover:bg-white hover:text-zinc-950 transition-colors cursor-pointer"
             >
-              <RotateCcw className="h-3 w-3" />
-              <span>重播开场</span>
-            </motion.button>
+              <GlassButton
+                material="clear"
+                size="sm"
+                icon={<RotateCcw />}
+                iconPosition="start"
+                onClick={handleReplayIntro}
+                title="重播开场动画"
+                className="text-xs font-medium"
+              >
+                重播开场
+              </GlassButton>
+            </motion.div>
           ) : null}
         </AnimatePresence>
 
         {previewMode && onExitPreview && (
-          <motion.button
-            type="button"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 0.92 }}
-            whileHover={{ opacity: 1 }}
-            whileTap={TAP_SCALE_SUBTLE}
-            transition={{ duration: 0.25 }}
+          <GlassButton
+            material="clear"
+            size="sm"
+            icon={<X />}
+            iconPosition="start"
             onClick={() => {
               stopIntroAudio(100);
               onExitPreview();
             }}
             title="退出预览 (Esc)"
             className={cn(
-              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full backdrop-blur-md text-[11.5px] font-medium transition-colors cursor-pointer",
-              stage === "intro"
-                ? "bg-black/65 border border-white/20 text-white hover:bg-black/85"
-                : "bg-white/85 border border-white/70 shadow-tactile text-zinc-800 hover:bg-white hover:text-zinc-950"
+              !isSwallow && stage === "intro" && "text-white",
+              "text-xs font-medium"
             )}
           >
-            <X className="h-3 w-3" />
-            <span>退出预览</span>
-          </motion.button>
+            退出预览
+          </GlassButton>
         )}
       </div>
 
-      {/* Bottom-Left Subtle Preview Notice Pill (clear of macOS top-left traffic lights) */}
+      {/* Bottom-Left Subtle Preview Notice Pill */}
       <AnimatePresence>
-        {previewMode && (stage === "welcome" || stage === "setup") && actionReady && (
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 8 }}
-            transition={{ duration: 0.45, ease: EASE_PRECISION }}
-            className="fixed bottom-6 left-7 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/85 backdrop-blur-xl border border-white/75 shadow-[0_8px_28px_-6px_rgba(15,23,42,0.2)] text-[11px] font-medium text-zinc-700"
-          >
-            <Sparkles className="h-3 w-3 text-violet-500 shrink-0" />
-            <span>预览模式 · 仅演示动画，不修改数据</span>
-          </motion.div>
-        )}
+        {previewMode &&
+          (stage === "welcome" || stage === "setup" || stage === "totp") &&
+          actionReady && (
+            <motion.div
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.45, ease: EASE_PRECISION }}
+              className={cn(
+                "fixed bottom-6 left-7 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full backdrop-blur-xl border text-[11px] font-medium",
+                isSwallow
+                  ? "bg-white/80 dark:bg-white/[0.08] border-zinc-900/10 dark:border-white/15 text-zinc-700 dark:text-zinc-200 shadow-tactile"
+                  : "bg-white/85 border-white/75 shadow-[0_8px_28px_-6px_rgba(15,23,42,0.2)] text-zinc-700"
+              )}
+            >
+              <Sparkles className="h-3 w-3 text-zinc-500 dark:text-zinc-300 shrink-0" />
+              <span>预览模式 · 仅演示动画与引导流程，不修改数据</span>
+            </motion.div>
+          )}
       </AnimatePresence>
 
-      {/* Bottom-Right Interactive Background Switcher Pill & 12-Color Popover (matching Account Cover UI!) */}
+      {/* Bottom-Right 12-Color Fluid Background Switcher (Optical style only) */}
       <AnimatePresence>
-        {(stage === "welcome" || stage === "setup") && actionReady && (
-          <motion.div
-            ref={pickerWrapRef}
-            data-bg-dock="true"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 8 }}
-            transition={{ duration: 0.45, ease: EASE_PRECISION }}
-            className="fixed bottom-6 right-7 z-30 flex flex-col items-end"
-          >
-            {/* Expandable 12-Palette Popover */}
-            <AnimatePresence>
-              {showBgPicker && (
-                <motion.div
-                  {...POPOVER_MOTION}
-                  className="mb-2.5 w-[296px] p-3.5 rounded-2xl bg-white/92 backdrop-blur-2xl border border-white/80 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.28)]"
-                >
-                  <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-zinc-200/75">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800">
-                      <Palette className="h-3.5 w-3.5 text-pink-500" />
-                      <span>流体背景色</span>
-                      <span className="text-[11px] font-normal text-zinc-500">
-                        · {activePresetName}
-                      </span>
+        {!isSwallow &&
+          (stage === "welcome" || stage === "setup" || stage === "totp") &&
+          actionReady && (
+            <motion.div
+              ref={pickerWrapRef}
+              data-bg-dock="true"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.45, ease: EASE_PRECISION }}
+              className="fixed bottom-6 right-7 z-30 flex flex-col items-end"
+            >
+              <AnimatePresence>
+                {showBgPicker && (
+                  <motion.div
+                    {...POPOVER_MOTION}
+                    className="mb-2.5 w-[296px] p-3.5 rounded-2xl bg-white/92 backdrop-blur-2xl border border-white/80 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.28)]"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-zinc-200/75">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800">
+                        <Palette className="h-3.5 w-3.5 text-pink-500" />
+                        <span>流体背景色</span>
+                        <span className="text-[11px] font-normal text-zinc-500">
+                          · {activePresetName}
+                        </span>
+                      </div>
+                      <motion.button
+                        type="button"
+                        whileTap={TAP_SCALE}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => {
+                          const pool = GRAIN_MESH_PRESETS.filter(
+                            (p) => p.id !== bgId
+                          );
+                          const pick =
+                            pool[Math.floor(Math.random() * pool.length)];
+                          if (pick) handleSelectBg(pick.id);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-900/[0.06] transition-colors cursor-pointer"
+                      >
+                        <Shuffle className="h-3 w-3" />
+                        <span>随机</span>
+                      </motion.button>
                     </div>
-                    <motion.button
-                      type="button"
-                      whileTap={TAP_SCALE}
-                      transition={SPRING_SNAPPY}
-                      onClick={() => {
-                        const pool = GRAIN_MESH_PRESETS.filter(
-                          (p) => p.id !== bgId
-                        );
-                        const pick =
-                          pool[Math.floor(Math.random() * pool.length)];
-                        if (pick) handleSelectBg(pick.id);
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-900/[0.06] transition-colors cursor-pointer"
-                    >
-                      <Shuffle className="h-3 w-3" />
-                      <span>随机</span>
-                    </motion.button>
-                  </div>
 
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {GRAIN_MESH_PRESETS.map((preset) => {
-                      const active = bgId === preset.id;
-                      return (
-                        <motion.button
-                          key={preset.id}
-                          type="button"
-                          whileHover={{ y: -1.5, scale: 1.03 }}
-                          whileTap={{ scale: 0.95 }}
-                          transition={SPRING_SNAPPY}
-                          onClick={() => handleSelectBg(preset.id)}
-                          className="group relative flex flex-col items-center gap-1 p-1.5 rounded-xl hover:bg-zinc-900/[0.045] transition-colors focus:outline-none cursor-pointer"
-                        >
-                          <div className="relative h-8 w-8 rounded-full p-[2px]">
-                            {active && (
-                              <motion.span
-                                layoutId="onboarding-bg-active-ring"
-                                transition={SPRING_SNAPPY}
-                                className="absolute inset-0 rounded-full ring-2 ring-zinc-900"
-                              />
-                            )}
-                            <span
-                              data-av={preset.id}
-                              className="relative flex h-full w-full rounded-full items-center justify-center shadow-sm"
-                            >
-                              {active && (
-                                <Check className="h-3.5 w-3.5 text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)] stroke-[2.6]" />
-                              )}
-                            </span>
-                          </div>
-                          <span
-                            className={cn(
-                              "text-[10px] leading-none truncate max-w-full",
-                              active
-                                ? "font-semibold text-zinc-950"
-                                : "text-zinc-600"
-                            )}
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {GRAIN_MESH_PRESETS.map((preset) => {
+                        const active = bgId === preset.id;
+                        return (
+                          <motion.button
+                            key={preset.id}
+                            type="button"
+                            whileHover={{ y: -1.5, scale: 1.03 }}
+                            whileTap={{ scale: 0.95 }}
+                            transition={SPRING_SNAPPY}
+                            onClick={() => handleSelectBg(preset.id)}
+                            className="group relative flex flex-col items-center gap-1 p-1.5 rounded-xl hover:bg-zinc-900/[0.045] transition-colors focus:outline-none cursor-pointer"
                           >
-                            {preset.name}
-                          </span>
-                        </motion.button>
-                      );
-                    })}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* Quick Grainy-Orb Switcher Pill (1:1 match with Account Cover Pill!) */}
-            <div className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1.5 rounded-full bg-white/88 backdrop-blur-xl border border-white/75 shadow-[0_8px_28px_-6px_rgba(15,23,42,0.22)]">
-              <div className="flex items-center -space-x-1.5">
-                {ONBOARDING_QUICK_IDS.map((presetId) => {
-                  const active = bgId === presetId;
-                  const meta = GRAIN_MESH_PRESETS.find((p) => p.id === presetId);
-                  return (
-                    <motion.button
-                      key={presetId}
-                      type="button"
-                      whileHover={{ scale: 1.18, zIndex: 20 }}
-                      whileTap={{ scale: 0.92 }}
-                      transition={SPRING_SNAPPY}
-                      onClick={() => handleSelectBg(presetId)}
-                      title={meta ? `切换背景：${meta.name}` : "切换背景"}
-                      aria-label={meta ? `切换背景：${meta.name}` : "切换背景"}
-                      className={cn(
-                        "relative h-5 w-5 rounded-full p-[1.5px] bg-white shadow-sm focus:outline-none cursor-pointer",
-                        active && "ring-2 ring-zinc-900 z-10"
-                      )}
-                    >
-                      <span
-                        data-av={presetId}
-                        className="block h-full w-full rounded-full"
-                      />
-                    </motion.button>
-                  );
-                })}
-              </div>
-
-              <motion.button
-                type="button"
-                whileTap={TAP_SCALE_SUBTLE}
-                transition={SPRING_SNAPPY}
-                onClick={() => setShowBgPicker((v) => !v)}
-                className={cn(
-                  "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer",
-                  showBgPicker
-                    ? "bg-zinc-900 text-white"
-                    : "bg-zinc-900/90 text-white hover:bg-zinc-950"
+                            <div className="relative h-8 w-8 rounded-full p-[2px]">
+                              {active && (
+                                <motion.span
+                                  layoutId="onboarding-bg-active-ring"
+                                  transition={SPRING_SNAPPY}
+                                  className="absolute inset-0 rounded-full ring-2 ring-zinc-900"
+                                />
+                              )}
+                              <span
+                                data-av={preset.id}
+                                className="relative flex h-full w-full rounded-full items-center justify-center shadow-sm"
+                              >
+                                {active && (
+                                  <Check className="h-3.5 w-3.5 text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.45)] stroke-[2.6]" />
+                                )}
+                              </span>
+                            </div>
+                            <span
+                              className={cn(
+                                "text-[10px] leading-none truncate max-w-full",
+                                active
+                                  ? "font-semibold text-zinc-950"
+                                  : "text-zinc-600"
+                              )}
+                            >
+                              {preset.name}
+                            </span>
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+                  </motion.div>
                 )}
-                title="展开全部 12 款流体背景颜色"
-              >
-                <Palette className="h-3 w-3" />
-                <span>背景</span>
-              </motion.button>
-            </div>
-          </motion.div>
-        )}
+              </AnimatePresence>
+
+              <div className="inline-flex items-center gap-2 pl-2 pr-1.5 py-1.5 rounded-full bg-white/88 backdrop-blur-xl border border-white/75 shadow-[0_8px_28px_-6px_rgba(15,23,42,0.22)]">
+                <div className="flex items-center -space-x-1.5">
+                  {ONBOARDING_QUICK_IDS.map((presetId) => {
+                    const active = bgId === presetId;
+                    const meta = GRAIN_MESH_PRESETS.find(
+                      (p) => p.id === presetId
+                    );
+                    return (
+                      <motion.button
+                        key={presetId}
+                        type="button"
+                        whileHover={{ scale: 1.18, zIndex: 20 }}
+                        whileTap={{ scale: 0.92 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => handleSelectBg(presetId)}
+                        title={meta ? `切换背景：${meta.name}` : "切换背景"}
+                        aria-label={meta ? `切换背景：${meta.name}` : "切换背景"}
+                        className={cn(
+                          "relative h-5 w-5 rounded-full p-[1.5px] bg-white shadow-sm focus:outline-none cursor-pointer",
+                          active && "ring-2 ring-zinc-900 z-10"
+                        )}
+                      >
+                        <span
+                          data-av={presetId}
+                          className="block h-full w-full rounded-full"
+                        />
+                      </motion.button>
+                    );
+                  })}
+                </div>
+
+                <motion.button
+                  type="button"
+                  whileTap={TAP_SCALE_SUBTLE}
+                  transition={SPRING_SNAPPY}
+                  onClick={() => setShowBgPicker((v) => !v)}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer",
+                    showBgPicker
+                      ? "bg-zinc-900 text-white"
+                      : "bg-zinc-900/90 text-white hover:bg-zinc-950"
+                  )}
+                  title="展开全部 12 款流体背景颜色"
+                >
+                  <Palette className="h-3 w-3" />
+                  <span>背景</span>
+                </motion.button>
+              </div>
+            </motion.div>
+          )}
       </AnimatePresence>
 
       {/* Main Centered Stage */}
@@ -920,28 +1084,47 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       >
         <AnimatePresence mode="wait">
           {stage === "intro" || stage === "welcome" ? (
-            /* --- CLEAN WELCOME STAGE OVER FLUID MESH --- */
+            /* --- WELCOME STAGE --- */
             <motion.div
-              key="minimal-welcome"
+              key={`welcome-${activeStyle}`}
               initial={{ opacity: 1 }}
               exit={{ opacity: 0, y: -16, scale: 0.98, filter: "blur(8px)" }}
               transition={SPRING_SMOOTH}
               className="relative flex flex-col items-center text-center w-full"
             >
               <div className="relative z-10 flex flex-col items-center px-8 py-9">
-                <motion.div
-                  initial={{ y: 74 }}
-                  animate={{ y: titleReady ? 0 : 74 }}
-                  transition={SPRING_GENTLE}
-                >
-                  <LuminousEmblem
-                    revealed={emblemReady}
-                    accentFrom={activeAccent.from}
-                    accentTo={activeAccent.to}
-                  />
-                </motion.div>
+                {isSwallow ? (
+                  <motion.div
+                    key={swallowPlayKey}
+                    initial={{ y: 74, rotate: 0, x: 0 }}
+                    animate={
+                      swallowPhase === "gliding"
+                        ? { y: 0, rotate: [0, -6.5, 1.2, 0], x: [0, 8, -1.5, 0] }
+                        : { y: 74, rotate: 0, x: 0 }
+                    }
+                    transition={{
+                      y: { duration: 0.92, ease: EASE_PRECISION },
+                      rotate: { duration: 0.96, ease: EASE_PRECISION },
+                      x: { duration: 0.96, ease: EASE_PRECISION },
+                    }}
+                  >
+                    <SwallowLogoMark phase={swallowPhase} />
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    initial={{ y: 74 }}
+                    animate={{ y: titleReady ? 0 : 74 }}
+                    transition={SPRING_GENTLE}
+                  >
+                    <LuminousEmblem
+                      revealed={emblemReady}
+                      accentFrom={activeAccent.from}
+                      accentTo={activeAccent.to}
+                    />
+                  </motion.div>
+                )}
 
-                <div className="h-[172px] flex flex-col items-center justify-start pt-6">
+                <div className="h-[180px] flex flex-col items-center justify-start pt-6">
                   {titleReady && (
                     <>
                       <BlurText
@@ -951,9 +1134,11 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                         stagger={0.028}
                         className={cn(
                           "text-[26px] sm:text-[30px] font-semibold tracking-tight leading-snug transition-colors duration-300",
-                          isLightMesh
-                            ? "text-zinc-900"
-                            : "text-white drop-shadow-[0_2px_16px_rgba(15,23,42,0.22)]"
+                          isSwallow
+                            ? "text-zinc-950 dark:text-zinc-50"
+                            : isLightMesh
+                              ? "text-zinc-900"
+                              : "text-white drop-shadow-[0_2px_16px_rgba(15,23,42,0.22)]"
                         )}
                       />
 
@@ -967,9 +1152,11 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                         }}
                         className={cn(
                           "mt-1.5 text-[12.5px] tracking-wide transition-colors duration-300",
-                          isLightMesh
-                            ? "text-zinc-700"
-                            : "text-white/85 drop-shadow-[0_1px_8px_rgba(15,23,42,0.18)]"
+                          isSwallow
+                            ? "text-zinc-500 dark:text-zinc-400"
+                            : isLightMesh
+                              ? "text-zinc-700"
+                              : "text-white/85 drop-shadow-[0_1px_8px_rgba(15,23,42,0.18)]"
                         )}
                       >
                         仪器量具与尺寸检具全生命周期校准溯源
@@ -981,27 +1168,24 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                     {actionReady && (
                       <motion.div
                         key="welcome-cta"
-                        initial={{ opacity: 0, y: 12, filter: "blur(6px)" }}
-                        animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-                        transition={{ duration: 0.58, ease: EASE_PRECISION }}
-                        className="mt-6"
+                        initial={{ opacity: 0, y: 12 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.55, ease: EASE_PRECISION }}
+                        className="mt-7"
                       >
-                        <motion.button
-                          type="button"
-                          whileHover={{ y: -1.5, scale: 1.015 }}
-                          whileTap={TAP_SCALE}
-                          transition={SPRING_SNAPPY}
-                          onClick={() => setStage("setup")}
-                          className={cn(
-                            "btn-sheen group inline-flex items-center gap-2.5 pl-6 pr-5 py-2.5 rounded-full text-[13.5px] font-semibold shadow-[0_12px_28px_-6px_rgba(15,23,42,0.26)] transition-colors cursor-pointer",
-                            isLightMesh
-                              ? "bg-zinc-900 hover:bg-zinc-800 text-white"
-                              : "bg-white hover:bg-zinc-50 text-zinc-950"
-                          )}
+                        {/* Liquid Glass Button (clear glass bends the page behind it) */}
+                        <GlassButton
+                          material="clear"
+                          size="lg"
+                          tint={isSwallow ? 0.35 : 0.48}
+                          icon={<ArrowRight />}
+                          onClick={() => {
+                            setStage("setup");
+                          }}
+                          className="px-7 text-[14px]"
                         >
-                          <span>开始使用</span>
-                          <ArrowRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
-                        </motion.button>
+                          开始使用
+                        </GlassButton>
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -1009,356 +1193,453 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
               </div>
             </motion.div>
           ) : stage === "setup" ? (
-            /* --- ELEVATED DOUBLE-BEZEL SOLID PORCELAIN ACCOUNT SETUP CARD --- */
+            /* --- ACCOUNT SETUP CARD --- */
             <motion.div
               key="setup-card-stage"
-              initial={{ opacity: 0, y: 20, scale: 0.98, filter: "blur(8px)" }}
-              animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)" }}
-              exit={{ opacity: 0, scale: 0.97, filter: "blur(6px)" }}
+              initial={{ opacity: 0, y: 20, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.97 }}
               transition={SPRING_SMOOTH}
               className="w-full max-w-[448px]"
             >
-              {/* Outer translucent frosted crystal rim */}
-              <div
-                key={shakeKey}
-                className={cn(
-                  "p-2 rounded-[30px] bg-white/35 backdrop-blur-2xl border border-white/65 shadow-[0_32px_80px_-12px_rgba(9,9,11,0.45),0_12px_28px_-8px_rgba(9,9,11,0.22),0_0_0_1px_rgba(9,9,11,0.08)]",
-                  shakeKey > 0 && error && "animate-shake"
-                )}
-              >
-                {/* Inner 100% solid pure-white card (zero background color bleed) */}
-                <div className="relative rounded-[22px] bg-white border border-zinc-900/[0.08] shadow-[0_4px_16px_rgba(9,9,11,0.08)] overflow-hidden">
-                  <BorderBeam
-                    duration={9}
-                    colorFrom={activeAccent.from}
-                    colorTo={activeAccent.to}
-                  />
-
-                  <form
-                    onSubmit={handleSubmit}
-                    className="relative z-10 p-7 space-y-4"
+              {renderCardShell(
+                <form
+                  onSubmit={handleCreateAccountSubmit}
+                  className="space-y-4"
+                >
+                  <div
+                    className={cn(
+                      "flex items-center justify-between gap-3 pb-3 border-b",
+                      isSwallow
+                        ? "border-zinc-900/[0.08] dark:border-white/[0.1]"
+                        : "border-zinc-100"
+                    )}
                   >
-                    <div className="flex items-center justify-between gap-3 pb-3 border-b border-zinc-100">
-                      <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3">
+                      {isSwallow ? (
+                        <SwallowLogoMark phase="gliding" compact />
+                      ) : (
                         <LuminousEmblem
                           revealed
                           compact
                           accentFrom={activeAccent.from}
                           accentTo={activeAccent.to}
                         />
-                        <div>
-                          <h2 className="text-[16.5px] font-semibold text-zinc-950 tracking-tight">
-                            创建管理员账号
-                          </h2>
-                          <p className="text-[11.5px] text-zinc-500 mt-0.5">
-                            {previewMode
-                              ? "预览模式 · 不会保存账号或修改本地数据"
-                              : "配置本地台账管理权限与表单标识"}
-                          </p>
-                        </div>
+                      )}
+                      <div>
+                        <h2
+                          className={cn(
+                            "text-[16.5px] font-semibold tracking-tight",
+                            isSwallow
+                              ? "text-zinc-950 dark:text-white"
+                              : "text-zinc-950"
+                          )}
+                        >
+                          创建管理员账号
+                        </h2>
+                        <p
+                          className={cn(
+                            "text-[11.5px] mt-0.5",
+                            isSwallow
+                              ? "text-zinc-500 dark:text-zinc-400"
+                              : "text-zinc-500"
+                          )}
+                        >
+                          {previewMode
+                            ? "预览模式 · 不会保存账号或修改本地数据"
+                            : "配置本地台账管理权限与表单标识"}
+                        </p>
                       </div>
+                    </div>
 
-                      <motion.button
-                        type="button"
-                        whileTap={TAP_SCALE}
-                        onClick={() => setStage("welcome")}
-                        className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-                        title="返回"
+                    <motion.button
+                      type="button"
+                      whileTap={TAP_SCALE}
+                      onClick={() => setStage("welcome")}
+                      className={cn(
+                        "p-1.5 rounded-lg transition cursor-pointer",
+                        isSwallow
+                          ? "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.08]"
+                          : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                      )}
+                      title="返回"
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                    </motion.button>
+                  </div>
+
+                  {/* Username */}
+                  <div className="space-y-1.5">
+                    <label
+                      className={cn(
+                        "block text-xs font-semibold",
+                        isSwallow
+                          ? "text-zinc-800 dark:text-zinc-200"
+                          : "text-zinc-800"
+                      )}
+                    >
+                      用户名
+                    </label>
+                    <div className="relative">
+                      <User
+                        className={cn(
+                          "h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-150",
+                          focusedField === "username"
+                            ? isSwallow
+                              ? "text-zinc-950 dark:text-white"
+                              : "text-zinc-950"
+                            : "text-zinc-400"
+                        )}
+                      />
+                      <input
+                        ref={usernameRef}
+                        type="text"
+                        required={!previewMode}
+                        minLength={previewMode ? undefined : 2}
+                        maxLength={32}
+                        autoComplete="username"
+                        value={username}
+                        onFocus={() => setFocusedField("username")}
+                        onBlur={() => setFocusedField(null)}
+                        onChange={(e) => {
+                          setUsername(e.target.value);
+                          setError("");
+                        }}
+                        placeholder="2–32 个字符"
+                        className={inputFieldCls}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Password */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label
+                        className={cn(
+                          "font-semibold",
+                          isSwallow
+                            ? "text-zinc-800 dark:text-zinc-200"
+                            : "text-zinc-800"
+                        )}
                       >
-                        <ArrowLeft className="h-4 w-4" />
-                      </motion.button>
-                    </div>
-
-                    {/* Username */}
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-semibold text-zinc-800">
-                        用户名
+                        密码
                       </label>
-                      <div className="relative">
-                        <User
-                          className={cn(
-                            "h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-150",
-                            focusedField === "username"
-                              ? "text-zinc-950"
-                              : "text-zinc-500"
-                          )}
-                        />
-                        <input
-                          ref={usernameRef}
-                          type="text"
-                          required={!previewMode}
-                          minLength={previewMode ? undefined : 2}
-                          maxLength={32}
-                          autoComplete="username"
-                          value={username}
-                          onFocus={() => setFocusedField("username")}
-                          onBlur={() => setFocusedField(null)}
-                          onChange={(e) => {
-                            setUsername(e.target.value);
-                            setError("");
-                          }}
-                          placeholder="2–32 个字符"
-                          className="precision-field w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl bg-zinc-100/75 hover:bg-zinc-100/45 focus:bg-white border border-zinc-300/90 text-zinc-950 placeholder-zinc-400 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)]"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Password */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <label className="font-semibold text-zinc-800">
-                          密码
-                        </label>
-                        <AnimatePresence mode="wait">
-                          {password.length > 0 && (
-                            <motion.span
-                              key={strength.label}
-                              initial={{ opacity: 0, y: -3 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, y: 3 }}
-                              transition={{ duration: 0.16 }}
-                              className={cn(
-                                "text-[11px] font-semibold",
-                                strength.textColor
-                              )}
-                            >
-                              {strength.label}
-                            </motion.span>
-                          )}
-                        </AnimatePresence>
-                      </div>
-                      <div className="relative">
-                        <Lock
-                          className={cn(
-                            "h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-150",
-                            focusedField === "password"
-                              ? "text-zinc-950"
-                              : "text-zinc-500"
-                          )}
-                        />
-                        <input
-                          type={showPassword ? "text" : "password"}
-                          required={!previewMode}
-                          minLength={previewMode ? undefined : 6}
-                          autoComplete="new-password"
-                          value={password}
-                          onFocus={() => setFocusedField("password")}
-                          onBlur={() => setFocusedField(null)}
-                          onChange={(e) => {
-                            setPassword(e.target.value);
-                            setError("");
-                          }}
-                          placeholder="至少 6 位"
-                          className="precision-field w-full pl-10 pr-10 py-2.5 text-sm rounded-xl bg-zinc-100/75 hover:bg-zinc-100/45 focus:bg-white border border-zinc-300/90 text-zinc-950 placeholder-zinc-400 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((v) => !v)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-900 transition p-0.5 rounded-md"
-                          tabIndex={-1}
-                          aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                        >
-                          {showPassword ? (
-                            <EyeOff className="h-4 w-4" />
-                          ) : (
-                            <Eye className="h-4 w-4" />
-                          )}
-                        </button>
-                      </div>
-
-                      <div className="grid grid-cols-4 gap-1.5 pt-1">
-                        {[1, 2, 3, 4].map((seg) => (
-                          <div
-                            key={seg}
-                            className="h-1.5 rounded-full bg-zinc-200/90 overflow-hidden"
+                      <AnimatePresence mode="wait">
+                        {password.length > 0 && (
+                          <motion.span
+                            key={strength.label}
+                            initial={{ opacity: 0, y: -3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: 3 }}
+                            transition={{ duration: 0.16 }}
+                            className={cn(
+                              "text-[11px] font-semibold",
+                              strength.textColor
+                            )}
                           >
-                            <motion.div
-                              initial={false}
-                              animate={{
-                                scaleX:
-                                  password.length > 0 && seg <= strength.score
-                                    ? 1
-                                    : 0,
-                              }}
-                              transition={SPRING_SNAPPY}
-                              style={{ originX: 0 }}
-                              className={cn(
-                                "h-full w-full rounded-full transition-colors duration-200",
-                                strength.barColor
-                              )}
-                            />
-                          </div>
-                        ))}
-                      </div>
+                            {strength.label}
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
                     </div>
-
-                    {/* Confirm Password */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <label className="font-semibold text-zinc-800">
-                          确认密码
-                        </label>
-                        <AnimatePresence mode="wait">
-                          {passwordsMatch ? (
-                            <motion.span
-                              key="match"
-                              initial={{ opacity: 0, scale: 0.9 }}
-                              animate={{ opacity: 1, scale: 1 }}
-                              exit={{ opacity: 0, scale: 0.9 }}
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600"
-                            >
-                              <Check className="h-3 w-3" />
-                              一致
-                            </motion.span>
-                          ) : passwordsMismatch ? (
-                            <motion.span
-                              key="mismatch"
-                              initial={{ opacity: 0, scale: 0.9 }}
-                              animate={{ opacity: 1, scale: 1 }}
-                              exit={{ opacity: 0, scale: 0.9 }}
-                              className="text-[11px] font-semibold text-rose-600"
-                            >
-                              不一致
-                            </motion.span>
-                          ) : null}
-                        </AnimatePresence>
-                      </div>
-                      <div className="relative">
-                        <Lock
-                          className={cn(
-                            "h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-150",
-                            focusedField === "confirm"
-                              ? "text-zinc-950"
-                              : "text-zinc-500"
-                          )}
-                        />
-                        <input
-                          type={showConfirm ? "text" : "password"}
-                          required={!previewMode}
-                          minLength={previewMode ? undefined : 6}
-                          autoComplete="new-password"
-                          value={confirmPassword}
-                          onFocus={() => setFocusedField("confirm")}
-                          onBlur={() => setFocusedField(null)}
-                          onChange={(e) => {
-                            setConfirmPassword(e.target.value);
-                            setError("");
-                          }}
-                          placeholder="再次输入密码"
-                          className={cn(
-                            "precision-field w-full pl-10 pr-10 py-2.5 text-sm rounded-xl bg-zinc-100/75 hover:bg-zinc-100/45 focus:bg-white border text-zinc-950 placeholder-zinc-400 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)]",
-                            passwordsMismatch
-                              ? "border-rose-400"
-                              : passwordsMatch
-                                ? "border-emerald-500"
-                                : "border-zinc-300/90"
-                          )}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowConfirm((v) => !v)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-900 transition p-0.5 rounded-md"
-                          tabIndex={-1}
-                          aria-label={
-                            showConfirm ? "隐藏确认密码" : "显示确认密码"
-                          }
-                        >
-                          {showConfirm ? (
-                            <EyeOff className="h-4 w-4" />
-                          ) : (
-                            <Eye className="h-4 w-4" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Optional Ledger Identity */}
-                    <div className="pt-0.5">
+                    <div className="relative">
+                      <Lock
+                        className={cn(
+                          "h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-150",
+                          focusedField === "password"
+                            ? isSwallow
+                              ? "text-zinc-950 dark:text-white"
+                              : "text-zinc-950"
+                            : "text-zinc-400"
+                        )}
+                      />
+                      <input
+                        type={showPassword ? "text" : "password"}
+                        required={!previewMode}
+                        minLength={previewMode ? undefined : 6}
+                        autoComplete="new-password"
+                        value={password}
+                        onFocus={() => setFocusedField("password")}
+                        onBlur={() => setFocusedField(null)}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          setError("");
+                        }}
+                        placeholder="至少 6 位"
+                        className={cn(inputFieldCls, "pr-10")}
+                      />
                       <button
                         type="button"
-                        onClick={() => setShowAdvanced((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-600 hover:text-zinc-950 transition"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 transition p-0.5 rounded-md cursor-pointer"
+                        tabIndex={-1}
+                        aria-label={showPassword ? "隐藏密码" : "显示密码"}
                       >
-                        <motion.span
-                          animate={{ rotate: showAdvanced ? 180 : 0 }}
-                          transition={SPRING_SNAPPY}
-                          className="flex items-center"
-                        >
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        </motion.span>
-                        <span>Excel 导出与打印表头（可选）</span>
-                      </button>
-
-                      <Collapsible open={showAdvanced}>
-                        <div className="grid grid-cols-5 gap-2.5 pt-3">
-                          <div className="col-span-3">
-                            <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
-                              台账标题
-                            </label>
-                            <input
-                              type="text"
-                              value={docTitle}
-                              onChange={(e) => setDocTitle(e.target.value)}
-                              className="precision-field w-full px-3 py-2 text-xs rounded-xl bg-zinc-100/75 focus:bg-white border border-zinc-300/90 text-zinc-950"
-                            />
-                          </div>
-                          <div className="col-span-2">
-                            <label className="block text-[11px] font-semibold text-zinc-600 mb-1">
-                              表单编号
-                            </label>
-                            <input
-                              type="text"
-                              value={docCode}
-                              onChange={(e) => setDocCode(e.target.value)}
-                              className="precision-field w-full px-3 py-2 text-xs font-mono rounded-xl bg-zinc-100/75 focus:bg-white border border-zinc-300/90 text-zinc-950"
-                            />
-                          </div>
-                        </div>
-                      </Collapsible>
-                    </div>
-
-                    {/* Error */}
-                    <AnimatePresence>
-                      {error && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -6, height: 0 }}
-                          animate={{ opacity: 1, y: 0, height: "auto" }}
-                          exit={{ opacity: 0, y: -4, height: 0 }}
-                          transition={SPRING_SNAPPY}
-                          className="overflow-hidden"
-                        >
-                          <div className="text-xs text-rose-600 bg-rose-50 border border-rose-200/90 rounded-xl px-3.5 py-2.5 font-medium">
-                            {error}
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-
-                    {/* Submit */}
-                    <div className="pt-1">
-                      <motion.button
-                        type="submit"
-                        disabled={!canSubmit}
-                        whileHover={canSubmit ? { y: -1 } : undefined}
-                        whileTap={canSubmit ? TAP_SCALE : undefined}
-                        transition={SPRING_SNAPPY}
-                        className="btn-sheen group w-full py-2.5 px-4 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:bg-zinc-900/[0.08] disabled:text-zinc-500 disabled:border disabled:border-zinc-200/90 disabled:shadow-none text-white text-[13px] font-semibold shadow-[0_10px_24px_-6px_rgba(9,9,11,0.38)] inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:cursor-not-allowed"
-                      >
-                        <span>
-                          {previewMode
-                            ? "预览完成动画"
-                            : submitting
-                              ? "正在初始化..."
-                              : "完成并进入"}
-                        </span>
-                        {!submitting && (
-                          <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
                         )}
-                      </motion.button>
+                      </button>
                     </div>
-                  </form>
-                </div>
-              </div>
+
+                    <div className="grid grid-cols-4 gap-1.5 pt-1">
+                      {[1, 2, 3, 4].map((seg) => (
+                        <div
+                          key={seg}
+                          className={cn(
+                            "h-1.5 rounded-full overflow-hidden",
+                            isSwallow
+                              ? "bg-zinc-900/[0.08] dark:bg-white/[0.1]"
+                              : "bg-zinc-200/90"
+                          )}
+                        >
+                          <motion.div
+                            initial={false}
+                            animate={{
+                              scaleX:
+                                password.length > 0 && seg <= strength.score
+                                  ? 1
+                                  : 0,
+                            }}
+                            transition={SPRING_SNAPPY}
+                            style={{ originX: 0 }}
+                            className={cn(
+                              "h-full w-full rounded-full transition-colors duration-200",
+                              strength.barColor
+                            )}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Confirm Password */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label
+                        className={cn(
+                          "font-semibold",
+                          isSwallow
+                            ? "text-zinc-800 dark:text-zinc-200"
+                            : "text-zinc-800"
+                        )}
+                      >
+                        确认密码
+                      </label>
+                      <AnimatePresence mode="wait">
+                        {passwordsMatch ? (
+                          <motion.span
+                            key="match"
+                            initial={{ opacity: 0, scale: 0.9 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.9 }}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400"
+                          >
+                            <Check className="h-3 w-3" />
+                            一致
+                          </motion.span>
+                        ) : passwordsMismatch ? (
+                          <motion.span
+                            key="mismatch"
+                            initial={{ opacity: 0, scale: 0.9 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.9 }}
+                            className="text-[11px] font-semibold text-rose-600 dark:text-rose-400"
+                          >
+                            不一致
+                          </motion.span>
+                        ) : null}
+                      </AnimatePresence>
+                    </div>
+                    <div className="relative">
+                      <Lock
+                        className={cn(
+                          "h-4 w-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-150",
+                          focusedField === "confirm"
+                            ? isSwallow
+                              ? "text-zinc-950 dark:text-white"
+                              : "text-zinc-950"
+                            : "text-zinc-400"
+                        )}
+                      />
+                      <input
+                        type={showConfirm ? "text" : "password"}
+                        required={!previewMode}
+                        minLength={previewMode ? undefined : 6}
+                        autoComplete="new-password"
+                        value={confirmPassword}
+                        onFocus={() => setFocusedField("confirm")}
+                        onBlur={() => setFocusedField(null)}
+                        onChange={(e) => {
+                          setConfirmPassword(e.target.value);
+                          setError("");
+                        }}
+                        placeholder="再次输入密码"
+                        className={cn(
+                          inputFieldCls,
+                          "pr-10",
+                          passwordsMismatch
+                            ? "border-rose-400 dark:border-rose-500/70"
+                            : passwordsMatch
+                              ? "border-emerald-500 dark:border-emerald-500/70"
+                              : ""
+                        )}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirm((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 transition p-0.5 rounded-md cursor-pointer"
+                        tabIndex={-1}
+                        aria-label={
+                          showConfirm ? "隐藏确认密码" : "显示确认密码"
+                        }
+                      >
+                        {showConfirm ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Optional Ledger Identity */}
+                  <div className="pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvanced((v) => !v)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 text-[11.5px] font-medium transition cursor-pointer",
+                        isSwallow
+                          ? "text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
+                          : "text-zinc-600 hover:text-zinc-950"
+                      )}
+                    >
+                      <motion.span
+                        animate={{ rotate: showAdvanced ? 180 : 0 }}
+                        transition={SPRING_SNAPPY}
+                        className="flex items-center"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </motion.span>
+                      <span>Excel 导出与打印表头（可选）</span>
+                    </button>
+
+                    <Collapsible open={showAdvanced}>
+                      <div className="grid grid-cols-5 gap-2.5 pt-3">
+                        <div className="col-span-3">
+                          <label
+                            className={cn(
+                              "block text-[11px] font-semibold mb-1",
+                              isSwallow
+                                ? "text-zinc-600 dark:text-zinc-300"
+                                : "text-zinc-600"
+                            )}
+                          >
+                            台账标题
+                          </label>
+                          <input
+                            type="text"
+                            value={docTitle}
+                            onChange={(e) => setDocTitle(e.target.value)}
+                            className={cn(
+                              "precision-field w-full px-3 py-2 text-xs rounded-xl border",
+                              isSwallow
+                                ? "bg-zinc-900/[0.045] focus:bg-white dark:bg-white/[0.06] dark:focus:bg-white/[0.1] border-zinc-900/[0.12] dark:border-white/[0.14] text-zinc-950 dark:text-white"
+                                : "bg-zinc-100/75 focus:bg-white border-zinc-300/90 text-zinc-950"
+                            )}
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <label
+                            className={cn(
+                              "block text-[11px] font-semibold mb-1",
+                              isSwallow
+                                ? "text-zinc-600 dark:text-zinc-300"
+                                : "text-zinc-600"
+                            )}
+                          >
+                            表单编号
+                          </label>
+                          <input
+                            type="text"
+                            value={docCode}
+                            onChange={(e) => setDocCode(e.target.value)}
+                            className={cn(
+                              "precision-field w-full px-3 py-2 text-xs font-mono rounded-xl border",
+                              isSwallow
+                                ? "bg-zinc-900/[0.045] focus:bg-white dark:bg-white/[0.06] dark:focus:bg-white/[0.1] border-zinc-900/[0.12] dark:border-white/[0.14] text-zinc-950 dark:text-white"
+                                : "bg-zinc-100/75 focus:bg-white border-zinc-300/90 text-zinc-950"
+                            )}
+                          />
+                        </div>
+                      </div>
+                    </Collapsible>
+                  </div>
+
+                  {/* Error */}
+                  <AnimatePresence>
+                    {error && (
+                      <motion.div
+                        initial={{ opacity: 0, y: -6, height: 0 }}
+                        animate={{ opacity: 1, y: 0, height: "auto" }}
+                        exit={{ opacity: 0, y: -4, height: 0 }}
+                        transition={SPRING_SNAPPY}
+                        className="overflow-hidden"
+                      >
+                        <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-500/[0.08] border border-rose-500/20 rounded-xl px-3.5 py-2.5 font-medium">
+                          {error}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {/* Liquid Glass Clear Button (material="clear", tint=0, size="lg", Next ->, pull) */}
+                  <div className="pt-2 flex justify-center">
+                    <GlassButton
+                      type="submit"
+                      material="clear"
+                      tint={0}
+                      size="lg"
+                      pull
+                      icon={<ArrowRight />}
+                      iconPosition="end"
+                      disabled={!canSubmit || submittingSetup}
+                    >
+                      {submittingSetup
+                        ? previewMode
+                          ? "正在进入"
+                          : "正在创建"
+                        : previewMode
+                          ? "预览下一步"
+                          : "下一步"}
+                    </GlassButton>
+                  </div>
+                </form>
+              )}
+            </motion.div>
+          ) : stage === "totp" ? (
+            /* --- OPTIONAL TOTP BINDING STEP --- */
+            <motion.div
+              key="totp-card-stage"
+              initial={{ opacity: 0, y: 20, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.97 }}
+              transition={SPRING_SMOOTH}
+              className="w-full max-w-[460px]"
+            >
+              {renderCardShell(
+                <OnboardingTotpStep
+                  username={createdUser || username.trim() || "admin"}
+                  previewMode={previewMode}
+                  darkSurfaceAware={isSwallow}
+                  onSkip={() => finishOnboarding(createdAuth)}
+                  onBoundComplete={(updatedAuth, recoveryCodes) =>
+                    finishOnboarding(updatedAuth ?? createdAuth, recoveryCodes)
+                  }
+                />
+              )}
             </motion.div>
           ) : (
             /* --- COMPLETION --- */
@@ -1370,13 +1651,25 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
               transition={SPRING_SMOOTH}
               className="relative flex flex-col items-center text-center"
             >
-              <div className="relative h-[84px] w-[84px] rounded-full bg-white/95 border border-white/85 shadow-[0_20px_48px_-10px_rgba(15,23,42,0.28)] flex items-center justify-center mb-6">
+              <div
+                className={cn(
+                  "relative h-[84px] w-[84px] rounded-full flex items-center justify-center mb-6 border",
+                  isSwallow
+                    ? "bg-white/90 dark:bg-white/[0.08] border-zinc-900/10 dark:border-white/15 shadow-[0_20px_48px_-12px_rgba(15,23,42,0.16)]"
+                    : "bg-white/95 border-white/85 shadow-[0_20px_48px_-10px_rgba(15,23,42,0.28)]"
+                )}
+              >
                 <svg viewBox="0 0 80 80" className="h-14 w-14" fill="none">
                   <motion.circle
                     cx="40"
                     cy="40"
                     r="32"
-                    stroke={activeAccent.from}
+                    stroke={isSwallow ? "currentColor" : activeAccent.from}
+                    className={
+                      isSwallow
+                        ? "text-zinc-900/25 dark:text-white/30"
+                        : undefined
+                    }
                     strokeWidth="2.4"
                     initial={{ pathLength: 0 }}
                     animate={{ pathLength: 1 }}
@@ -1384,7 +1677,10 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                   />
                   <motion.path
                     d="M26 41L35.5 50.5L54.5 31"
-                    stroke="#18181b"
+                    stroke="currentColor"
+                    className={
+                      isSwallow ? "text-zinc-950 dark:text-white" : "text-zinc-900"
+                    }
                     strokeWidth="3"
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -1406,9 +1702,11 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                 stagger={0.035}
                 className={cn(
                   "text-[22px] font-semibold tracking-tight",
-                  isLightMesh
-                    ? "text-zinc-900"
-                    : "text-white drop-shadow-[0_2px_16px_rgba(15,23,42,0.24)]"
+                  isSwallow
+                    ? "text-zinc-950 dark:text-white"
+                    : isLightMesh
+                      ? "text-zinc-900"
+                      : "text-white drop-shadow-[0_2px_16px_rgba(15,23,42,0.24)]"
                 )}
               />
             </motion.div>

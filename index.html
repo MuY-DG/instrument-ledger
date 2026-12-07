@@ -16,6 +16,9 @@
           document.documentElement.classList.add("dark");
           document.documentElement.style.colorScheme = "dark";
         }
+        if (/Win/i.test(navigator.platform || navigator.userAgent || "")) {
+          document.documentElement.dataset.platform = "windows";
+        }
       } catch (e) {}
     </script>
   </head>

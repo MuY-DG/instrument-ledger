@@ -10,7 +10,7 @@ import {
   type GrainMeshId,
 } from "@/lib/accountBackgrounds";
 
-export type OnboardingPhase = "intro" | "welcome" | "setup" | "complete";
+export type OnboardingPhase = "intro" | "welcome" | "setup" | "totp" | "complete";
 
 export interface OpticalStartupHandle {
   /** Replay the full 1:1 Netflix ribbon draw -> 3D Spectra fly-through -> Silk reveal */
@@ -436,6 +436,7 @@ export const OpticalStartupCanvas = forwardRef<
       antialias: false,
       depth: false,
       stencil: false,
+      preserveDrawingBuffer: true,
       powerPreference: "high-performance",
     }) ||
       canvas.getContext("experimental-webgl")) as WebGLRenderingContext | null;

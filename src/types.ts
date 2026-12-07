@@ -229,6 +229,23 @@ export interface AuthStatus {
   appLockEnabled: boolean;
   appLockPinLength: number;
   adminSessionExpiresAt: string | null;
+  totpEnabled: boolean;
+  recoveryCodesRemaining: number;
+  /** "keychain" | "file" | "" */
+  totpKeyStorage: string;
+  authLockedUntil: string | null;
+}
+
+export interface TotpSetupInfo {
+  otpauthUrl: string;
+  qrPngBase64: string;
+  secretBase32: string;
+  keyStorage: string;
+}
+
+export interface TotpRecoveryCodesResult {
+  recoveryCodes: string[];
+  auth: AuthStatus;
 }
 
 export interface Base64FilePayload {

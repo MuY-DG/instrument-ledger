@@ -13,6 +13,7 @@ use crate::db::{get_setting, init_db, now_iso, set_setting};
 use crate::models::{BackupManifest, BackupResult, RestoreResult};
 use crate::storage::ensure_storage_dirs;
 use crate::sync_engine::CONFIG_SYNC_SETTING_KEYS;
+use crate::totp::TOTP_SETTING_KEYS;
 use crate::workbench_store::get_backup_include_workbench;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,10 +119,7 @@ pub fn create_backup_with_scope(
         .map_err(|e| format!("生成数据库快照失败: {}", e))?;
 
     // Strip excluded scopes from the snapshot DB so restoring never produces dangling file references.
-    if !options.include_workbench
-        || !options.include_reports
-        || !options.include_photos
-        || !options.include_settings
+    // Always runs because device-bound TOTP keys must be removed from every backup.
     {
         if let Ok(snap_conn) = Connection::open(&temp_snap) {
             if !options.include_workbench {
@@ -142,6 +140,10 @@ pub fn create_backup_with_scope(
                 for key in CONFIG_SYNC_SETTING_KEYS {
                     let _ = snap_conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key]);
                 }
+            }
+            // TOTP secrets are device-bound and never leave this machine.
+            for key in TOTP_SETTING_KEYS {
+                let _ = snap_conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key]);
             }
         }
     }
@@ -293,9 +295,8 @@ pub fn restore_backup(
         .as_ref()
         .map(|m| !m.include_settings)
         .unwrap_or(false);
-    let preserved_settings: Vec<(String, String)> = if preserve_local_settings {
-        CONFIG_SYNC_SETTING_KEYS
-            .iter()
+    let read_keys = |keys: &[&str]| -> Vec<(String, String)> {
+        keys.iter()
             .filter_map(|k| {
                 get_setting(conn_guard, k)
                     .ok()
@@ -303,9 +304,14 @@ pub fn restore_backup(
                     .map(|v| ((*k).to_string(), v))
             })
             .collect()
+    };
+    let mut preserved_settings: Vec<(String, String)> = if preserve_local_settings {
+        read_keys(CONFIG_SYNC_SETTING_KEYS)
     } else {
         Vec::new()
     };
+    // Keep this device's TOTP binding regardless of what the backup contains.
+    preserved_settings.extend(read_keys(TOTP_SETTING_KEYS));
 
     // Validate SQLite integrity and schema
     let (instrument_count, report_count) = {
@@ -459,6 +465,7 @@ pub fn reset_app_data_with_backup(
         }
     }
     crate::sync_engine::remove_sync_config_file(data_dir);
+    crate::totp::remove_device_key_file(data_dir);
     ensure_storage_dirs(data_dir)?;
 
     // Re-initialize brand new empty database (account_initialized unset)
@@ -736,6 +743,82 @@ mod tests {
         assert!(photo_path.is_empty());
         assert!(!data_dir.join("images").join("p1.png").exists());
         assert!(!data_dir.join("reports").join("1").join("r1.pdf").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_backup_excludes_and_restore_preserves_totp_keys() {
+        let root = std::env::temp_dir().join(format!("inst_totp_bak_{}", Uuid::new_v4()));
+        let data_dir = root.join("data");
+        let db_path = data_dir.join("ledger.db");
+        let zip_path = root.join("full_backup.zip");
+        ensure_storage_dirs(&data_dir).unwrap();
+        let mut conn = init_db(&db_path).unwrap();
+
+        conn.execute(
+            "INSERT INTO instruments (category, seq_no, department, name, serial_no, created_at, updated_at)
+             VALUES ('gauge', 1, '品质部', '游标卡尺', 'VC-100', '2026-12-07', '2026-12-07')",
+            [],
+        )
+        .unwrap();
+        set_setting(&conn, "totp_enabled", "1").unwrap();
+        set_setting(&conn, "totp_secret_enc", "sealed-secret-a").unwrap();
+        set_setting(&conn, "totp_last_step", "99999").unwrap();
+        set_setting(&conn, "totp_recovery_hashes", "[\"hash1\"]").unwrap();
+        set_setting(&conn, "totp_key_storage", "keychain").unwrap();
+        set_setting(&conn, "auth_fail_count", "3").unwrap();
+        set_setting(&conn, "auth_locked_until", "2099-01-01T00:00:00Z").unwrap();
+
+        create_backup_with_scope(
+            &conn,
+            &data_dir,
+            &zip_path,
+            BackupScopeOptions {
+                include_photos: true,
+                include_reports: true,
+                include_settings: true,
+                include_workbench: false,
+            },
+        )
+        .unwrap();
+
+        // Inspect ledger.db inside ZIP: TOTP & throttle keys must be absent
+        let extracted = root.join("inspected.db");
+        {
+            let file = File::open(&zip_path).unwrap();
+            let mut archive = ZipArchive::new(file).unwrap();
+            let mut entry = archive.by_name("ledger.db").unwrap();
+            let mut out = File::create(&extracted).unwrap();
+            std::io::copy(&mut entry, &mut out).unwrap();
+        }
+        {
+            let bak_conn = Connection::open(&extracted).unwrap();
+            for key in TOTP_SETTING_KEYS {
+                assert_eq!(
+                    get_setting(&bak_conn, key).unwrap(),
+                    None,
+                    "backup snapshot must not contain {}",
+                    key
+                );
+            }
+        }
+
+        // Restoring the backup on a machine with its own TOTP binding must preserve it
+        set_setting(&conn, "totp_secret_enc", "local-device-secret").unwrap();
+        restore_backup(&mut conn, &db_path, &data_dir, &zip_path).unwrap();
+        assert_eq!(
+            get_setting(&conn, "totp_enabled").unwrap().as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            get_setting(&conn, "totp_secret_enc").unwrap().as_deref(),
+            Some("local-device-secret")
+        );
+        assert_eq!(
+            get_setting(&conn, "totp_recovery_hashes").unwrap().as_deref(),
+            Some("[\"hash1\"]")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -48,28 +48,39 @@ mockIPC((command, args) => {
 
 const stop = watchAutoUiScale((scale) => void applyUiZoom(scale));
 await delay(0);
-assert.deepEqual(applied, [1.08]);
-assert.ok(webview.devicePixelRatio > 1.6, "Page zoom crosses the old DPI threshold");
+assert.deepEqual(applied, [1.0], "2K Windows @ 150% DPI should stay at crisp 1.0 without double-scaling");
 assert.equal(nativeReads, 1, "WebView resize must not trigger another DPI read");
 
-size = { width: 1680, height: 1320 };
-await emit(TauriEvent.WINDOW_RESIZED, size);
-await delay(180);
-assert.deepEqual(applied, [1.08, 1.05], "Native window resize must still limit zoom on narrow windows");
-
+// Moving to a 27" 2K Windows display @ 125% DPI should also stay at 1.0
 scaleFactor = 1.25;
 size = { width: 1750, height: 1100 };
-monitorSize = { width: 2560, height: 1600 };
+monitorSize = { width: 2560, height: 1440 };
 await emit(TauriEvent.WINDOW_MOVED, { x: 2000, y: 0 });
 await emit(TauriEvent.WINDOW_SCALE_FACTOR_CHANGED, { scaleFactor, size });
 await delay(180);
-assert.deepEqual(applied, [1.08, 1.05, 1.15], "Moving to a 125% display must update zoom once");
+assert.deepEqual(applied, [1.0, 1.0], "2K Windows @ 125% DPI must not stack extra zoom");
+assert.equal(nativeReads, 2);
+
+// Moving to an unscaled 4K monitor @ 100% DPI gently applies 1.25
+scaleFactor = 1.0;
+size = { width: 1800, height: 1200 };
+monitorSize = { width: 3840, height: 2160 };
+await emit(TauriEvent.WINDOW_SCALE_FACTOR_CHANGED, { scaleFactor, size });
+await delay(180);
+assert.deepEqual(applied, [1.0, 1.0, 1.25], "Unscaled 4K @ 100% DPI applies 1.25 readability boost");
 assert.equal(nativeReads, 3);
+
+// Narrow window on unscaled 4K still clamps zoom to keep >= 1060px logical width
+size = { width: 1200, height: 1000 };
+await emit(TauriEvent.WINDOW_RESIZED, size);
+await delay(180);
+assert.deepEqual(applied, [1.0, 1.0, 1.25, 1.1], "Narrow window clamps zoom cleanly");
+assert.equal(nativeReads, 4);
 
 stop?.();
 await delay(0);
 await emit(TauriEvent.WINDOW_RESIZED, size);
 await delay(180);
-assert.equal(nativeReads, 3, "Disposing the watcher must stop native updates");
+assert.equal(nativeReads, 4, "Disposing the watcher must stop native updates");
 
 console.log("UI scale regression checks passed");
