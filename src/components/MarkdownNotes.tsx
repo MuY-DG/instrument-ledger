@@ -259,7 +259,7 @@ export const MarkdownNotes: React.FC<MarkdownNotesProps> = ({
 
   return (
     <div
-      className={`${compact ? "space-y-1.5" : "space-y-2.5"} ${className}`.trim()}
+      className={`select-text ${compact ? "space-y-1.5" : "space-y-2.5"} ${className}`.trim()}
     >
       {renderBlocks(blocks, compact)}
     </div>

@@ -10,6 +10,17 @@
     margin: 0;
     padding: 0;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* Keep native text selection inside editable inputs and textareas */
+  input,
+  textarea,
+  [contenteditable="true"],
+  [contenteditable=""] {
+    -webkit-user-select: text;
+    user-select: text;
   }
 
   /* Calibrate Windows typography metrics so Microsoft YaHei UI (~6% larger em-box fill
@@ -352,6 +363,8 @@ html[data-theme-transition] *::after {
     height: auto !important;
     background: #ffffff !important;
     color: #000000 !important;
+    -webkit-user-select: text !important;
+    user-select: text !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }

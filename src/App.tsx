@@ -1019,6 +1019,16 @@ export default function App() {
       } else if ((e.metaKey || e.ctrlKey) && e.key === "0") {
         e.preventDefault();
         void applyAppearancePatch({ uiScaleMode: "auto" });
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+        const target = e.target as HTMLElement | null;
+        const allowSelectAll =
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          Boolean(target?.isContentEditable) ||
+          Boolean(target?.closest?.(".select-text, .select-all"));
+        if (!allowSelectAll) {
+          e.preventDefault();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2456,6 +2466,22 @@ export default function App() {
         ? t("尺寸检具台账", "Fixtures & Jigs")
         : t("全部设备台账", "All Equipment");
 
+  const activeSubtitle =
+    activeTab === "gauge"
+      ? t(
+          "管理仪器与量具校准周期、多级到期预警、检验报告与标准台账导出",
+          "Track gauge calibration cycles, expiry alerts, certificates, and standard ledger exports"
+        )
+      : activeTab === "fixture"
+        ? t(
+            "管理尺寸检具台账、周期检定记录、存放位置照片与检验报告归档",
+            "Manage fixture records, periodic checks, location photos, and certificate archives"
+          )
+        : t(
+            "统一检索与管理全部量具与检具资产，支持批量编辑、打印与 Excel 导出",
+            "Unified ledger across all gauges and fixtures with batch edit, print, and Excel export"
+          );
+
   const statusMeta: Record<StatusFilter, { label: string; dot: string }> = {
     all: { label: t("全部状态", "All Status"), dot: "bg-zinc-400" },
     valid: { label: t("正常有效", "Valid"), dot: "bg-emerald-500" },
@@ -2510,14 +2536,25 @@ export default function App() {
       showWorkspaceSurface ? "bg-[#f7f7f8] dark:bg-[#111114]" : "bg-white dark:bg-[#09090b]"
     )}>
       {showWorkspaceSurface && (
-        <motion.div
-          aria-hidden="true"
-          data-glass-skip={onboardingActive ? "" : undefined}
-          initial={false}
-          animate={{ left: sidebarWidth }}
-          transition={SPRING_SMOOTH}
-          className="pointer-events-none absolute inset-y-0 right-0 rounded-tl-xl bg-white dark:bg-[#09090b] no-print"
-        />
+        <>
+          <motion.div
+            aria-hidden="true"
+            data-glass-skip={onboardingActive ? "" : undefined}
+            initial={false}
+            animate={{ left: sidebarWidth }}
+            transition={SPRING_SMOOTH}
+            className="pointer-events-none absolute inset-y-0 right-0 rounded-tl-xl bg-white dark:bg-[#09090b] no-print"
+          />
+          {/* Single unified hairline border painted above workspace surfaces so opaque headers/tables never fragment the seam */}
+          <motion.div
+            aria-hidden="true"
+            data-glass-skip={onboardingActive ? "" : undefined}
+            initial={false}
+            animate={{ left: sidebarWidth }}
+            transition={SPRING_SMOOTH}
+            className="pointer-events-none absolute inset-y-0 right-0 z-[25] rounded-tl-xl border-l border-zinc-200/85 dark:border-white/[0.09] no-print"
+          />
+        </>
       )}
       <WindowTitleBar
         minimalDragOnly={!auth.isInitialized}
@@ -2528,16 +2565,6 @@ export default function App() {
         sidebarWidth={sidebarHidden ? 0 : sidebarWidth}
         onToggleSidebar={toggleSidebar}
         uiZoom={effectiveUiZoom}
-        workspaceTitle={activeWorkspace === "ledger" && (
-          <div className="flex min-w-0 items-center gap-2.5">
-            <h1 className="text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-white truncate">
-              {activeHeading}
-            </h1>
-            <span className="shrink-0 px-2 py-0.5 rounded-md bg-zinc-100/95 dark:bg-white/[0.06] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] font-mono font-medium text-zinc-600 dark:text-zinc-300">
-              <SlidingNumber value={filteredInstruments.length} />
-            </span>
-          </div>
-        )}
         rightActions={
           <>
             <UpdateTitleBarPopover
@@ -3214,83 +3241,26 @@ export default function App() {
             </AnimatePresence>
 
             <div className="shrink-0 bg-white dark:bg-[#09090b]">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-6 py-2">
-                <div className="flex min-w-0 flex-[1_1_24.5rem] flex-wrap items-center gap-2">
-                  {/* Inline Search */}
-                  <SearchField
-                    value={searchQuery}
-                    onChange={setSearchQuery}
-                    placeholder={t("搜索名称、编号、规格、位置", "Search name, serial, spec, location")}
-                    icon={<Search className="h-3.5 w-3.5" />}
-                    className="h-8 min-w-[8rem] max-w-xs flex-1 bg-zinc-50 shadow-none dark:bg-white/[0.04]"
-                  />
-
-                  {/* Custom Animated Department Select */}
-                  <PrecisionSelect
-                    value={deptFilter}
-                    onChange={setDeptFilter}
-                    options={[
-                      { value: "all", label: t("全部部门", "All Depts") },
-                      ...departmentOptions.map((d) => ({ value: d, label: d })),
-                      { value: "__empty__", label: t("未填部门", "Unassigned") },
-                    ]}
-                    className="h-8 w-[6.75rem] shadow-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:bg-transparent dark:focus-visible:ring-zinc-500"
-                  />
-
-                  {/* Custom Animated Sort Select */}
-                  <PrecisionSelect
-                    value={sortMode}
-                    onChange={(v) => setSortMode(v as SortMode)}
-                    icon={<ArrowUpDown className="h-3 w-3" />}
-                    options={[
-                      { value: "seq", label: t("默认序号", "Default Order") },
-                      { value: "expiry", label: t("到期日优先", "Due Soonest") },
-                      { value: "name", label: t("名称排序", "By Name") },
-                    ]}
-                    className="h-8 w-[8.75rem] gap-1 px-2 shadow-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:bg-transparent dark:focus-visible:ring-zinc-500"
-                  />
-
-                  <AnimatePresence>
-                    {statusFilter !== "all" && (
-                      <motion.button
-                        key="status-chip"
-                        type="button"
-                        initial={{ opacity: 0, scale: 0.88, x: -4 }}
-                        animate={{ opacity: 1, scale: 1, x: 0 }}
-                        exit={{ opacity: 0, scale: 0.88, x: -4 }}
-                        whileTap={TAP_SCALE}
-                        transition={SPRING_SNAPPY}
-                        onClick={() => handleSelectStatusFilter("all")}
-                        title={t("清除效期状态筛选", "Clear Status Filter")}
-                        className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-zinc-100 px-2 text-[11px] text-zinc-700 transition-colors hover:bg-zinc-200 dark:bg-white/[0.07] dark:text-zinc-200 dark:hover:bg-white/[0.12]"
-                      >
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            statusMeta[statusFilter].dot
-                          )}
-                        />
-                        <span>{statusMeta[statusFilter].label}</span>
-                        <X className="h-3 w-3 text-zinc-400" />
-                      </motion.button>
+              {/* 1. Editorial Page Header + Right Actions */}
+              <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2.5 px-7 pt-[18px] pb-3.5">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <h1 className="text-[22px] sm:text-[23px] font-bold tracking-[-0.025em] leading-[1.2] text-zinc-950 dark:text-zinc-50 truncate">
+                      {activeHeading}
+                    </h1>
+                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-zinc-100/95 dark:bg-white/[0.06] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] font-mono font-medium text-zinc-600 dark:text-zinc-300">
+                      <SlidingNumber value={filteredInstruments.length} />
+                    </span>
+                    {!auth.isAdmin && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/85 dark:bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                        <Eye className="h-3 w-3" />
+                        <span>{t("只读模式", "Read-only")}</span>
+                      </span>
                     )}
-
-                    {hasActiveFilters && (
-                      <motion.button
-                        key="reset-filters-btn"
-                        type="button"
-                        initial={{ opacity: 0, scale: 0.9 }}
-                        animate={{ opacity: 1, scale: 1 }}
-                        exit={{ opacity: 0, scale: 0.9 }}
-                        whileTap={TAP_SCALE}
-                        transition={SPRING_SNAPPY}
-                        onClick={resetAllFilters}
-                        className="h-8 shrink-0 whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
-                      >
-                        {t("重置筛选", "Reset Filters")}
-                      </motion.button>
-                    )}
-                  </AnimatePresence>
+                  </div>
+                  <p className="text-[12.5px] leading-snug text-zinc-500 dark:text-zinc-400 truncate">
+                    {activeSubtitle}
+                  </p>
                 </div>
 
                 {(() => {
@@ -3311,15 +3281,11 @@ export default function App() {
                       style={hasAlerts ? alertVisuals.cssVars : undefined}
                       aria-label={t("到期预警", "Expiry Alerts")}
                       className={cn(
-                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium transition-colors cursor-pointer",
-                        compactToolbar ? "w-8" : "gap-1.5 border px-2",
+                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-white/[0.07] cursor-pointer",
+                        compactToolbar ? "w-8" : "gap-1.5 px-2",
                         hasAlerts
-                          ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)] hover:opacity-90"
-                          : "text-zinc-700 dark:text-zinc-200",
-                        !compactToolbar &&
-                          (hasAlerts
-                            ? "bg-[var(--tier-bg)] dark:bg-[var(--tier-bg-dark)] border-[var(--tier-border)] dark:border-[var(--tier-border-dark)]"
-                            : "border-zinc-200/95 dark:border-white/[0.09] bg-white dark:bg-white/[0.03] hover:bg-zinc-50 dark:hover:bg-white/[0.07]")
+                          ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]"
+                          : "text-zinc-700 dark:text-zinc-200"
                       )}
                     >
                       <span className="relative flex items-center justify-center">
@@ -3492,18 +3458,18 @@ export default function App() {
                   );
 
                   return (
-                    <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 whitespace-nowrap">
-                      {!auth.isAdmin && (
-                        <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap px-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 xl:inline-flex">
-                          <Eye className="h-3 w-3" />
-                          {t("只读模式", "Read-only")}
-                        </span>
-                      )}
-
+                    <div className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 whitespace-nowrap">
                       {compactToolbar ? (
                         <MorphTooltip
                           placement="bottom"
-                          content={t("到期预警", "Expiry Alerts")}
+                          content={
+                            hasAlerts
+                              ? t(
+                                  `到期预警 (${alertSummary.totalAlertCount})`,
+                                  `Expiry Alerts (${alertSummary.totalAlertCount})`
+                                )
+                              : t("到期预警", "Expiry Alerts")
+                          }
                         >
                           {alertButton}
                         </MorphTooltip>
@@ -3549,7 +3515,7 @@ export default function App() {
                               {...POPOVER_MOTION}
                               style={{ transformOrigin: "top right" }}
                               onClick={(e) => e.stopPropagation()}
-                              className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#141418] border border-zinc-200/90 dark:border-white/[0.1] shadow-modal-light dark:shadow-popover p-1 z-40"
+                              className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#16161b] border border-zinc-200/90 dark:border-white/[0.11] shadow-modal-light dark:shadow-popover p-1 z-40"
                             >
                               <button
                                 type="button"
@@ -3625,20 +3591,141 @@ export default function App() {
                     </div>
                   );
                 })()}
+              </header>
+
+              {/* 2. Pill Search, Selectors & Calibration Method Segmented Strip */}
+              <div className="flex flex-wrap items-center gap-2 px-7 pb-3">
+                <div className="flex min-w-0 flex-[1_1_22rem] flex-wrap items-center gap-2">
+                  {/* Pill Inline Search */}
+                  <SearchField
+                    pill
+                    value={searchQuery}
+                    onChange={setSearchQuery}
+                    placeholder={t("搜索名称、编号、规格、位置...", "Search name, serial, spec, location...")}
+                    icon={<Search className="h-3.5 w-3.5" />}
+                    className="h-[34px] min-w-[10.5rem] max-w-sm flex-1 bg-[#fafafa] hover:bg-white focus-within:bg-white shadow-none dark:bg-white/[0.04] dark:focus-within:bg-white/[0.06]"
+                  />
+
+                  {/* Pill Department Select */}
+                  <PrecisionSelect
+                    pill
+                    value={deptFilter}
+                    onChange={setDeptFilter}
+                    options={[
+                      { value: "all", label: t("全部部门", "All Depts") },
+                      ...departmentOptions.map((d) => ({ value: d, label: d })),
+                      { value: "__empty__", label: t("未填部门", "Unassigned") },
+                    ]}
+                    className="h-[34px] min-w-[7rem] max-w-[10rem] bg-[#fafafa] shadow-none dark:bg-white/[0.04]"
+                  />
+
+                  {/* Pill Sort Select */}
+                  <PrecisionSelect
+                    pill
+                    value={sortMode}
+                    onChange={(v) => setSortMode(v as SortMode)}
+                    icon={<ArrowUpDown className="h-3 w-3" />}
+                    options={[
+                      { value: "seq", label: t("默认序号", "Default Order") },
+                      { value: "expiry", label: t("到期日优先", "Due Soonest") },
+                      { value: "name", label: t("名称排序", "By Name") },
+                    ]}
+                    className="h-[34px] min-w-[8.75rem] bg-[#fafafa] shadow-none dark:bg-white/[0.04]"
+                  />
+
+                  <AnimatePresence>
+                    {statusFilter !== "all" && (
+                      <motion.button
+                        key="status-chip"
+                        type="button"
+                        initial={{ opacity: 0, scale: 0.88, x: -4 }}
+                        animate={{ opacity: 1, scale: 1, x: 0 }}
+                        exit={{ opacity: 0, scale: 0.88, x: -4 }}
+                        whileTap={TAP_SCALE}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => handleSelectStatusFilter("all")}
+                        title={t("清除效期状态筛选", "Clear Status Filter")}
+                        className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-zinc-100 px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.14]"
+                      >
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            statusMeta[statusFilter].dot
+                          )}
+                        />
+                        <span>{statusMeta[statusFilter].label}</span>
+                        <X className="h-3 w-3 text-zinc-400" />
+                      </motion.button>
+                    )}
+
+                    {hasActiveFilters && (
+                      <motion.button
+                        key="reset-filters-btn"
+                        type="button"
+                        initial={{ opacity: 0, scale: 0.9 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.9 }}
+                        whileTap={TAP_SCALE}
+                        transition={SPRING_SNAPPY}
+                        onClick={resetAllFilters}
+                        className="h-[34px] shrink-0 whitespace-nowrap rounded-full bg-zinc-100 px-3 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-200/80 hover:text-zinc-950 dark:bg-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.14] dark:hover:text-white"
+                      >
+                        {t("重置筛选", "Reset Filters")}
+                      </motion.button>
+                    )}
+                  </AnimatePresence>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label={t("校验方式", "Calibration Method")}
+                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-[9px] border border-zinc-200/55 bg-zinc-200/60 p-[3px] dark:border-white/[0.06] dark:bg-white/[0.06]"
+                >
+                  {(
+                    [
+                      { id: "all", label: t("全部方式", "All") },
+                      { id: "external", label: t("外校", "External") },
+                      { id: "internal", label: t("内校", "Internal") },
+                      { id: "exempt", label: t("免校", "Exempt") },
+                    ] as const
+                  ).map((item) => {
+                    const active = calTypeFilter === item.id;
+                    return (
+                      <motion.button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={active}
+                        whileTap={TAP_SCALE_SUBTLE}
+                        onClick={() => setCalTypeFilter(item.id)}
+                        className={cn(
+                          "relative h-[26px] whitespace-nowrap rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
+                          active
+                            ? "font-semibold text-zinc-950 dark:text-white"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
+                        )}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="cal-type-pill"
+                            transition={SPRING_SNAPPY}
+                            className="absolute inset-0 rounded-[6px] border border-zinc-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.07)] dark:border-white/[0.1] dark:bg-white/[0.13] dark:shadow-none"
+                          />
+                        )}
+                        <span className="relative z-10">{item.label}</span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div
-                className={cn(
-                  "flex flex-wrap items-center gap-x-4 gap-y-1.5 px-6 py-1.5",
-                  !compactToolbar && "bg-zinc-50/80 dark:bg-white/[0.025]"
-                )}
-              >
+              {/* 3. Full-bleed Expiry Filter Strip with unified hairline bottom rule */}
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-zinc-100 px-7 pb-2.5 dark:border-white/[0.06]">
                 <div
                   role="group"
                   aria-label={t("到期筛选", "Due Window")}
-                  className="flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-1.5 min-[1160px]:gap-x-1"
+                  className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5"
                 >
-                  <span className="mr-1 inline-flex h-7 shrink-0 select-none items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <span className="mr-1 inline-flex h-7 shrink-0 select-none items-center gap-1.5 whitespace-nowrap text-[11.5px] font-medium text-zinc-500 dark:text-zinc-400">
                     <CalendarClock className="h-3.5 w-3.5" />
                     <span>{t("到期筛选", "Due Window")}</span>
                   </span>
@@ -3650,17 +3737,17 @@ export default function App() {
                     onClick={() => handleSelectExpiryFilter("all")}
                     aria-pressed={expiryFilter === "all"}
                     className={cn(
-                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-1.5 text-[11px] min-[1160px]:px-2 font-medium transition-colors",
+                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors",
                       expiryFilter === "all"
-                        ? "text-zinc-900 dark:text-zinc-100"
-                        : "text-zinc-600 hover:bg-zinc-200/55 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                        ? "text-zinc-950 dark:text-zinc-50"
+                        : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
                     )}
                   >
                     {expiryFilter === "all" && (
                       <motion.span
                         layoutId="expiry-filter-pill"
                         transition={SPRING_SNAPPY}
-                        className="absolute inset-0 rounded-[5px] bg-zinc-200/75 dark:bg-white/[0.11]"
+                        className="absolute inset-0 rounded-full bg-zinc-100 dark:bg-white/[0.1]"
                       />
                     )}
                     <span className="relative z-10">{t("全部", "All")}</span>
@@ -3682,7 +3769,7 @@ export default function App() {
                         style={visuals.cssVars}
                         aria-pressed={active}
                         className={cn(
-                          "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-1.5 text-[11px] min-[1160px]:px-2 font-medium transition-colors",
+                          "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors",
                           active
                             ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]"
                             : "text-zinc-600 hover:bg-[var(--tier-bg)] dark:text-zinc-300 dark:hover:bg-[var(--tier-bg-dark)]"
@@ -3696,7 +3783,7 @@ export default function App() {
                           <motion.span
                             layoutId="expiry-filter-pill"
                             transition={SPRING_SNAPPY}
-                            className="absolute inset-0 rounded-[5px] border border-[var(--tier-border)] bg-[var(--tier-bg)] dark:border-[var(--tier-border-dark)] dark:bg-[var(--tier-bg-dark)]"
+                            className="absolute inset-0 rounded-full border border-[var(--tier-border)] bg-[var(--tier-bg)] dark:border-[var(--tier-border-dark)] dark:bg-[var(--tier-bg-dark)]"
                           />
                         )}
                         <span
@@ -3707,7 +3794,7 @@ export default function App() {
                         <SlidingNumber
                           value={count}
                           className={cn(
-                            "relative z-10 text-[10.5px] tabular-nums",
+                            "relative z-10 font-mono text-[10.5px] tabular-nums",
                             active
                               ? "font-semibold"
                               : count > 0
@@ -3729,7 +3816,7 @@ export default function App() {
                       )
                     }
                     className={cn(
-                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-1.5 text-[11px] min-[1160px]:px-2 font-medium transition-colors",
+                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors",
                       expiryFilter === "expired"
                         ? "text-rose-700 dark:text-rose-300"
                         : "text-zinc-600 hover:bg-rose-500/[0.07] dark:text-zinc-300 dark:hover:bg-rose-500/[0.12]"
@@ -3741,7 +3828,7 @@ export default function App() {
                       <motion.span
                         layoutId="expiry-filter-pill"
                         transition={SPRING_SNAPPY}
-                        className="absolute inset-0 rounded-[5px] border border-rose-500/25 bg-rose-500/[0.09] dark:border-rose-500/35 dark:bg-rose-500/[0.15]"
+                        className="absolute inset-0 rounded-full border border-rose-500/25 bg-rose-500/[0.09] dark:border-rose-500/35 dark:bg-rose-500/[0.15]"
                       />
                     )}
                     <span className="relative z-10 h-1.5 w-1.5 rounded-full bg-rose-500 shrink-0" />
@@ -3749,7 +3836,7 @@ export default function App() {
                     <SlidingNumber
                       value={expiryFilterCounts.expired}
                       className={cn(
-                        "relative z-10 text-[10.5px] tabular-nums",
+                        "relative z-10 font-mono text-[10.5px] tabular-nums",
                         expiryFilterCounts.expired > 0
                           ? "text-rose-600 dark:text-rose-400 font-semibold"
                           : "text-zinc-300 dark:text-zinc-600"
@@ -3760,54 +3847,13 @@ export default function App() {
                     type="button"
                     whileTap={TAP_SCALE}
                     onClick={() => openSettingsTab("alerts")}
-                    className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-200/55 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
                     aria-label={t("预警设置", "Alert Settings")}
                     title={t("预警设置", "Alert Settings")}
                   >
                     <SlidersHorizontal className="h-3 w-3" />
                     <span className="hidden min-[1160px]:inline">{t("预警设置", "Alert Rules")}</span>
                   </motion.button>
-                </div>
-
-                <div
-                  role="group"
-                  aria-label={t("校验方式", "Calibration Method")}
-                  className="ml-auto inline-flex shrink-0 items-center rounded-md bg-zinc-200/60 p-0.5 dark:bg-white/[0.06]"
-                >
-                  {(
-                    [
-                      { id: "all", label: t("全部方式", "All") },
-                      { id: "external", label: t("外校", "External") },
-                      { id: "internal", label: t("内校", "Internal") },
-                      { id: "exempt", label: t("免校", "Exempt") },
-                    ] as const
-                  ).map((item) => {
-                    const active = calTypeFilter === item.id;
-                    return (
-                      <motion.button
-                        key={item.id}
-                        type="button"
-                        aria-pressed={active}
-                        whileTap={TAP_SCALE_SUBTLE}
-                        onClick={() => setCalTypeFilter(item.id)}
-                        className={cn(
-                          "relative h-6 whitespace-nowrap rounded px-2 text-[11px] min-[1160px]:px-2.5 font-medium transition-colors",
-                          active
-                            ? "text-zinc-900 dark:text-white"
-                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
-                        )}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="cal-type-pill"
-                            transition={SPRING_SNAPPY}
-                            className="absolute inset-0 rounded bg-white shadow-sm dark:bg-white/[0.12] dark:shadow-none"
-                          />
-                        )}
-                        <span className="relative z-10">{item.label}</span>
-                      </motion.button>
-                    );
-                  })}
                 </div>
               </div>
             </div>
@@ -3820,20 +3866,28 @@ export default function App() {
               </div>
             ) : instruments.length === 0 ? (
               <div className="flex-1 flex items-center justify-center p-8">
-                <div className="text-center max-w-sm space-y-4">
-                  <div className="h-12 w-12 rounded-2xl bg-zinc-100 dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-center mx-auto text-zinc-500 dark:text-zinc-400">
+                <div className="text-center max-w-sm space-y-3">
+                  <div className="h-11 w-11 rounded-xl bg-zinc-100 dark:bg-white/[0.06] flex items-center justify-center mx-auto text-zinc-500 dark:text-zinc-400">
                     <FileSpreadsheet className="h-5 w-5" />
                   </div>
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">
-                    {t("暂无设备记录", "No Equipment Records Yet")}
-                  </h3>
-                  <div className="flex items-center justify-center gap-2.5 pt-1">
+                  <div className="space-y-1">
+                    <h3 className="text-[14px] font-semibold text-zinc-950 dark:text-zinc-50">
+                      {t("还没有登记任何设备记录", "No Equipment Records Yet")}
+                    </h3>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      {t(
+                        "支持直接拖入 .xlsx 台账文件批量导入，或手动新增设备档案。",
+                        "Drag and drop an .xlsx file to import in batch, or add a new record manually."
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-center gap-2 pt-1.5">
                     {auth.isAdmin ? (
                       <>
                         <button
                           type="button"
                           onClick={() => setImportModalOpen(true)}
-                          className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] hover:bg-zinc-50 dark:hover:bg-white/[0.08] shadow-tactile text-zinc-800 dark:text-zinc-100 text-xs font-medium"
+                          className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-zinc-800 dark:text-zinc-100 text-xs font-medium transition-colors"
                         >
                           <Upload className="h-3.5 w-3.5" />
                           <span>{t("导入 Excel", "Import Excel")}</span>
@@ -3841,7 +3895,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={openCreateDrawer}
-                          className="btn-sheen btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 shadow-tactile-primary text-white dark:text-zinc-950 text-xs font-medium"
+                          className="btn-sheen btn-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 shadow-tactile-primary text-white dark:text-zinc-950 text-xs font-medium transition-colors"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           <span>{t("新增设备", "Add Item")}</span>
@@ -3851,7 +3905,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setLoginModalOpen(true)}
-                        className="btn-sheen btn-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 shadow-tactile-primary text-white dark:text-zinc-950 text-xs font-medium"
+                        className="btn-sheen btn-tactile inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 shadow-tactile-primary text-white dark:text-zinc-950 text-xs font-medium transition-colors"
                       >
                         <LogIn className="h-3.5 w-3.5" />
                         <span>{t("登录", "Sign In")}</span>
@@ -3861,14 +3915,17 @@ export default function App() {
                 </div>
               </div>
             ) : deferredFilteredInstruments.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-center">
+              <div className="flex-1 flex flex-col items-center justify-center gap-2.5 p-8 text-center">
+                <p className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
+                  {t("没有找到匹配的设备记录", "No matching equipment records")}
+                </p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {t("无匹配记录", "No matching records")}
+                  {t("请尝试调整搜索关键词或筛选条件", "Try adjusting your search query or active filters")}
                 </p>
                 <button
                   type="button"
                   onClick={resetAllFilters}
-                  className="btn-tactile px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.03] shadow-tactile text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06]"
+                  className="btn-tactile mt-1 px-3.5 py-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-xs font-medium text-zinc-800 dark:text-zinc-100 transition-colors"
                 >
                   {t("重置筛选", "Reset Filters")}
                 </button>
@@ -3919,11 +3976,7 @@ export default function App() {
               onBatchDelete={handleBatchDelete}
             />
 
-            <footer className="relative z-30 flex h-9 shrink-0 items-center px-6">
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 -top-2 bottom-0 -z-10 bg-white/85 backdrop-blur-sm [mask-image:linear-gradient(transparent,black_0.5rem)] dark:bg-[#09090b]/85"
-              />
+            <footer className="relative flex h-10 shrink-0 items-center border-t border-zinc-100 bg-white px-7 dark:border-white/[0.06] dark:bg-[#09090b]">
               <TablePagination
                 currentPage={safePage}
                 totalPages={totalPages}

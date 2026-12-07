@@ -60,6 +60,10 @@ pub const LOCAL_ONLY_SETTING_KEYS: &[&str] = &[
     "backup_include_reports",
     "backup_include_settings",
     "backup_include_workbench",
+    // Device-local window geometry (size only; window always re-centers on launch)
+    "window_width",
+    "window_height",
+    "window_maximized",
     // TOTP / login throttle state (sealed with a device-bound key; see totp.rs)
     "totp_enabled",
     "totp_secret_enc",

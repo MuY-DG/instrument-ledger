@@ -15,7 +15,6 @@ interface WindowTitleBarProps {
   /** Hide interactive buttons (e.g., booting or locked) while keeping the top chrome height */
   hideActions?: boolean;
   blockActions?: boolean;
-  workspaceTitle?: React.ReactNode;
   rightActions?: React.ReactNode;
   sidebarCollapsed?: boolean;
   sidebarWidth?: number;
@@ -26,7 +25,7 @@ interface WindowTitleBarProps {
   glassSkip?: boolean;
 }
 
-const TOPBAR_HEIGHT_PX = 38;
+const TOPBAR_HEIGHT_PX = 40;
 const ACTION_CLASS =
   "relative grid size-7 shrink-0 place-items-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/65 hover:text-zinc-950 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white";
 
@@ -70,7 +69,6 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   minimalDragOnly = false,
   hideActions = false,
   blockActions = false,
-  workspaceTitle,
   rightActions,
   sidebarCollapsed = false,
   sidebarWidth = 0,
@@ -141,7 +139,7 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
     return (
       <div
         data-tauri-drag-region
-        className="fixed top-0 inset-x-0 h-[38px] z-[150] select-none no-print"
+        className="fixed top-0 inset-x-0 h-[40px] z-[150] select-none no-print"
       />
     );
   }
@@ -149,12 +147,11 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   // Keep traffic-light clearance accurate on macOS across any WebView zoom level
   const safeZoom = Math.max(0.75, Math.min(1.5, uiZoom || 1));
   const leftPaddingPx =
-    isMacDesktop && !isFullscreen ? Math.max(74, Math.ceil(78 / safeZoom)) : 12;
+    isMacDesktop && !isFullscreen ? Math.max(76, Math.ceil(78 / safeZoom)) : 12;
   const showAppActions = !hideActions && !minimalDragOnly;
   const sidebarControlWidth = showAppActions && onToggleSidebar
     ? Math.max(28, sidebarWidth - leftPaddingPx - 12)
     : 0;
-  const workspaceTitleInset = Math.max(12, sidebarWidth + 24 - leftPaddingPx - sidebarControlWidth);
   const maximizeLabel = isMaximized ? t("还原窗口", "Restore Window") : t("最大化", "Maximize");
 
   return (
@@ -207,18 +204,7 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
         )}
       </motion.div>
 
-      {showAppActions && workspaceTitle && (
-        <motion.div
-          initial={false}
-          animate={{ marginLeft: workspaceTitleInset }}
-          transition={SPRING_SMOOTH}
-          className="flex min-w-0 items-center"
-        >
-          {workspaceTitle}
-        </motion.div>
-      )}
-
-      {/* Keep blank window drag space above full-window dialog backdrops. */}
+      {/* Keep clean blank window drag space (page titles belong in the workspace editorial header). */}
       <div
         className={cn(
           "relative flex-1 self-stretch",
@@ -227,17 +213,24 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
       />
       {showAppActions && rightActions && (
         <div className={cn(
-          "relative z-30 mr-2 flex shrink-0 items-center gap-1 transition-opacity duration-150",
+          "relative z-30 flex shrink-0 items-center gap-1.5 transition-opacity duration-150",
+          showWindowsControls ? "mr-0" : "mr-3.5",
           isMacDesktop && !windowFocused && "opacity-75"
         )}>
           {rightActions}
+          {showWindowsControls && (
+            <span
+              aria-hidden="true"
+              className="ml-1.5 h-4 w-px shrink-0 bg-zinc-200/90 dark:bg-white/[0.1]"
+            />
+          )}
         </div>
       )}
       {showWindowsControls && (
-        <div className={cn(
-          "relative z-[125] flex shrink-0 items-center gap-0.5 px-1.5",
-          showAppActions && rightActions && "before:mr-1.5 before:h-4 before:w-px before:bg-zinc-200/90 dark:before:bg-white/[0.1]"
-        )} data-tauri-drag-region="false">
+        <div
+          className="relative z-[125] flex shrink-0 items-center gap-0.5 px-1.5"
+          data-tauri-drag-region="false"
+        >
           {[
             {
               id: "minimize",

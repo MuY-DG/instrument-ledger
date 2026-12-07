@@ -26,7 +26,7 @@ const REFILL_STEP = 4;
 
 // Pixel-aligned CSS Grid with leading selection checkbox column + sequence + 3 elastic columns + utility columns
 const TABLE_GRID_COLS =
-  "grid-cols-[44px_46px_minmax(144px,22fr)_minmax(110px,16fr)_minmax(122px,18fr)_124px_106px_120px_130px_104px]";
+  "grid-cols-[48px_46px_minmax(144px,22fr)_minmax(110px,16fr)_minmax(122px,18fr)_124px_106px_120px_130px_108px]";
 
 interface WindowRange {
   start: number;
@@ -130,19 +130,19 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         onClick={() => onView(inst)}
         style={rowStyle}
         className={cn(
-          "group grid items-center border-b border-zinc-100 dark:border-white/[0.05] text-sm cursor-pointer transition-colors duration-150",
+          "group grid items-center border-b border-zinc-100 dark:border-white/[0.06] text-sm cursor-pointer transition-colors duration-150",
           TABLE_GRID_COLS,
           isActive
             ? "bg-indigo-50/75 dark:bg-indigo-500/[0.11]"
             : isSelected
               ? "bg-indigo-50/45 dark:bg-indigo-500/[0.065] hover:bg-indigo-50/75 dark:hover:bg-indigo-500/[0.1]"
-              : "hover:bg-zinc-50/90 dark:hover:bg-white/[0.025]"
+              : "hover:bg-zinc-50/85 dark:hover:bg-white/[0.025]"
         )}
       >
         {/* Row Selection Checkbox (supports Shift+Click range selection) */}
         <div
           role="cell"
-          className="flex h-full items-center pl-6"
+          className="flex h-full items-center pl-7"
           onClick={(e) => {
             e.stopPropagation();
             if ((e.target as HTMLElement).closest("button")) return;
@@ -316,7 +316,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
             <button
               type="button"
               onClick={() => onOpenReport(inst)}
-              className="btn-tactile inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-100/90 hover:bg-zinc-200/80 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-white/[0.08] shadow-hairline text-[11.5px] font-medium max-w-[122px]"
+              className="btn-tactile inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-zinc-700 dark:text-zinc-200 text-[11.5px] font-medium max-w-[122px]"
               title={`点击预览最新报告：${inst.latestReportName || ""}`}
             >
               <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
@@ -328,7 +328,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
             <button
               type="button"
               onClick={() => onOpenReport(inst)}
-              className="btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 text-[11.5px]"
+              className="btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 text-[11.5px]"
             >
               <Plus className="h-3 w-3" />
               <span>{t("上传", "Upload")}</span>
@@ -343,14 +343,14 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         {/* Row Actions */}
         <div
           role="cell"
-          className="py-2.5 pl-3 pr-6 text-right whitespace-nowrap"
+          className="py-2.5 pl-3 pr-7 text-right whitespace-nowrap"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="inline-flex items-center gap-0.5 opacity-65 group-hover:opacity-100 transition-opacity duration-150">
             <button
               type="button"
               onClick={() => onView(inst)}
-              className="btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
+              className="btn-tactile grid size-7 place-items-center rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
               title="查看完整档案"
             >
               <Eye className="h-3.5 w-3.5" />
@@ -360,7 +360,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
                 <button
                   type="button"
                   onClick={() => onEdit(inst)}
-                  className="btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-500/10"
+                  className="btn-tactile grid size-7 place-items-center rounded-lg text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-500/10"
                   title="编辑记录"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
@@ -368,7 +368,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
                 <button
                   type="button"
                   onClick={() => onDelete(inst)}
-                  className="btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10"
+                  className="btn-tactile grid size-7 place-items-center rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10"
                   title="删除记录"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -623,7 +623,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
         {/* Solid opaque sticky header — eliminates per-frame WKWebView backdrop-filter readback */}
         <div
           role="rowgroup"
-          className="sticky top-0 z-10 bg-white dark:bg-[#09090b]"
+          className="sticky top-0 z-10 border-b border-zinc-100 bg-white dark:border-white/[0.06] dark:bg-[#09090b]"
         >
           <div
             role="row"
@@ -634,7 +634,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
           >
             <div
               role="columnheader"
-              className="flex items-center py-2.5 pl-6"
+              className="flex items-center py-2.5 pl-7"
             >
               <PrecisionCheckbox
                 checked={allVisibleSelected}
@@ -676,7 +676,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
             <div role="columnheader" className="py-2.5 px-3">
               {t("校验报告", "Reports")}
             </div>
-            <div role="columnheader" className="py-2.5 pl-3 pr-6 text-right">
+            <div role="columnheader" className="py-2.5 pl-3 pr-7 text-right">
               {t("操作", "Actions")}
             </div>
           </div>

@@ -14,14 +14,15 @@ mod workbench_store;
 #[cfg(windows)]
 mod windows_icon;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 #[cfg(not(target_os = "macos"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalSize, WebviewWindowBuilder};
 
 use crate::app_icon::{apply_app_icon_by_id, DEFAULT_APP_ICON_ID};
 use crate::auth::SessionState;
@@ -35,6 +36,173 @@ use crate::db::{
 use crate::storage::{
     ensure_storage_dirs, migrate_legacy_data_dir_if_needed, resolve_app_paths,
 };
+
+const WINDOW_WIDTH_KEY: &str = "window_width";
+const WINDOW_HEIGHT_KEY: &str = "window_height";
+const WINDOW_MAXIMIZED_KEY: &str = "window_maximized";
+const MIN_SAVED_WINDOW_WIDTH: f64 = 1024.0;
+const MIN_SAVED_WINDOW_HEIGHT: f64 = 680.0;
+const MAX_SAVED_WINDOW_DIMENSION: f64 = 10000.0;
+const WINDOW_SIZE_SAVE_DEBOUNCE_MS: u64 = 300;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowSizeSnapshot {
+    width: Option<u32>,
+    height: Option<u32>,
+    maximized: bool,
+}
+
+struct WindowSizeTrackerInner {
+    current: WindowSizeSnapshot,
+    persisted: WindowSizeSnapshot,
+}
+
+struct WindowSizeTracker {
+    state: Mutex<WindowSizeTrackerInner>,
+    save_seq: AtomicU64,
+}
+
+impl WindowSizeTracker {
+    fn new(initial: WindowSizeSnapshot) -> Self {
+        Self {
+            state: Mutex::new(WindowSizeTrackerInner {
+                current: initial,
+                persisted: initial,
+            }),
+            save_seq: AtomicU64::new(0),
+        }
+    }
+}
+
+fn parse_saved_window_dimension(raw: Option<String>, min_val: f64) -> Option<u32> {
+    let val = raw?.trim().parse::<f64>().ok()?;
+    if !val.is_finite() || val < min_val || val > MAX_SAVED_WINDOW_DIMENSION {
+        return None;
+    }
+    Some(val.round() as u32)
+}
+
+fn clamp_window_size_to_work_area(width: f64, height: f64, work_w: f64, work_h: f64) -> (f64, f64) {
+    let min_w = MIN_SAVED_WINDOW_WIDTH.min(work_w);
+    let min_h = MIN_SAVED_WINDOW_HEIGHT.min(work_h);
+    (
+        width.min(work_w).max(min_w).round(),
+        height.min(work_h).max(min_h).round(),
+    )
+}
+
+fn flush_window_size(app: &AppHandle) {
+    let Some(tracker) = app.try_state::<WindowSizeTracker>() else {
+        return;
+    };
+    let snapshot = {
+        let Ok(guard) = tracker.state.lock() else {
+            return;
+        };
+        if guard.current == guard.persisted {
+            return;
+        }
+        guard.current
+    };
+
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let saved_ok = if let Ok(conn) = app_state.db.lock() {
+        let mut ok = true;
+        if let Some(w) = snapshot.width {
+            ok &= set_setting(&conn, WINDOW_WIDTH_KEY, &w.to_string()).is_ok();
+        }
+        if let Some(h) = snapshot.height {
+            ok &= set_setting(&conn, WINDOW_HEIGHT_KEY, &h.to_string()).is_ok();
+        }
+        ok &= set_setting(
+            &conn,
+            WINDOW_MAXIMIZED_KEY,
+            if snapshot.maximized { "1" } else { "0" },
+        )
+        .is_ok();
+        ok
+    } else {
+        false
+    };
+
+    if saved_ok {
+        if let Ok(mut guard) = tracker.state.lock() {
+            guard.persisted = snapshot;
+        }
+    }
+}
+
+fn record_window_resize(window: &tauri::Window, physical_size: PhysicalSize<u32>) {
+    if !window.is_visible().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return;
+    }
+
+    let app = window.app_handle();
+    let Some(tracker) = app.try_state::<WindowSizeTracker>() else {
+        return;
+    };
+
+    let maximized = window.is_maximized().unwrap_or(false);
+    let mut next_size: Option<(u32, u32)> = None;
+    if !maximized {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let logical = physical_size.to_logical::<f64>(scale);
+        if !logical.width.is_finite() || !logical.height.is_finite() {
+            return;
+        }
+        let w = logical.width.round();
+        let h = logical.height.round();
+        if w < MIN_SAVED_WINDOW_WIDTH
+            || h < MIN_SAVED_WINDOW_HEIGHT
+            || w > MAX_SAVED_WINDOW_DIMENSION
+            || h > MAX_SAVED_WINDOW_DIMENSION
+        {
+            return;
+        }
+        next_size = Some((w as u32, h as u32));
+    }
+
+    let dirty = {
+        let Ok(mut guard) = tracker.state.lock() else {
+            return;
+        };
+        let mut updated = guard.current;
+        if maximized {
+            updated.maximized = true;
+        } else if let Some((w, h)) = next_size {
+            updated.width = Some(w);
+            updated.height = Some(h);
+            updated.maximized = false;
+        }
+        if updated == guard.current {
+            false
+        } else {
+            guard.current = updated;
+            guard.current != guard.persisted
+        }
+    };
+
+    if dirty {
+        let seq = tracker.save_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(WINDOW_SIZE_SAVE_DEBOUNCE_MS));
+            if let Some(t) = app_handle.try_state::<WindowSizeTracker>() {
+                if t.save_seq.load(Ordering::SeqCst) == seq {
+                    flush_window_size(&app_handle);
+                }
+            }
+        });
+    }
+}
 
 fn build_tray_menu(app: &AppHandle, is_en: bool) -> Result<Menu<tauri::Wry>, tauri::Error> {
     let show_label = if is_en { "Show Window" } else { "显示主窗口" };
@@ -100,6 +268,7 @@ fn setup_tray(
                 lock_app_from_tray(app);
             }
             "tray_quit" => {
+                flush_window_size(app);
                 let state = app.state::<AppState>();
                 state.allow_exit.store(true, Ordering::SeqCst);
                 app.exit(0);
@@ -178,12 +347,28 @@ pub fn run() {
             let startup_icon_id = get_setting(&conn, "app_icon_id")?
                 .unwrap_or_else(|| DEFAULT_APP_ICON_ID.to_string());
             let startup_custom_icons = load_custom_app_icons(&conn);
+            let saved_window_width = parse_saved_window_dimension(
+                get_setting(&conn, WINDOW_WIDTH_KEY)?,
+                MIN_SAVED_WINDOW_WIDTH,
+            );
+            let saved_window_height = parse_saved_window_dimension(
+                get_setting(&conn, WINDOW_HEIGHT_KEY)?,
+                MIN_SAVED_WINDOW_HEIGHT,
+            );
+            let saved_window_maximized =
+                get_setting(&conn, WINDOW_MAXIMIZED_KEY)?.as_deref() == Some("1");
             let data_dir_for_icon = data_dir.clone();
 
             #[cfg(windows)]
             if let Err(err) = windows_icon::set_app_id(&app.config().identifier) {
                 eprintln!("设置 Windows 应用标识失败: {err}");
             }
+
+            app.manage(WindowSizeTracker::new(WindowSizeSnapshot {
+                width: saved_window_width,
+                height: saved_window_height,
+                maximized: saved_window_maximized,
+            }));
 
             app.manage(AppState {
                 db: Mutex::new(conn),
@@ -203,6 +388,12 @@ pub fn run() {
             if let Some(win_cfg) = app.config().app.windows.first() {
                 if app.get_webview_window(&win_cfg.label).is_none() {
                     let mut builder = WebviewWindowBuilder::from_config(app.handle(), win_cfg)?;
+                    if let (Some(w), Some(h)) = (saved_window_width, saved_window_height) {
+                        builder = builder.inner_size(w as f64, h as f64).center();
+                    }
+                    if saved_window_maximized {
+                        builder = builder.maximized(true);
+                    }
                     #[cfg(windows)]
                     {
                         builder = builder.decorations(false).title("InstrumentLedger");
@@ -210,7 +401,29 @@ pub fn run() {
                     if let Some(webview_dir) = resolved_paths.webview_data_dir {
                         builder = builder.data_directory(webview_dir);
                     }
-                    builder.build()?;
+                    let win = builder.build()?;
+                    if !saved_window_maximized {
+                        if let (Some(w), Some(h)) = (saved_window_width, saved_window_height) {
+                            if let Ok(Some(monitor)) = win.current_monitor() {
+                                let scale = monitor.scale_factor();
+                                if scale.is_finite() && scale > 0.0 {
+                                    let work = monitor.work_area().size.to_logical::<f64>(scale);
+                                    let (cw, ch) = clamp_window_size_to_work_area(
+                                        w as f64,
+                                        h as f64,
+                                        work.width,
+                                        work.height,
+                                    );
+                                    if (cw - w as f64).abs() >= 1.0
+                                        || (ch - h as f64).abs() >= 1.0
+                                    {
+                                        let _ = win.set_size(LogicalSize::new(cw, ch));
+                                        let _ = win.center();
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -231,27 +444,37 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<AppState>();
-                if state.allow_exit.load(Ordering::SeqCst) {
-                    return;
+            match event {
+                tauri::WindowEvent::Resized(size) => {
+                    record_window_resize(window, *size);
                 }
-                let close_behavior = state
-                    .db
-                    .lock()
-                    .map(|conn| load_close_behavior(&conn))
-                    .unwrap_or_else(|_| "ask".to_string());
-                api.prevent_close();
-                match close_behavior.as_str() {
-                    "exit" => {
-                        state.allow_exit.store(true, Ordering::SeqCst);
-                        window.app_handle().exit(0);
+                tauri::WindowEvent::Destroyed => {
+                    flush_window_size(window.app_handle());
+                }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    flush_window_size(window.app_handle());
+                    let state = window.state::<AppState>();
+                    if state.allow_exit.load(Ordering::SeqCst) {
+                        return;
                     }
-                    "minimize_to_tray" => hide_main_window_and_maybe_lock(window.app_handle()),
-                    _ => {
-                        let _ = window.emit("close-requested-prompt", ());
+                    let close_behavior = state
+                        .db
+                        .lock()
+                        .map(|conn| load_close_behavior(&conn))
+                        .unwrap_or_else(|_| "ask".to_string());
+                    api.prevent_close();
+                    match close_behavior.as_str() {
+                        "exit" => {
+                            state.allow_exit.store(true, Ordering::SeqCst);
+                            window.app_handle().exit(0);
+                        }
+                        "minimize_to_tray" => hide_main_window_and_maybe_lock(window.app_handle()),
+                        _ => {
+                            let _ = window.emit("close-requested-prompt", ());
+                        }
                     }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -333,11 +556,64 @@ pub fn run() {
         .expect("error while building InstrumentLedger application");
 
     app.run(|app_handle, event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = event {
-            show_main_window(app_handle);
+        match event {
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                flush_window_size(app_handle);
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                show_main_window(app_handle);
+            }
+            _ => {}
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (app_handle, event);
     });
+}
+
+#[cfg(test)]
+mod window_size_tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_window_dimensions_and_rejects_out_of_range() {
+        assert_eq!(
+            parse_saved_window_dimension(Some("1280".into()), MIN_SAVED_WINDOW_WIDTH),
+            Some(1280)
+        );
+        assert_eq!(
+            parse_saved_window_dimension(Some("1360.6".into()), MIN_SAVED_WINDOW_WIDTH),
+            Some(1361)
+        );
+        assert_eq!(
+            parse_saved_window_dimension(Some("600".into()), MIN_SAVED_WINDOW_WIDTH),
+            None
+        );
+        assert_eq!(
+            parse_saved_window_dimension(Some("0".into()), MIN_SAVED_WINDOW_HEIGHT),
+            None
+        );
+        assert_eq!(
+            parse_saved_window_dimension(Some("NaN".into()), MIN_SAVED_WINDOW_WIDTH),
+            None
+        );
+        assert_eq!(
+            parse_saved_window_dimension(Some("99999".into()), MIN_SAVED_WINDOW_WIDTH),
+            None
+        );
+        assert_eq!(
+            parse_saved_window_dimension(None, MIN_SAVED_WINDOW_WIDTH),
+            None
+        );
+    }
+
+    #[test]
+    fn clamps_saved_size_to_smaller_monitor_work_area() {
+        assert_eq!(
+            clamp_window_size_to_work_area(1320.0, 820.0, 1512.0, 940.0),
+            (1320.0, 820.0)
+        );
+        assert_eq!(
+            clamp_window_size_to_work_area(2200.0, 1200.0, 1512.0, 940.0),
+            (1512.0, 940.0)
+        );
+    }
 }

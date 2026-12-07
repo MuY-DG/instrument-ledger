@@ -181,6 +181,7 @@ interface PrecisionSelectProps<T extends string | number = string> {
   icon?: React.ReactNode;
   placeholder?: string;
   size?: "xs" | "sm" | "md";
+  pill?: boolean;
   align?: "left" | "right";
   className?: string;
   menuClassName?: string;
@@ -194,6 +195,7 @@ export function PrecisionSelect<T extends string | number = string>({
   icon,
   placeholder = "请选择",
   size = "sm",
+  pill = false,
   align = "left",
   className,
   menuClassName,
@@ -305,8 +307,13 @@ export function PrecisionSelect<T extends string | number = string>({
     };
   }, [open, options, highlightIdx, onChange]);
 
-  const sizeCls =
-    size === "xs"
+  const sizeCls = pill
+    ? size === "xs"
+      ? "px-3 py-1.5 text-xs rounded-full gap-1.5"
+      : size === "md"
+        ? "px-3.5 py-2 text-xs sm:text-sm rounded-full gap-2"
+        : "px-3 py-1.5 text-xs rounded-full gap-1.5"
+    : size === "xs"
       ? "px-2.5 py-1.5 text-xs rounded-lg gap-1.5"
       : size === "md"
         ? "px-3 py-2 text-xs sm:text-sm rounded-xl gap-2"
@@ -432,6 +439,7 @@ interface SearchFieldProps {
   onChange: (value: string) => void;
   placeholder?: string;
   icon: React.ReactNode;
+  pill?: boolean;
   className?: string;
   inputClassName?: string;
 }
@@ -441,6 +449,7 @@ export const SearchField: React.FC<SearchFieldProps> = ({
   onChange,
   placeholder,
   icon,
+  pill = false,
   className,
   inputClassName,
 }) => {
@@ -449,7 +458,8 @@ export const SearchField: React.FC<SearchFieldProps> = ({
   return (
     <div
       className={cn(
-        "relative flex items-center rounded-lg border bg-white dark:bg-white/[0.03] shadow-tactile transition-all duration-200",
+        "relative flex items-center border bg-white dark:bg-white/[0.03] shadow-tactile transition-all duration-200",
+        pill ? "rounded-full" : "rounded-lg",
         focused
           ? "border-zinc-400/90 dark:border-white/25 ring-[3px] ring-zinc-900/[0.055] dark:ring-white/[0.08]"
           : "border-zinc-200/95 dark:border-white/[0.09] hover:border-zinc-300 dark:hover:border-white/[0.16]",
@@ -458,7 +468,8 @@ export const SearchField: React.FC<SearchFieldProps> = ({
     >
       <span
         className={cn(
-          "pl-2.5 pr-1.5 flex items-center transition-colors duration-150 pointer-events-none",
+          "flex items-center transition-colors duration-150 pointer-events-none",
+          pill ? "pl-3.5 pr-2" : "pl-2.5 pr-1.5",
           focused
             ? "text-zinc-700 dark:text-zinc-200"
             : "text-zinc-400 dark:text-zinc-500"
@@ -474,7 +485,8 @@ export const SearchField: React.FC<SearchFieldProps> = ({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         className={cn(
-          "w-full py-1.5 pr-7 text-xs bg-transparent text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none",
+          "w-full py-1.5 text-xs bg-transparent text-zinc-900 dark:text-zinc-100 placeholder-zinc-400 dark:placeholder-zinc-500 focus:outline-none",
+          pill ? "pr-8" : "pr-7",
           inputClassName
         )}
       />
@@ -490,7 +502,10 @@ export const SearchField: React.FC<SearchFieldProps> = ({
             transition={SPRING_SNAPPY}
             onClick={() => onChange("")}
             aria-label="清空搜索"
-            className="absolute right-1.5 p-0.5 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] transition-colors"
+            className={cn(
+              "absolute p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] transition-colors",
+              pill ? "right-2 rounded-full" : "right-1.5 rounded-md"
+            )}
           >
             <X className="h-3.5 w-3.5" />
           </motion.button>

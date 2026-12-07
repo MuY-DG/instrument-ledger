@@ -201,43 +201,43 @@ export const WorkbenchShell: React.FC<WorkbenchShellProps> = ({
 
       {/* Compact contextual header bar when a tool is active */}
       {visible && activeTool && (
-        <div className="h-9 px-3 border-b border-zinc-200/85 dark:border-white/[0.08] flex items-center justify-between gap-3 shrink-0 select-none">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="h-10 px-5 border-b border-zinc-100 dark:border-white/[0.06] bg-white dark:bg-[#09090b] flex items-center justify-between gap-3 shrink-0 select-none">
+          <div className="flex items-center gap-2.5 min-w-0">
             <motion.button
               type="button"
               whileTap={TAP_SCALE_SUBTLE}
               transition={SPRING_SNAPPY}
               onClick={onBackToHub}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11.5px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.07] transition-colors shrink-0"
+              className="inline-flex h-7 items-center gap-1.5 px-3 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 transition-colors shrink-0"
               title="返回 QI/QC 工具台总览（保留当前打开的工作进度）"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>工具台</span>
             </motion.button>
-            <span className="h-3.5 w-px bg-zinc-300/80 dark:bg-white/[0.1]" />
+            <span className="h-3.5 w-px bg-zinc-200 dark:bg-white/[0.09]" />
             <activeTool.icon
               className="h-3.5 w-3.5 shrink-0"
               style={{ color: activeTool.accent }}
             />
-            <span className="text-[12px] font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+            <span className="text-[13px] font-semibold text-zinc-950 dark:text-zinc-50 truncate">
               {activeTool.name}
             </span>
-            <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-200/60 dark:bg-white/[0.06] text-[10px] text-zinc-500 dark:text-zinc-400 shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-zinc-200/75 dark:border-white/[0.08] bg-zinc-100/80 dark:bg-white/[0.05] text-[10.5px] text-zinc-500 dark:text-zinc-400 shrink-0">
               QI / QC 工具服务
             </span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <motion.button
               type="button"
               whileTap={TAP_SCALE_SUBTLE}
               transition={SPRING_SNAPPY}
               onClick={onToggleImmersive}
               className={cn(
-                "inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors",
+                "inline-flex h-7 items-center gap-1.5 px-3 rounded-full text-[11.5px] font-medium transition-colors",
                 immersive
                   ? "bg-indigo-500/12 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-500/20"
-                  : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-200/65 dark:hover:bg-white/[0.07]"
+                  : "bg-zinc-100 hover:bg-zinc-200/80 text-zinc-700 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-zinc-200"
               )}
               title={immersive ? "恢复左侧导航栏" : "隐藏主侧栏以获得最大画布空间"}
             >
@@ -253,7 +253,7 @@ export const WorkbenchShell: React.FC<WorkbenchShellProps> = ({
               whileTap={TAP_SCALE_SUBTLE}
               transition={SPRING_SNAPPY}
               onClick={() => onCloseTool(activeTool.id)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+              className="inline-flex h-7 items-center gap-1.5 px-3 rounded-full bg-rose-500/10 hover:bg-rose-500/18 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-[11.5px] font-medium text-rose-600 dark:text-rose-400 transition-colors"
               title="关闭当前工具实例并释放内存（草稿已自动保存）"
             >
               <X className="h-3 w-3" />
