@@ -221,8 +221,6 @@ html[data-sweep]::view-transition-old(*),
 html[data-sweep]::view-transition-new(*) { animation: none; mix-blend-mode: normal; opacity: 1; }
 html[data-sweep]::view-transition-old(root) { z-index: 2; }
 html[data-sweep]::view-transition-new(root) { z-index: 1; }
-html[data-sweep="ring"]::view-transition-old(root) { z-index: 1; }
-html[data-sweep="ring"]::view-transition-new(root) { z-index: 2; clip-path: circle(0px at 50% 50%); }
 html[data-sweep]::view-transition-group(sweep-lean) { z-index: 2147483645; }
 html[data-sweep]::view-transition-group(sweep-band) { z-index: 2147483646; }
 html[data-sweep]::view-transition-group(sweep-keep) { z-index: 2147483647; }
@@ -475,13 +473,15 @@ function bandOf(): Band | null {
   return band
 }
 
-/** The sweep's own CSS, added to the page once. */
+/** The sweep's own CSS, kept up to date across HMR reloads. */
 function bringCss() {
-  if (document.querySelector('style[data-sweep-css]')) return
-  const css = document.createElement('style')
-  css.setAttribute('data-sweep-css', '')
+  let css = document.querySelector('style[data-sweep-css]')
+  if (!css) {
+    css = document.createElement('style')
+    css.setAttribute('data-sweep-css', '')
+    document.head.appendChild(css)
+  }
   css.textContent = SWEEP_CSS
-  document.head.appendChild(css)
 }
 
 /**
@@ -595,7 +595,7 @@ type Wave = {
   canvas: HTMLCanvasElement
   renderer: WaveRenderer
   pictures: [HTMLCanvasElement, HTMLCanvasElement]
-  cut: [CSSStyleRule, CSSStyleRule, CSSStyleRule] | null
+  cut: [CSSStyleRule, CSSStyleRule] | null
   primed: boolean
 }
 let wave: Wave | null | undefined
@@ -603,10 +603,10 @@ let wave: Wave | null | undefined
 /** The screen the wave was tuned on: a point is as many CSS px as this screen is larger. */
 const PHONE = 393 * 852
 const IS_WEBKIT = typeof navigator !== 'undefined' && /AppleWebKit/i.test(navigator.userAgent) && !/Chrome|Chromium|Edg/i.test(navigator.userAgent)
-/** Max pixels for the DOM snapshot textures sampled inside the blurred/bent wave band. */
-const PIC_MOST = 1_100_000
+/** Max pixels for the DOM snapshot textures sampled by the wave renderer. */
+const PIC_MOST = 1_800_000
 /** Max pixels for the WebGL2 wave output canvas (tighter on WebKit/WKWebView for steady 60+ fps). */
-const WAVE_MOST = IS_WEBKIT ? 1_500_000 : 2_500_000
+const WAVE_MOST = IS_WEBKIT ? 1_600_000 : 2_500_000
 /** The wave leaves at once: the page has leaned in and been struck already. */
 const AT_ONCE: SweepWave = { anticipation: 0, pull: 0, inhale: 0, gatherGlow: 0, gatherDots: 0 }
 
@@ -661,8 +661,10 @@ function waveOf(): Wave | null {
     wave = undefined
   })
   bringCss()
-  // Where the old/new page is cut: polygon fallback for side sweeps, circle fallback for ring sweeps.
+  // Where the old page is cut for non-ring sweeps (WebKit ignores dynamic ::view-transition clip-path
+  // updates during active transitions, so ring sweeps keep the revealed texture opaque until cleared).
   try {
+    document.querySelector('style[data-sweep-cut]')?.remove()
     const css = document.createElement('style')
     css.setAttribute('data-sweep-cut', '')
     document.head.appendChild(css)
@@ -670,8 +672,7 @@ function waveOf(): Wave | null {
     if (sheet) {
       sheet.insertRule('html[data-sweep]::view-transition-old(root) {}', 0)
       sheet.insertRule('html[data-sweep]::view-transition-new(sweep-lean) {}', 1)
-      sheet.insertRule('html[data-sweep="ring"]::view-transition-new(root) {}', 2)
-      made.cut = [sheet.cssRules[0] as CSSStyleRule, sheet.cssRules[1] as CSSStyleRule, sheet.cssRules[2] as CSSStyleRule]
+      made.cut = [sheet.cssRules[0] as CSSStyleRule, sheet.cssRules[1] as CSSStyleRule]
     }
   } catch {}
   wave = made
@@ -773,11 +774,11 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
   }
   const src: Rect = { x: css.x / k, y: css.y / k, w: css.w / k, h: css.h / k }
 
-  // The pictures the lens reads (only visible inside the blurred/bent crest) and the wave canvas backing size.
-  const picScale = Math.min(1, devicePixelRatio || 1, Math.sqrt(PIC_MOST / Math.max(1, W * H)))
+  // The pictures the lens reads and the wave canvas backing size.
+  const picScale = Math.min(1.5, devicePixelRatio || 1, Math.sqrt(PIC_MOST / Math.max(1, W * H)))
   const picW = Math.max(1, Math.round(W * picScale))
   const picH = Math.max(1, Math.round(H * picScale))
-  const bs = Math.min(IS_WEBKIT ? 1.25 : 1.5, devicePixelRatio || 1, Math.sqrt(WAVE_MOST / Math.max(1, W * H)))
+  const bs = Math.min(IS_WEBKIT ? 1.35 : 1.5, devicePixelRatio || 1, Math.sqrt(WAVE_MOST / Math.max(1, W * H)))
   const PW = Math.max(1, Math.round(W * bs))
   const PH = Math.max(1, Math.round(H * bs))
   const skip = (el: Element) => el.hasAttribute('data-glass-skip') || el === keep
@@ -805,9 +806,9 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
   canvas.style.height = `${H}px`
   canvas.style.transform = flipX || flipY ? `scale(${flipX ? -1 : 1}, ${flipY ? -1 : 1})` : ''
   renderer.clear()
-  const ringCx = css.x + css.w / 2
-  const ringCy = css.y + css.h / 2
-  const ringMaxR = Math.ceil(Math.hypot(Math.max(ringCx, W - ringCx), Math.max(ringCy, H - ringCy)) + 64)
+  // On WebKit/ring sweeps, keep the wave canvas owning the revealed interior until `front.hasCleared`
+  // ends the ViewTransition (avoids WebKit's frozen ::view-transition clip-path bug & per-frame CSS mutations).
+  const keepRevealed = IS_WEBKIT || ring
 
   /** What is still ahead of the wave, as a polygon of the screen (moved by dx, dy for a layer that is not at its corner): the screen, with a hole a little behind the front. */
   const ahead = (dx = 0, dy = 0) => {
@@ -845,7 +846,6 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
 
   let transition: ViewTransition | null = null
   let keptFade: Animation | null = null
-  let ringReveal: Animation | null = null
   let leanBox: DOMRect | null = null
   /** What carries a view transition name of its own, on either page (`unname`). */
   const unnamed = new Set<Element>()
@@ -872,8 +872,6 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
     transition = null
     keptFade?.cancel()
     keptFade = null
-    ringReveal?.cancel()
-    ringReveal = null
     uncut()
     for (const type of INPUT) removeEventListener(type, release_, true)
     root.removeAttribute('data-sweep')
@@ -903,7 +901,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
     take(0, 'content')
     document.body.appendChild(canvas)
     unname(unnamed)
-    root.setAttribute('data-sweep', ring ? 'ring' : '')
+    root.setAttribute('data-sweep', '')
     // What a ring comes out from under is a layer of its own, over the wave.
     if (over) keep?.setAttribute('data-sweep-kept', '')
     let changed: Promise<unknown> = Promise.resolve()
@@ -941,18 +939,6 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
           vt.skipTransition()
           void alone(changed)
           return
-        }
-        // For ring sweeps, reveal ::view-transition-new(root) via a paused linear circle() WAAPI
-        // animation so scrubbing currentTime avoids per-frame stylesheet mutation & polygon clipping.
-        if (ring) {
-          try {
-            const origin = `${ringCx.toFixed(1)}px ${ringCy.toFixed(1)}px`
-            ringReveal = root.animate(
-              { clipPath: [`circle(0px at ${origin})`, `circle(${ringMaxR}px at ${origin})`] },
-              { duration: 1000, fill: 'both', easing: 'linear', pseudoElement: '::view-transition-new(root)' },
-            )
-            ringReveal.pause()
-          } catch {}
         }
         // What the ring came out from under goes once the ring has left it behind (the picture
         // of it, that is: a new page that still has it shows it as it is).
@@ -1039,15 +1025,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
       if (transition) {
         // Nothing of the old page is left on the screen: the transition ends, and the lean with it.
         if (front.hasCleared) leave()
-        else if (ring) {
-          const rCut = Math.max(0, (front.radius - COVER_ZONE) * k)
-          if (ringReveal) {
-            ringReveal.currentTime = clamp(rCut / ringMaxR) * 1000
-          } else if (w.cut) {
-            w.cut[2].style.clipPath = `circle(${rCut.toFixed(1)}px at ${ringCx.toFixed(1)}px ${ringCy.toFixed(1)}px)`
-          }
-          lean?.cut(rCut)
-        } else if (w.cut) {
+        else if (!keepRevealed && w.cut) {
           w.cut[0].style.clipPath = ahead()
           if (lean && since <= S.letGo + 32) {
             w.cut[1].style.clipPath = leanBox ? ahead(leanBox.left, leanBox.top) : ''
@@ -1073,7 +1051,7 @@ function turnBehindWave({ point, keep, under, span, above, work, change, S, from
         gain: 1,
         round: true,
         same: !two,
-        release: two && !opaqueFallback ? release : 0,
+        release: two && !opaqueFallback && !keepRevealed ? release : 0,
       })
     }
     now = { gather, haze }

@@ -339,6 +339,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
   const [createdUser, setCreatedUser] = useState("");
   const [createdAuth, setCreatedAuth] = useState<AuthStatus | null>(null);
   const [focusedField, setFocusedField] = useState<string | null>(null);
+  const [totpExiting, setTotpExiting] = useState(false);
 
   const usernameRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<OpticalStartupHandle | null>(null);
@@ -486,6 +487,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       setTitleReady(false);
       setActionReady(false);
       setSubmittingSetup(false);
+      setTotpExiting(false);
       setStage("intro");
 
       if (style === "swallow") {
@@ -684,21 +686,39 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
     ? "precision-field w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl bg-zinc-900/[0.045] hover:bg-zinc-900/[0.06] focus:bg-white dark:bg-white/[0.06] dark:hover:bg-white/[0.08] dark:focus:bg-white/[0.1] border border-zinc-900/[0.12] dark:border-white/[0.14] text-zinc-950 dark:text-white placeholder-zinc-400 dark:placeholder-zinc-500"
     : "precision-field w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl bg-zinc-100/75 hover:bg-zinc-100/45 focus:bg-white border border-zinc-300/90 text-zinc-950 placeholder-zinc-400 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)]";
 
-  const renderCardShell = (content: React.ReactNode) => {
+  const renderCardShell = (content: React.ReactNode, shellHidden = false) => {
     if (isSwallow) {
       return (
         <div
           key={shakeKey}
-          className={cn(shakeKey > 0 && error && "animate-shake")}
+          className={cn("relative w-full", shakeKey > 0 && error && "animate-shake")}
         >
-          <GlassCard
-            material="clear"
-            blur={14}
-            tint={0.82}
-            className="w-full overflow-hidden"
+          <div
+            aria-hidden="true"
+            data-glass-skip={shellHidden ? "" : undefined}
+            className="pointer-events-none absolute inset-0"
           >
-            <div className="relative z-10 p-7">{content}</div>
-          </GlassCard>
+            <AnimatePresence initial={false}>
+              {!shellHidden && (
+                <motion.div
+                  key="swallow-card-shell"
+                  initial={{ opacity: 0, scale: 0.96 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96, filter: "blur(6px)" }}
+                  transition={{ duration: 0.28, ease: EASE_PRECISION }}
+                  className="h-full w-full"
+                >
+                  <GlassCard
+                    material="clear"
+                    blur={14}
+                    tint={0.82}
+                    className="h-full w-full overflow-hidden"
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+          <div className="relative z-10 p-7">{content}</div>
         </div>
       );
     }
@@ -706,19 +726,35 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
     return (
       <div
         key={shakeKey}
-        className={cn(
-          "p-2 rounded-[30px] bg-white/35 backdrop-blur-2xl border border-white/65 shadow-[0_32px_80px_-12px_rgba(9,9,11,0.45),0_12px_28px_-8px_rgba(9,9,11,0.22),0_0_0_1px_rgba(9,9,11,0.08)]",
-          shakeKey > 0 && error && "animate-shake"
-        )}
+        className={cn("relative w-full p-2", shakeKey > 0 && error && "animate-shake")}
       >
-        <div className="relative rounded-[22px] bg-white border border-zinc-900/[0.08] shadow-[0_4px_16px_rgba(9,9,11,0.08)] overflow-hidden">
-          <BorderBeam
-            duration={9}
-            colorFrom={activeAccent.from}
-            colorTo={activeAccent.to}
-          />
-          <div className="relative z-10 p-7">{content}</div>
+        <div
+          aria-hidden="true"
+          data-glass-skip={shellHidden ? "" : undefined}
+          className="pointer-events-none absolute inset-0"
+        >
+          <AnimatePresence initial={false}>
+            {!shellHidden && (
+              <motion.div
+                key="optical-card-shell"
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96, filter: "blur(6px)" }}
+                transition={{ duration: 0.28, ease: EASE_PRECISION }}
+                className="h-full w-full p-2 rounded-[30px] bg-white/35 backdrop-blur-2xl border border-white/65 shadow-[0_32px_80px_-12px_rgba(9,9,11,0.45),0_12px_28px_-8px_rgba(9,9,11,0.22),0_0_0_1px_rgba(9,9,11,0.08)]"
+              >
+                <div className="relative h-full w-full rounded-[22px] bg-white border border-zinc-900/[0.08] shadow-[0_4px_16px_rgba(9,9,11,0.08)] overflow-hidden">
+                  <BorderBeam
+                    duration={9}
+                    colorFrom={activeAccent.from}
+                    colorTo={activeAccent.to}
+                  />
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
+        <div className="relative z-10 p-7">{content}</div>
       </div>
     );
   };
@@ -750,7 +786,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
 
       {/* Subtle depth-of-field scrim during account setup in optical mode */}
       <AnimatePresence>
-        {!isSwallow && (stage === "setup" || stage === "totp") && (
+        {!isSwallow && (stage === "setup" || (stage === "totp" && !totpExiting)) && (
           <motion.div
             key="setup-scrim"
             aria-hidden="true"
@@ -764,7 +800,16 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       </AnimatePresence>
 
       {/* Top-Right Controls (clear of macOS top drag strip) */}
-      <div className="fixed top-[max(1.5rem,calc(var(--titlebar-safe-top,0px)+0.75rem))] right-7 z-30 flex items-center gap-2">
+      <AnimatePresence>
+        {!totpExiting && (
+          <motion.div
+            key="onboarding-top-controls"
+            initial={false}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.24, ease: EASE_PRECISION }}
+            className="fixed top-[max(1.5rem,calc(var(--titlebar-safe-top,0px)+0.75rem))] right-7 z-30 flex items-center gap-2"
+          >
         {/* Preview-mode animation switcher */}
         {previewMode && (
           <div
@@ -905,11 +950,14 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
             退出预览
           </GlassButton>
         )}
-      </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Bottom-Left Subtle Preview Notice Pill */}
       <AnimatePresence>
         {previewMode &&
+          !totpExiting &&
           (stage === "welcome" || stage === "setup" || stage === "totp") &&
           actionReady && (
             <motion.div
@@ -933,6 +981,7 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
       {/* Bottom-Right 12-Color Fluid Background Switcher (Optical style only) */}
       <AnimatePresence>
         {!isSwallow &&
+          !totpExiting &&
           (stage === "welcome" || stage === "setup" || stage === "totp") &&
           actionReady && (
             <motion.div
@@ -1634,11 +1683,13 @@ export const OnboardingSetup: React.FC<OnboardingSetupProps> = ({
                   username={createdUser || username.trim() || "admin"}
                   previewMode={previewMode}
                   darkSurfaceAware={isSwallow}
+                  onExitingChange={setTotpExiting}
                   onSkip={() => finishOnboarding(createdAuth)}
                   onBoundComplete={(updatedAuth, recoveryCodes) =>
                     finishOnboarding(updatedAuth ?? createdAuth, recoveryCodes)
                   }
-                />
+                />,
+                totpExiting
               )}
             </motion.div>
           ) : (
