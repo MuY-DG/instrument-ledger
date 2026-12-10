@@ -75,8 +75,19 @@ pub struct Base64FilePayload {
     pub size: usize,
 }
 
+fn check_mandatory_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
+    let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    if session.mandatory_totp_required {
+        return Err("请先完成动态口令验证解锁后再访问应用".to_string());
+    }
+    Ok(())
+}
+
 fn check_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
     let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    if session.mandatory_totp_required {
+        return Err("请先完成动态口令验证解锁后再访问应用".to_string());
+    }
     if session.is_locked {
         return Err("应用当前处于锁屏保护状态".to_string());
     }
@@ -97,6 +108,25 @@ fn check_admin(state: &State<'_, AppState>) -> Result<(), String> {
 
 pub fn build_auth_status(conn: &Connection, session: &SessionState) -> Result<AuthStatus, String> {
     let initialized = is_account_initialized(conn)?;
+    let auth_locked_until = totp::locked_until(conn)?.map(|d| d.to_rfc3339());
+
+    if session.mandatory_totp_required {
+        return Ok(AuthStatus {
+            is_initialized: initialized,
+            is_admin: false,
+            username: String::new(),
+            is_locked: false,
+            app_lock_enabled: false,
+            app_lock_pin_length: 0,
+            admin_session_expires_at: None,
+            totp_enabled: true,
+            recovery_codes_remaining: 0,
+            totp_key_storage: "file".to_string(),
+            auth_locked_until,
+            mandatory_totp_required: true,
+        });
+    }
+
     let username = if initialized {
         get_setting(conn, "admin_username")?.unwrap_or_default()
     } else {
@@ -119,7 +149,6 @@ pub fn build_auth_status(conn: &Connection, session: &SessionState) -> Result<Au
     } else {
         String::new()
     };
-    let auth_locked_until = totp::locked_until(conn)?.map(|d| d.to_rfc3339());
 
     Ok(AuthStatus {
         is_initialized: initialized,
@@ -137,6 +166,7 @@ pub fn build_auth_status(conn: &Connection, session: &SessionState) -> Result<Au
         recovery_codes_remaining,
         totp_key_storage,
         auth_locked_until,
+        mandatory_totp_required: false,
     })
 }
 
@@ -180,6 +210,9 @@ pub fn hide_main_window_and_maybe_lock(app: &AppHandle) {
     let state = app.state::<AppState>();
     let maybe_locked_status = (|| -> Option<AuthStatus> {
         let mut session = state.session.lock().ok()?;
+        if session.mandatory_totp_required {
+            return None;
+        }
         let conn = state.db.lock().ok()?;
         let initialized = is_account_initialized(&conn).ok()?;
         if !initialized {
@@ -207,6 +240,14 @@ pub fn hide_main_window_and_maybe_lock(app: &AppHandle) {
 
 pub fn lock_app_from_tray(app: &AppHandle) {
     let state = app.state::<AppState>();
+    if state
+        .session
+        .lock()
+        .is_ok_and(|s| s.mandatory_totp_required)
+    {
+        show_main_window(app);
+        return;
+    }
     let result = (|| -> Result<Option<AuthStatus>, String> {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         if !is_account_initialized(&conn)? {
@@ -248,6 +289,52 @@ pub fn get_auth_status(state: State<'_, AppState>) -> Result<AuthStatus, String>
 }
 
 #[tauri::command]
+pub async fn unlock_mandatory_totp(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<AuthStatus, String> {
+    let Some(secret) = totp::mandatory_totp_secret() else {
+        let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+        session.mandatory_totp_required = false;
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        return build_auth_status(&conn, &session);
+    };
+
+    let last_step = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+        if !session.mandatory_totp_required {
+            return build_auth_status(&conn, &session);
+        }
+        totp::throttle_check(&conn)?;
+        totp::load_mandatory_last_step(&conn)?
+    };
+
+    let matched = totp::verify_code_now(&secret, &code, last_step);
+
+    let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+    totp::throttle_check(&conn)?;
+    let Some(_step) = matched else {
+        return Err(record_throttle_fail_and_emit(
+            &app,
+            &state,
+            &conn,
+            "动态码错误，请核对后重试",
+        ));
+    };
+
+    totp::complete_mandatory_totp_unlock_for(&conn, &state.data_dir, &secret)?;
+
+    let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    session.mandatory_totp_required = false;
+    session.pending_totp_secret = None;
+    let status = build_auth_status(&conn, &session)?;
+    emit_auth_status(&app, &status);
+    Ok(status)
+}
+
+#[tauri::command]
 pub async fn setup_initial_admin(
     state: State<'_, AppState>,
     username: String,
@@ -255,6 +342,7 @@ pub async fn setup_initial_admin(
     doc_title: Option<String>,
     doc_code: Option<String>,
 ) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     let clean_user = username.trim().to_string();
     let user_len = clean_user.chars().count();
     if !(2..=32).contains(&user_len) {
@@ -385,6 +473,7 @@ pub async fn admin_login(
     remember: Option<bool>,
     remember_days: Option<i64>,
 ) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     let (stored_user, stored_hash) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         if !is_account_initialized(&conn)? {
@@ -427,6 +516,7 @@ pub async fn admin_login_totp(
     remember: Option<bool>,
     remember_days: Option<i64>,
 ) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     let (stored_user, sealed, last_step) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         if !is_account_initialized(&conn)? {
@@ -478,6 +568,7 @@ pub async fn reset_password_with_factor(
     code: String,
     new_password: String,
 ) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     if new_password.chars().count() < 6 {
         return Err("新密码长度不能少于 6 位".to_string());
     }
@@ -752,6 +843,7 @@ pub async fn totp_regenerate_recovery_codes(
 
 #[tauri::command]
 pub fn admin_logout(state: State<'_, AppState>) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     set_setting(&conn, "admin_session_active", "0")?;
     set_setting(&conn, "admin_session_expires_at", "")?;
@@ -816,6 +908,7 @@ pub fn disable_app_lock(app: AppHandle, state: State<'_, AppState>) -> Result<Au
 
 #[tauri::command]
 pub fn lock_app(app: AppHandle, state: State<'_, AppState>) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     if !is_account_initialized(&conn)? {
         return Err("请先完成管理员账号初始化后再启用应用锁".to_string());
@@ -839,6 +932,7 @@ pub fn unlock_app(
     state: State<'_, AppState>,
     pin: String,
 ) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     if !is_account_initialized(&conn)? {
         return Err("管理员账号尚未初始化".to_string());
@@ -868,6 +962,7 @@ pub fn unlock_app_with_admin(
     new_pin: Option<String>,
     disable_lock: Option<bool>,
 ) -> Result<AuthStatus, String> {
+    check_mandatory_unlocked(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     if !is_account_initialized(&conn)? {
         return Err("管理员账号尚未初始化".to_string());
@@ -2146,6 +2241,7 @@ pub fn workbench_pdf_prune_cache(
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    check_mandatory_unlocked(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     load_app_settings(&conn)
 }
@@ -2360,6 +2456,7 @@ pub fn remove_admin_avatar(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_data_dir_info(state: State<'_, AppState>) -> Result<DataDirInfo, String> {
+    check_mandatory_unlocked(&state)?;
     let db_size = fs::metadata(&state.db_path).map(|m| m.len()).unwrap_or(0);
     let img_size = dir_total_size(&state.data_dir.join("images"));
     let rep_size = dir_total_size(&state.data_dir.join("reports"));
@@ -2447,13 +2544,22 @@ fn resolve_default_downloads_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn get_default_downloads_dir(app: AppHandle) -> Result<String, String> {
+pub fn get_default_downloads_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    check_mandatory_unlocked(&state)?;
     let dir = resolve_default_downloads_dir(&app)?;
     Ok(dir.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub fn open_folder_path(app: AppHandle, folder_path: String) -> Result<(), String> {
+pub fn open_folder_path(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<(), String> {
+    check_mandatory_unlocked(&state)?;
     let trimmed = folder_path.trim();
     if trimmed.is_empty() {
         return Err("目录路径为空".to_string());
@@ -2509,9 +2615,12 @@ pub fn reset_app_with_backup(
         target_backup_dir.as_deref(),
     )?;
 
+    let mandatory_required = totp::enforce_mandatory_totp_on_startup(&conn, &state.data_dir)?;
+
     let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
     session.is_admin = false;
     session.is_locked = false;
+    session.mandatory_totp_required = mandatory_required;
     session.admin_expires_at = None;
     session.pending_totp_secret = None;
 
@@ -2551,6 +2660,7 @@ pub async fn check_for_updates(
     github_repo_override: Option<String>,
     proxy_override: Option<String>,
 ) -> Result<UpdateCheckResult, String> {
+    check_mandatory_unlocked(&state)?;
     let (repo, proxy) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = load_app_settings(&conn)?;
@@ -2573,6 +2683,7 @@ pub async fn download_and_launch_update(
     github_repo_override: Option<String>,
     proxy_override: Option<String>,
 ) -> Result<String, String> {
+    check_mandatory_unlocked(&state)?;
     let (repo, proxy) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = load_app_settings(&conn)?;
@@ -2601,6 +2712,7 @@ pub async fn fetch_release_history(
     github_repo_override: Option<String>,
     proxy_override: Option<String>,
 ) -> Result<Vec<ReleaseHistoryItem>, String> {
+    check_mandatory_unlocked(&state)?;
     let (repo, proxy) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = load_app_settings(&conn)?;

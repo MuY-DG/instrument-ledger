@@ -1,8 +1,12 @@
-import React from "react";
+import React, { useRef } from "react";
 import { motion } from "motion/react";
 import sidebarBrandMark from "@/assets/sidebar-brand.png";
 import { cn } from "@/lib/utils";
 import { EASE_PRECISION } from "@/lib/motion";
+import {
+  InteractiveSwallowLogo,
+  type InteractiveSwallowHandle,
+} from "@/components/ui/InteractiveSwallowLogo";
 import type { OnboardingPhase } from "@/components/ui/OpticalStartupCanvas";
 
 export type SwallowAnimPhase = "breathing" | "settling" | "gliding";
@@ -88,6 +92,7 @@ export const SwallowLogoMark: React.FC<SwallowLogoMarkProps> = ({
   compact = false,
   className,
 }) => {
+  const compactLogoRef = useRef<InteractiveSwallowHandle | null>(null);
   const maskStyle: React.CSSProperties = {
     maskImage: `url(${sidebarBrandMark})`,
     WebkitMaskImage: `url(${sidebarBrandMark})`,
@@ -102,15 +107,17 @@ export const SwallowLogoMark: React.FC<SwallowLogoMarkProps> = ({
   if (compact) {
     return (
       <div
+        onMouseEnter={() => compactLogoRef.current?.flap()}
+        onClick={() => compactLogoRef.current?.flap()}
         className={cn(
           "relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-zinc-900/[0.045] dark:bg-white/[0.08] border border-zinc-900/[0.08] dark:border-white/[0.1]",
           className
         )}
       >
-        <div
-          className="h-6 w-6 bg-zinc-900 dark:bg-zinc-100"
-          style={maskStyle}
-          aria-hidden="true"
+        <InteractiveSwallowLogo
+          ref={compactLogoRef}
+          disableSelfHover
+          className="h-6 w-6 text-zinc-900 dark:text-zinc-100"
         />
       </div>
     );

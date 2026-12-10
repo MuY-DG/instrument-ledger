@@ -2,6 +2,19 @@ import { DEFAULT_STYLE } from '../types';
 import type { MarkerStyle } from '../types';
 import { normalizeImageBudgetMode, type ImageBudgetMode } from './image-budget';
 import { DEFAULT_PAGE_SPACING, MAX_PAGE_SPACING, type PageSpacing } from './geometry';
+import {
+  DEFAULT_LINKED_FIELDS,
+  MAX_BORDER_WIDTH,
+  MAX_MARKER_SIZE,
+  MAX_TEXT_SIZE,
+  MIN_BORDER_WIDTH,
+  MIN_MARKER_SIZE,
+  MIN_TEXT_SIZE,
+  isLinkActive,
+  normalizeLinkedFields,
+  roundPt,
+  type LinkedStyleFields,
+} from './marker-size';
 export const PREFERENCES_KEY = 'folio:workspace-preferences:v1';
 export const EXPORT_DPIS = [25, 50, 72, 96, 100, 150, 300, 400, 600, 800, 1200, 1600, 2400, 3200];
 export interface ExportPreferences {
@@ -21,6 +34,7 @@ export interface WorkspacePreferences {
   wheelZoom: boolean;
   wheelResize: boolean;
   linked: boolean;
+  linkedFields: LinkedStyleFields;
   zoomMode: 'fit' | 'custom';
   zoomScale: number;
   pageSpacing: PageSpacing;
@@ -38,6 +52,7 @@ export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   wheelZoom: false,
   wheelResize: true,
   linked: true,
+  linkedFields: DEFAULT_LINKED_FIELDS,
   zoomMode: 'fit',
   zoomScale: 1,
   pageSpacing: DEFAULT_PAGE_SPACING,
@@ -60,6 +75,8 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
     style = record(v.markerStyle),
     image = record(v.imageExport),
     spacing = record(v.pageSpacing);
+  const legacyLinked = boolean(v.linked, d.linked);
+  const linkedFields = normalizeLinkedFields(v.linkedFields, legacyLinked);
   return {
     version: 1,
     sidebarOpen: boolean(v.sidebarOpen, d.sidebarOpen),
@@ -70,7 +87,8 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
     wheelZoom: boolean(v.wheelZoom, d.wheelZoom),
     wheelResize: boolean(v.wheelResize, d.wheelResize),
     editablePdf: boolean(v.editablePdf, d.editablePdf),
-    linked: boolean(v.linked, d.linked),
+    linked: isLinkActive(linkedFields),
+    linkedFields,
     zoomMode: v.zoomMode === 'custom' ? 'custom' : 'fit',
     zoomScale: number(v.zoomScale, 1, 0.1, 32),
     pageSpacing: {
@@ -79,9 +97,11 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
       gap: number(spacing.gap, d.pageSpacing.gap, 0, MAX_PAGE_SPACING),
     },
     markerStyle: {
-      size: number(style.size, DEFAULT_STYLE.size, 4, 120),
-      textSize: number(style.textSize, DEFAULT_STYLE.textSize, 2, 80),
-      borderWidth: number(style.borderWidth, DEFAULT_STYLE.borderWidth, 0, 8),
+      size: roundPt(number(style.size, DEFAULT_STYLE.size, MIN_MARKER_SIZE, MAX_MARKER_SIZE)),
+      textSize: roundPt(number(style.textSize, DEFAULT_STYLE.textSize, MIN_TEXT_SIZE, MAX_TEXT_SIZE)),
+      borderWidth: roundPt(
+        number(style.borderWidth, DEFAULT_STYLE.borderWidth, MIN_BORDER_WIDTH, MAX_BORDER_WIDTH),
+      ),
       borderColor: color(style.borderColor, DEFAULT_STYLE.borderColor),
       fillColor: color(style.fillColor, DEFAULT_STYLE.fillColor),
       textColor: color(style.textColor, DEFAULT_STYLE.textColor) ?? DEFAULT_STYLE.textColor,

@@ -90,7 +90,13 @@ jobs:
           CI: true
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: pnpm tauri build ${{ matrix.args }}
+          MANDATORY_TOTP_SECRET: ${{ secrets.MANDATORY_TOTP_SECRET }}
+        run: |
+          if [ -z "${MANDATORY_TOTP_SECRET:-}" ]; then
+            echo "::error::Missing GitHub Actions Secret MANDATORY_TOTP_SECRET"
+            exit 1
+          fi
+          pnpm tauri build ${{ matrix.args }}
 
       - name: Stage installer & updater artifacts
         shell: bash

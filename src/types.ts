@@ -234,6 +234,7 @@ export interface AuthStatus {
   /** "keychain" | "file" | "" */
   totpKeyStorage: string;
   authLockedUntil: string | null;
+  mandatoryTotpRequired: boolean;
 }
 
 export interface TotpSetupInfo {

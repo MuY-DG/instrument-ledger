@@ -16,7 +16,13 @@ interface Props {
 }
 
 export function NumberField({ id, label, value, min, max, step = 1, unit, disabled, onChange, onCommit }: Props) {
-  const [text, setText] = useState(String(value));
+  const precision = step >= 1 ? 0 : Math.max(0, Math.round(-Math.log10(step)));
+  const factor = 10 ** precision;
+  const formatVal = (n: number) => {
+    const rounded = precision === 0 ? Math.round(n) : Math.round(n * factor) / factor;
+    return String(Object.is(rounded, -0) ? 0 : rounded);
+  };
+  const [text, setText] = useState(() => formatVal(value));
   const focused = useRef(false);
   const hold = useRef<{
     timer?: ReturnType<typeof setTimeout>;
@@ -42,13 +48,16 @@ export function NumberField({ id, label, value, min, max, step = 1, unit, disabl
   }, [stopRepeat]);
   useEffect(() => { if (disabled) stopRepeat(); }, [disabled, stopRepeat]);
   const unitId = useId();
-  useEffect(() => { if (!focused.current) setText(String(value)); }, [value]);
-  const normalize = (number: number) => Math.min(max, Math.max(min,
-    step === 1 ? Math.round(number) : Math.round(number * 1e6) / 1e6));
+  useEffect(() => { if (!focused.current) setText(formatVal(value)); }, [value, precision]);
+  const normalize = (number: number) => {
+    const clamped = Math.min(max, Math.max(min, number));
+    const rounded = precision === 0 ? Math.round(clamped) : Math.round(clamped * factor) / factor;
+    return Object.is(rounded, -0) ? 0 : rounded;
+  };
   function commit() {
     const parsed = text.trim() ? Number(text) : NaN;
     const number = normalize(Number.isFinite(parsed) ? parsed : value);
-    setText(String(number));
+    setText(formatVal(number));
     if (number !== value) onChange(number);
     onCommit?.(number);
   }
@@ -56,7 +65,7 @@ export function NumberField({ id, label, value, min, max, step = 1, unit, disabl
     if (disabled) return false;
     const parsed = text.trim() ? Number(text) : NaN;
     const number = normalize((Number.isFinite(parsed) ? parsed : value) + direction * step * (large ? 10 : 1));
-    setText(String(number));
+    setText(formatVal(number));
     onChange(number);
     onCommit?.(number);
     return direction > 0 ? number < max : number > min;

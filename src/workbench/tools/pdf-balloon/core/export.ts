@@ -99,17 +99,27 @@ export async function imageDpi(session: PdfSession, number: number) {
 
 function drawMarkers(ctx: CanvasRenderingContext2D, markers: Marker[], scale: number) {
   for (const a of markers) {
-    const bw = a.borderColor ? a.borderWidth : 0;
-    ctx.beginPath();
-    ctx.arc(a.x * scale, a.y * scale, Math.max(0, ((a.size - bw) / 2) * scale), 0, Math.PI * 2);
-    if (a.fillColor) {
-      ctx.fillStyle = a.fillColor;
-      ctx.fill();
-    }
-    if (bw && a.borderColor) {
-      ctx.strokeStyle = a.borderColor;
-      ctx.lineWidth = bw * scale;
-      ctx.stroke();
+    const size = Math.max(0, a.size);
+    if (size > 0) {
+      const bw = a.borderColor ? a.borderWidth : 0;
+      if (bw >= size && a.borderColor) {
+        ctx.beginPath();
+        ctx.arc(a.x * scale, a.y * scale, (size / 2) * scale, 0, Math.PI * 2);
+        ctx.fillStyle = a.borderColor;
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(a.x * scale, a.y * scale, Math.max(0, ((size - bw) / 2) * scale), 0, Math.PI * 2);
+        if (a.fillColor) {
+          ctx.fillStyle = a.fillColor;
+          ctx.fill();
+        }
+        if (bw && a.borderColor) {
+          ctx.strokeStyle = a.borderColor;
+          ctx.lineWidth = bw * scale;
+          ctx.stroke();
+        }
+      }
     }
     ctx.fillStyle = a.textColor;
     ctx.font = `bold ${a.textSize * scale}px Arial,Helvetica,sans-serif`;

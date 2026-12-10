@@ -4,6 +4,7 @@ import type { WorkbenchCachePruneResult, WorkbenchCacheStats } from '@/types';
 import type { DocumentView, Marker, PdfSession } from '../types';
 import { DEFAULT_STYLE } from '../types';
 import { fingerprint } from './file-identity';
+import { MIN_TEXT_SIZE, roundPt } from './marker-size';
 
 export const DEFAULT_CACHE_LIMIT_MB = 1024; // 1 GB
 const IDB_MIGRATION_FLAG = 'folio:native-storage-migrated:v1';
@@ -95,12 +96,14 @@ function normalizeMarker(value: unknown): Marker | null {
     x,
     y,
     number: number as number,
-    size: isNumber(value.size) && value.size > 0 ? value.size : DEFAULT_STYLE.size,
+    size: isNumber(value.size) && value.size >= 0 ? roundPt(value.size) : DEFAULT_STYLE.size,
     textSize:
-      isNumber(value.textSize) && value.textSize > 0 ? value.textSize : DEFAULT_STYLE.textSize,
+      isNumber(value.textSize) && value.textSize > 0
+        ? Math.max(MIN_TEXT_SIZE, roundPt(value.textSize))
+        : DEFAULT_STYLE.textSize,
     borderWidth:
       isNumber(value.borderWidth) && value.borderWidth >= 0
-        ? value.borderWidth
+        ? roundPt(value.borderWidth)
         : DEFAULT_STYLE.borderWidth,
     borderColor,
     fillColor,

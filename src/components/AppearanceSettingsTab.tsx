@@ -26,7 +26,10 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import sidebarBrandMark from "@/assets/sidebar-brand.png";
+import {
+  InteractiveSwallowLogo,
+  type InteractiveSwallowHandle,
+} from "@/components/ui/InteractiveSwallowLogo";
 import type { OnboardingIntroStyle } from "@/components/OnboardingSetup";
 import { normalizeAppIconToPngBase64 } from "@/lib/appIconUtils";
 import { useI18n } from "@/lib/i18n";
@@ -108,6 +111,7 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
   const scale = clampUiScale(settings.uiScale || 1.0);
   const sidebarConfig = useMemo(() => parseSidebarNavConfig(settings.sidebarNavConfig), [settings.sidebarNavConfig]);
   const lastIconSelection = useRef<Promise<AppSettings | null> | null>(null);
+  const swallowPreviewLogoRef = useRef<InteractiveSwallowHandle | null>(null);
 
   const {
     docCode: savedCode,
@@ -1035,13 +1039,16 @@ export const AppearanceSettingsTab: React.FC<AppearanceSettingsTabProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {/* 1. Minimalist Swallow (Default) */}
-              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/60 dark:bg-white/[0.025]">
+              <div
+                onMouseEnter={() => swallowPreviewLogoRef.current?.flap()}
+                className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/60 dark:bg-white/[0.025]"
+              >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="h-8 w-8 rounded-lg bg-zinc-900/[0.05] dark:bg-white/[0.08] border border-zinc-900/[0.08] dark:border-white/[0.1] flex items-center justify-center shrink-0">
-                    <img
-                      src={sidebarBrandMark}
-                      alt=""
-                      className="h-4.5 w-4.5 object-contain dark:invert"
+                    <InteractiveSwallowLogo
+                      ref={swallowPreviewLogoRef}
+                      disableSelfHover
+                      className="h-4.5 w-4.5 text-zinc-900 dark:text-zinc-100"
                     />
                   </div>
                   <div className="min-w-0">

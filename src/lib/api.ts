@@ -121,6 +121,8 @@ export function invalidateMediaPath(relPath: string) {
 export const api = {
   // Auth & Lock
   getAuthStatus: () => invoke<AuthStatus>("get_auth_status"),
+  unlockMandatoryTotp: (code: string) =>
+    invoke<AuthStatus>("unlock_mandatory_totp", { code }),
   setupInitialAdmin: (
     username: string,
     password: string,

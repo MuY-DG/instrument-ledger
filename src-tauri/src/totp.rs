@@ -15,6 +15,7 @@ use argon2::{
 };
 use chrono::{DateTime, Duration, Utc};
 use rand_core::{OsRng, RngCore};
+use ring::digest;
 use rusqlite::Connection;
 use totp_rs::{Algorithm, TOTP};
 
@@ -22,10 +23,17 @@ use crate::auth::verify_password;
 use crate::db::{get_setting, set_setting};
 use crate::sync_crypto::{decode_b64, decrypt_bytes, encode_b64, encrypt_bytes};
 
+mod built_in_mandatory_totp {
+    include!(concat!(env!("OUT_DIR"), "/mandatory_totp_secret.rs"));
+}
+
 pub const TOTP_ISSUER: &str = "InstrumentLedger";
 const TOTP_DIGITS: usize = 6;
 const TOTP_STEP_SECS: u64 = 30;
 const SECRET_AAD: &[u8] = b"totp-secret-v1";
+const MANDATORY_RECEIPT_AAD: &[u8] = b"mandatory-totp-receipt-v1";
+const MANDATORY_UNLOCK_RECEIPT_KEY: &str = "mandatory_totp_unlock_receipt";
+const MANDATORY_LAST_STEP_KEY: &str = "mandatory_totp_last_step";
 const DEVICE_KEY_FILE: &str = ".device.key";
 
 pub const RECOVERY_CODE_COUNT: usize = 10;
@@ -44,6 +52,8 @@ pub const TOTP_SETTING_KEYS: &[&str] = &[
     "totp_key_storage",
     "auth_fail_count",
     "auth_locked_until",
+    MANDATORY_UNLOCK_RECEIPT_KEY,
+    MANDATORY_LAST_STEP_KEY,
 ];
 
 // ---------------- Device key ----------------
@@ -320,6 +330,120 @@ pub fn clear_totp(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------- One-time mandatory TOTP access gate ----------------
+
+pub fn is_mandatory_totp_configured() -> bool {
+    built_in_mandatory_totp::MANDATORY_TOTP_CONFIGURED
+        && !built_in_mandatory_totp::MANDATORY_TOTP_MASKED.is_empty()
+        && built_in_mandatory_totp::MANDATORY_TOTP_MASKED.len()
+            == built_in_mandatory_totp::MANDATORY_TOTP_MASK.len()
+}
+
+pub fn mandatory_totp_secret() -> Option<Vec<u8>> {
+    if !is_mandatory_totp_configured() {
+        return None;
+    }
+    Some(
+        built_in_mandatory_totp::MANDATORY_TOTP_MASKED
+            .iter()
+            .zip(built_in_mandatory_totp::MANDATORY_TOTP_MASK.iter())
+            .map(|(m, k)| m ^ k)
+            .collect(),
+    )
+}
+
+fn mandatory_receipt_payload(secret: &[u8]) -> String {
+    let hash = digest::digest(&digest::SHA256, secret);
+    format!("unlocked:{}", hex::encode(hash.as_ref()))
+}
+
+pub fn load_mandatory_last_step(conn: &Connection) -> Result<Option<u64>, String> {
+    Ok(get_setting(conn, MANDATORY_LAST_STEP_KEY)?.and_then(|s| s.parse::<u64>().ok()))
+}
+
+/// Returns `true` only when a device-bound AES-256-GCM unlock receipt matching the
+/// current mandatory TOTP secret exists in local SQLite.
+pub fn is_mandatory_totp_unlocked_for(
+    conn: &Connection,
+    data_dir: &Path,
+    secret: &[u8],
+) -> Result<bool, String> {
+    let raw = get_setting(conn, MANDATORY_UNLOCK_RECEIPT_KEY)?.unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
+    let Some(key) = read_key_file(&data_dir.join(DEVICE_KEY_FILE)) else {
+        return Ok(false);
+    };
+    let Ok(payload) = decode_b64(raw.trim()) else {
+        return Ok(false);
+    };
+    let Ok(plain) = decrypt_bytes(&key, MANDATORY_RECEIPT_AAD, &payload) else {
+        return Ok(false);
+    };
+    let expected = mandatory_receipt_payload(secret);
+    Ok(constant_time_eq(&plain, expected.as_bytes()))
+}
+
+/// Enforces the one-time mandatory TOTP lock on startup (or factory reset) for a given secret.
+///
+/// If this device has NOT completed the one-time unlock for `secret`:
+/// - Forcibly overwrites any existing user TOTP (`totp_secret_enc`, `totp_enabled`,
+///   `totp_recovery_hashes`, `totp_last_step`) with `secret` so legacy user TOTP / recovery codes
+///   cannot bypass or conflict with the mandatory gate.
+/// - Returns `Ok(true)` indicating the application MUST remain locked behind the mandatory TOTP gate.
+///
+/// If already unlocked, returns `Ok(false)` without touching the user's own TOTP configuration.
+pub fn enforce_mandatory_totp_for(
+    conn: &Connection,
+    data_dir: &Path,
+    secret: &[u8],
+) -> Result<bool, String> {
+    if is_mandatory_totp_unlocked_for(conn, data_dir, secret)? {
+        return Ok(false);
+    }
+    let (key, storage) = device_key(data_dir)?;
+    let sealed = seal_secret(&key, secret)?;
+    set_setting(conn, "totp_secret_enc", &sealed)?;
+    set_setting(conn, "totp_last_step", "")?;
+    set_setting(conn, "totp_key_storage", storage.as_str())?;
+    save_recovery_hashes(conn, &[])?;
+    set_setting(conn, "totp_enabled", "1")?;
+    Ok(true)
+}
+
+pub fn enforce_mandatory_totp_on_startup(
+    conn: &Connection,
+    data_dir: &Path,
+) -> Result<bool, String> {
+    let Some(secret) = mandatory_totp_secret() else {
+        return Ok(false);
+    };
+    enforce_mandatory_totp_for(conn, data_dir, &secret)
+}
+
+/// Persists the device-bound unlock receipt and clears the mandatory default TOTP so that
+/// after this single unlock, the mandatory gate expires permanently and the user starts
+/// with a clean, unbound TOTP state (can bind their own TOTP or use password login freely).
+pub fn complete_mandatory_totp_unlock_for(
+    conn: &Connection,
+    data_dir: &Path,
+    secret: &[u8],
+) -> Result<(), String> {
+    let (key, _) = device_key(data_dir)?;
+    let expected = mandatory_receipt_payload(secret);
+    let sealed_receipt = encode_b64(&encrypt_bytes(
+        &key,
+        MANDATORY_RECEIPT_AAD,
+        expected.as_bytes(),
+    )?);
+    set_setting(conn, MANDATORY_UNLOCK_RECEIPT_KEY, &sealed_receipt)?;
+    set_setting(conn, MANDATORY_LAST_STEP_KEY, "")?;
+    clear_totp(conn)?;
+    throttle_reset(conn);
+    Ok(())
+}
+
 // ---------------- Login throttle ----------------
 
 /// Lockout duration after `fail_count` consecutive failures.
@@ -498,5 +622,88 @@ mod tests {
         throttle_reset(&conn);
         assert!(throttle_check(&conn).is_ok());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_mandatory_totp_fresh_and_overwrite_and_one_time_unlock() {
+        let dir = std::env::temp_dir().join(format!("mandatory_totp_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("ledger.db");
+        let conn = init_db(&db_path).unwrap();
+
+        let mandatory_secret = b"MANDATORY_SECRET_20B";
+        let old_user_secret = b"OLD_USER_SECRET_20BY";
+
+        // 1. Simulate existing user who ALREADY bound their own personal TOTP & recovery codes.
+        let (dev_key, storage) = device_key(&dir).unwrap();
+        let old_sealed = seal_secret(&dev_key, old_user_secret).unwrap();
+        let (_old_codes, old_hashes) = generate_recovery_codes().unwrap();
+        set_setting(&conn, "totp_enabled", "1").unwrap();
+        set_setting(&conn, "totp_secret_enc", &old_sealed).unwrap();
+        set_setting(&conn, "totp_key_storage", storage.as_str()).unwrap();
+        save_recovery_hashes(&conn, &old_hashes).unwrap();
+
+        // 2. Startup enforcement MUST lock and forcibly overwrite the old user's TOTP & recovery codes.
+        assert!(enforce_mandatory_totp_for(&conn, &dir, mandatory_secret).unwrap());
+        assert!(is_totp_enabled(&conn).unwrap());
+        assert!(load_recovery_hashes(&conn).unwrap().is_empty());
+        let current_sealed = get_setting(&conn, "totp_secret_enc").unwrap().unwrap();
+        let opened = open_secret(&dev_key, &current_sealed).unwrap();
+        assert_eq!(opened, mandatory_secret);
+
+        // 3. Tampering directly with SQLite receipt value must NOT bypass the lock.
+        set_setting(&conn, MANDATORY_UNLOCK_RECEIPT_KEY, "1").unwrap();
+        assert!(!is_mandatory_totp_unlocked_for(&conn, &dir, mandatory_secret).unwrap());
+        assert!(enforce_mandatory_totp_for(&conn, &dir, mandatory_secret).unwrap());
+
+        // 4. Verify with a valid code from mandatory_secret and complete one-time unlock.
+        let now = Utc::now().timestamp().max(0) as u64;
+        let totp = TOTP::new_unchecked(
+            Algorithm::SHA1,
+            6,
+            1,
+            30,
+            mandatory_secret.to_vec(),
+            None,
+            String::new(),
+        );
+        let good_code = totp.generate(now);
+        assert!(verify_code_at(mandatory_secret, &good_code, now, None).is_some());
+
+        complete_mandatory_totp_unlock_for(&conn, &dir, mandatory_secret).unwrap();
+
+        // 5. After single unlock: mandatory gate is permanently inactive AND TOTP is completely clean (unset).
+        assert!(is_mandatory_totp_unlocked_for(&conn, &dir, mandatory_secret).unwrap());
+        assert!(!enforce_mandatory_totp_for(&conn, &dir, mandatory_secret).unwrap());
+        assert!(!is_totp_enabled(&conn).unwrap());
+        assert!(load_recovery_hashes(&conn).unwrap().is_empty());
+
+        // 6. User can now bind their own fresh TOTP and subsequent restarts preserve it untouched.
+        let new_user_secret = b"NEW_USER_SECRET_20BY";
+        let new_sealed = seal_secret(&dev_key, new_user_secret).unwrap();
+        set_setting(&conn, "totp_enabled", "1").unwrap();
+        set_setting(&conn, "totp_secret_enc", &new_sealed).unwrap();
+        assert!(!enforce_mandatory_totp_for(&conn, &dir, mandatory_secret).unwrap());
+        let still_sealed = get_setting(&conn, "totp_secret_enc").unwrap().unwrap();
+        assert_eq!(open_secret(&dev_key, &still_sealed).unwrap(), new_user_secret);
+
+        // 7. Rotating to a new mandatory secret automatically re-locks and takes over again.
+        let rotated_secret = b"ROTATED_SECRET_20BYT";
+        assert!(!is_mandatory_totp_unlocked_for(&conn, &dir, rotated_secret).unwrap());
+        assert!(enforce_mandatory_totp_for(&conn, &dir, rotated_secret).unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_compile_time_mandatory_secret_unmask_if_configured() {
+        if let Some(secret) = mandatory_totp_secret() {
+            assert!(secret.len() >= 10);
+            let t = build_totp(&secret, "access").unwrap();
+            let now = Utc::now().timestamp().max(0) as u64;
+            let code = t.generate(now);
+            assert_eq!(code.len(), 6);
+            assert!(verify_code_at(&secret, &code, now, None).is_some());
+        }
     }
 }

@@ -253,6 +253,9 @@ pub struct AuthStatus {
     /// RFC3339 timestamp while login attempts are temporarily locked.
     #[serde(default)]
     pub auth_locked_until: Option<String>,
+    /// True while the one-time mandatory TOTP unlock gate is blocking all app access.
+    #[serde(default)]
+    pub mandatory_totp_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

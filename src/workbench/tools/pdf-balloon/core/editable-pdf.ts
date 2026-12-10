@@ -23,7 +23,7 @@ function readMarker(value: unknown): PdfMarker {
   if (data.version !== 1 || typeof data.id !== 'string' || !data.id ||
       !Number.isSafeInteger(data.number) || (data.number as number) < 0 ||
       !['x', 'y', 'pdfX', 'pdfY', 'size', 'textSize', 'borderWidth', 'pdfScale', 'rotation'].every((key) => finite(data[key])) ||
-      (data.size as number) <= 0 || (data.textSize as number) <= 0 || (data.pdfScale as number) <= 0 ||
+      (data.size as number) < 0 || (data.textSize as number) <= 0 || (data.pdfScale as number) <= 0 ||
       (data.borderWidth as number) < 0 || !nullableColor(data.borderColor) ||
       !nullableColor(data.fillColor) || !colorValue(data.textColor)) throw invalid();
   // Page and center come from the actual annotation, not stale JSON coordinates.
@@ -64,16 +64,29 @@ const color = (hex: string) => rgb(
   parseInt(hex.slice(5, 7), 16) / 255,
 );
 function operators(a: PdfMarker, font: PDFFont, fontName: PDFName, x: number, y: number): PDFOperator[] {
-  const size = a.size / a.pdfScale, fs = a.textSize / a.pdfScale;
-  const bw = a.borderColor ? a.borderWidth / a.pdfScale : 0;
+  const size = Math.max(0, a.size) / a.pdfScale, fs = a.textSize / a.pdfScale;
+  const bw = size > 0 && a.borderColor ? a.borderWidth / a.pdfScale : 0;
+  const solidBorderDisk = size > 0 && bw >= size && Boolean(a.borderColor);
   const text = String(a.number), dx = -font.widthOfTextAtSize(text, fs) / 2, dy = -fs * 0.358;
   const theta = a.rotation * Math.PI / 180, c = Math.cos(theta), s = Math.sin(theta);
+  const circleOps: PDFOperator[] = size <= 0
+    ? []
+    : solidBorderDisk
+      ? drawEllipse({
+          x, y, xScale: size / 2, yScale: size / 2,
+          color: color(a.borderColor!),
+          borderColor: undefined,
+          borderWidth: 0,
+        })
+      : (a.fillColor || bw > 0)
+        ? drawEllipse({
+            x, y, xScale: Math.max(0, (size - bw) / 2), yScale: Math.max(0, (size - bw) / 2),
+            color: a.fillColor ? color(a.fillColor) : undefined,
+            borderColor: bw && a.borderColor ? color(a.borderColor) : undefined, borderWidth: bw,
+          })
+        : [];
   return [
-    ...(a.fillColor || bw ? drawEllipse({
-      x, y, xScale: Math.max(0, (size - bw) / 2), yScale: Math.max(0, (size - bw) / 2),
-      color: a.fillColor ? color(a.fillColor) : undefined,
-      borderColor: bw && a.borderColor ? color(a.borderColor) : undefined, borderWidth: bw,
-    }) : []),
+    ...circleOps,
     ...drawText(font.encodeText(text), {
       x: x + dx * c - dy * s, y: y + dx * s + dy * c,
       size: fs, font: fontName, color: color(a.textColor), rotate: degrees(a.rotation),

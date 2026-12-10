@@ -604,6 +604,9 @@
   outline: 1.5px solid #5785b5;
   outline-offset: 4px;
 }
+.folio-workbench .marker[data-no-circle="true"] {
+  border-radius: 6px;
+}
 .folio-workbench .marker-delete {
   position: absolute;
   right: -13px;
@@ -815,18 +818,72 @@
   padding: 7px;
   font-size: 11px;
 }
+.folio-workbench .link-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: #f5f7f9;
+  border: 1px solid #e6ebf0;
+}
+.folio-workbench .link-group.active {
+  background: #edf4ff;
+  border-color: #d2e2fd;
+}
 .folio-workbench .link-toggle {
-  padding: 3px 5px;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 5px;
   gap: 3px;
   font-size: 9px;
-  color: #9ba3ab;
+  line-height: 1.2;
+  color: #8b95a0;
+  background: transparent;
+  border-color: transparent;
+  border-radius: 4px;
+}
+.folio-workbench .link-toggle.active {
+  color: #2563eb;
   background: transparent;
   border-color: transparent;
 }
-.folio-workbench .link-toggle.active {
-  color: #5d7485;
-  background: #eef3f6;
-  border-color: transparent;
+.folio-workbench .link-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.folio-workbench .link-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 4px;
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #9aa4ae;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.folio-workbench .link-chip:hover:not(:disabled) {
+  color: #4b5d6c;
+  background: rgba(15, 23, 42, 0.045);
+}
+.folio-workbench .link-chip.is-linked {
+  color: #2563eb;
+  background: #ffffff;
+  border-color: #c7dafb;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.08);
+  font-weight: 600;
+}
+.folio-workbench .link-chip.is-pending {
+  color: #5b6d7c;
+  background: #ffffff;
+  border-color: #d8e0e8;
 }
 .folio-workbench .range-field {
   margin-top: 19px;
@@ -3474,18 +3531,29 @@
   display: none;
 }
 .folio-workbench.app .inspector-toolbar fieldset > .section-label:has(.link-toggle) {
-  display: block;
+  display: inline-flex;
+  align-items: center;
   flex: none;
   order: 5;
   font-size: 0;
   margin: 0;
   line-height: 0;
 }
-.folio-workbench.app .inspector-toolbar .link-toggle {
-  font-size: 9px;
-  line-height: 1.2;
-  padding: 5px;
+.folio-workbench.app .inspector-toolbar .link-group {
+  height: 25px;
+  padding: 2px 3px;
   gap: 3px;
+}
+.folio-workbench.app .inspector-toolbar .link-toggle {
+  font-size: 9.5px;
+  line-height: 1.2;
+  padding: 2px 4px;
+  gap: 3px;
+}
+.folio-workbench.app .inspector-toolbar .link-chip {
+  min-width: 19px;
+  height: 19px;
+  font-size: 9.5px;
 }
 .folio-workbench.app .inspector-toolbar .form-row {
   display: flex;
@@ -5449,11 +5517,43 @@
   color: #fafafa;
 }
 
+.dark .folio-workbench .link-group,
+.folio-workbench[data-folio-theme="dark"] .link-group {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.dark .folio-workbench .link-group.active,
+.folio-workbench[data-folio-theme="dark"] .link-group.active {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(96, 165, 250, 0.3);
+}
 .dark .folio-workbench .link-toggle.active,
 .folio-workbench[data-folio-theme="dark"] .link-toggle.active {
-  background: rgba(99, 102, 241, 0.2);
-  border-color: rgba(129, 140, 248, 0.4);
-  color: #c7d2fe;
+  background: transparent;
+  border-color: transparent;
+  color: #93c5fd;
+}
+.dark .folio-workbench .link-chip,
+.folio-workbench[data-folio-theme="dark"] .link-chip {
+  color: #8b949e;
+}
+.dark .folio-workbench .link-chip:hover:not(:disabled),
+.folio-workbench[data-folio-theme="dark"] .link-chip:hover:not(:disabled) {
+  color: #e4e4e7;
+  background: rgba(255, 255, 255, 0.08);
+}
+.dark .folio-workbench .link-chip.is-linked,
+.folio-workbench[data-folio-theme="dark"] .link-chip.is-linked {
+  background: rgba(37, 99, 235, 0.28);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #dbeafe;
+  box-shadow: none;
+}
+.dark .folio-workbench .link-chip.is-pending,
+.folio-workbench[data-folio-theme="dark"] .link-chip.is-pending {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #d4d4d8;
 }
 
 /* Status Bar */

@@ -326,6 +326,7 @@ pub fn run() {
             ensure_storage_dirs(&data_dir)?;
             let db_path = data_dir.join("ledger.db");
             let conn = init_db(&db_path)?;
+            let mandatory_totp_required = totp::enforce_mandatory_totp_on_startup(&conn, &data_dir)?;
 
             // Restore persisted admin session (with expiry validation) and app-lock state independently
             let initialized = is_account_initialized(&conn)?;
@@ -375,6 +376,7 @@ pub fn run() {
                 session: Mutex::new(SessionState {
                     is_admin: restore_admin,
                     is_locked: start_locked,
+                    mandatory_totp_required,
                     admin_expires_at,
                     ..Default::default()
                 }),
@@ -457,6 +459,15 @@ pub fn run() {
                     if state.allow_exit.load(Ordering::SeqCst) {
                         return;
                     }
+                    if state
+                        .session
+                        .lock()
+                        .is_ok_and(|s| s.mandatory_totp_required)
+                    {
+                        state.allow_exit.store(true, Ordering::SeqCst);
+                        window.app_handle().exit(0);
+                        return;
+                    }
                     let close_behavior = state
                         .db
                         .lock()
@@ -479,6 +490,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_auth_status,
+            commands::unlock_mandatory_totp,
             commands::setup_initial_admin,
             commands::admin_login,
             commands::admin_login_totp,

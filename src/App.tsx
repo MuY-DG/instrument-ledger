@@ -78,6 +78,7 @@ import {
   AppLockOverlay,
   AppLockSetupModal,
   CloseActionPromptModal,
+  MandatoryTotpOverlay,
 } from "@/components/AuthLockModals";
 import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
 import { ImportModal } from "@/components/ImportModal";
@@ -100,6 +101,10 @@ import { PrecisionSelect, SearchField } from "@/components/ui/FormControls";
 import { SidebarAccountMenu } from "@/components/SidebarAccountMenu";
 import { ComplianceIndicator } from "@/components/ComplianceIndicator";
 import sidebarBrandMark from "@/assets/sidebar-brand.png";
+import {
+  InteractiveSwallowLogo,
+  type InteractiveSwallowHandle,
+} from "@/components/ui/InteractiveSwallowLogo";
 import {
   MorphTooltip,
   MorphTooltipProvider,
@@ -418,6 +423,7 @@ export default function App() {
     recoveryCodesRemaining: 0,
     totpKeyStorage: "",
     authLockedUntil: null,
+    mandatoryTotpRequired: false,
   });
   const authRef = useRef(auth);
   authRef.current = auth;
@@ -443,6 +449,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => readStorage(SIDEBAR_COLLAPSED_KEY) === "1"
   );
+  const sidebarLogoRef = useRef<InteractiveSwallowHandle | null>(null);
 
   // Language & Adaptive UI Scale (restored immediately from localStorage, then synced with SQLite)
   const [uiLanguage, setUiLanguage] = useState<UiLanguage>(getStoredUiLanguage);
@@ -860,11 +867,12 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [authSt, cfg] = await Promise.all([
-        api.getAuthStatus(),
-        api.getSettings(),
-      ]);
+      const authSt = await api.getAuthStatus();
       setAuth(authSt);
+      if (authSt.mandatoryTotpRequired) {
+        return;
+      }
+      const cfg = await api.getSettings();
       setSettings(cfg);
       setUiLanguage(cfg.uiLanguage || "system");
       saveStoredUiLanguage(cfg.uiLanguage || "system");
@@ -937,7 +945,7 @@ export default function App() {
 
   const handleLock = useCallback(async () => {
     const current = authRef.current;
-    if (!current.isInitialized || current.isLocked) return;
+    if (current.mandatoryTotpRequired || !current.isInitialized || current.isLocked) return;
     if (!current.appLockEnabled) {
       if (current.isAdmin) {
         setAppLockSetupState({ open: true, mode: "enable", lockAfterSave: true });
@@ -998,7 +1006,13 @@ export default function App() {
   // Global shortcuts for lock, search, sidebar, and zoom.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!auth.isInitialized || auth.isLocked || onboardingPreviewOpen) return;
+      if (
+        auth.mandatoryTotpRequired ||
+        !auth.isInitialized ||
+        auth.isLocked ||
+        onboardingPreviewOpen
+      )
+        return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
         e.preventDefault();
         handleLock();
@@ -1034,6 +1048,7 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    auth.mandatoryTotpRequired,
     auth.isInitialized,
     auth.isLocked,
     onboardingPreviewOpen,
@@ -1046,6 +1061,7 @@ export default function App() {
   // Independent auto-lock idle timer whenever App Lock is enabled
   useEffect(() => {
     if (
+      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       !auth.appLockEnabled ||
       auth.isLocked ||
@@ -1071,26 +1087,39 @@ export default function App() {
       if (timer) window.clearTimeout(timer);
       events.forEach((ev) => window.removeEventListener(ev, resetTimer));
     };
-  }, [auth.isInitialized, auth.appLockEnabled, auth.isLocked, settings.autoLockMinutes]);
+  }, [
+    auth.mandatoryTotpRequired,
+    auth.isInitialized,
+    auth.appLockEnabled,
+    auth.isLocked,
+    settings.autoLockMinutes,
+  ]);
 
   // Listen for native backend tray / window lifecycle events
   useEffect(() => {
     const unlisteners = [
       listen<AuthStatus>("auth-status-changed", (event) => {
+        if (authRef.current.mandatoryTotpRequired) {
+          if (event.payload.mandatoryTotpRequired) {
+            setAuth(event.payload);
+          }
+          return;
+        }
         // While first-launch OnboardingSetup is still open (e.g. during optional TOTP binding),
         // don't flip isInitialized early and unmount the recovery-codes view; let onCompleted finish it.
         if (!authRef.current.isInitialized) return;
         setAuth(event.payload);
-        if (!event.payload.isLocked) {
+        if (!event.payload.isLocked && !event.payload.mandatoryTotpRequired) {
           api.getSettings().then(setSettings).catch(() => {});
         }
       }),
       listen("close-requested-prompt", () => {
+        if (authRef.current.mandatoryTotpRequired) return;
         setClosePromptOpen(true);
       }),
       listen("open-app-lock-setup", () => {
         const current = authRef.current;
-        if (!current.isInitialized || current.isLocked) return;
+        if (current.mandatoryTotpRequired || !current.isInitialized || current.isLocked) return;
         if (current.isAdmin) {
           setAppLockSetupState({ open: true, mode: "enable", lockAfterSave: true });
         } else {
@@ -1100,6 +1129,7 @@ export default function App() {
       }),
       listen("window-shown", () => {
         setWindowFocusNonce((n) => n + 1);
+        if (authRef.current.mandatoryTotpRequired) return;
         api.getAuthStatus().then(setAuth).catch(() => {});
       }),
     ];
@@ -1136,6 +1166,7 @@ export default function App() {
     if (
       startupSyncCheckedRef.current ||
       booting ||
+      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked
     ) {
@@ -1164,7 +1195,7 @@ export default function App() {
     }, 1800);
 
     return () => window.clearTimeout(timer);
-  }, [booting, auth.isInitialized, auth.isLocked]);
+  }, [booting, auth.mandatoryTotpRequired, auth.isInitialized, auth.isLocked]);
 
   const finalizeSyncSuccess = useCallback(
     async (res: SyncActionResult) => {
@@ -1300,6 +1331,7 @@ export default function App() {
     if (
       startupUpdateCheckedRef.current ||
       booting ||
+      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked ||
       !settings.autoCheckUpdates
@@ -1327,7 +1359,7 @@ export default function App() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [booting, auth.isInitialized, auth.isLocked, settings.autoCheckUpdates]);
+  }, [booting, auth.mandatoryTotpRequired, auth.isInitialized, auth.isLocked, settings.autoCheckUpdates]);
 
   const handleInstallUpdate = useCallback(
     async (repoOverride?: string, proxyOverride?: string) => {
@@ -1451,6 +1483,7 @@ export default function App() {
       booting ||
       loading ||
       !instrumentsLoaded ||
+      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked
     ) {
@@ -1492,6 +1525,7 @@ export default function App() {
     booting,
     loading,
     instrumentsLoaded,
+    auth.mandatoryTotpRequired,
     auth.isInitialized,
     auth.isLocked,
     settings.alertPopupEnabled,
@@ -1505,6 +1539,7 @@ export default function App() {
   useEffect(() => {
     if (
       booting ||
+      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked ||
       !settings.alertPopupEnabled ||
@@ -1541,6 +1576,7 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [
     booting,
+    auth.mandatoryTotpRequired,
     auth.isInitialized,
     auth.isLocked,
     settings.alertPopupEnabled,
@@ -2282,6 +2318,7 @@ export default function App() {
     onboardingPreviewOpen ||
     Boolean(onboardingRecoveryCodes) ||
     syncConflictOpen ||
+    auth.mandatoryTotpRequired ||
     auth.isLocked;
 
   // Dynamic Sidebar Navigation config (visibility & custom drag order)
@@ -2523,6 +2560,40 @@ export default function App() {
     );
   }
 
+  // Block all UI & data rendering behind the one-time mandatory TOTP access gate until verified
+  if (auth.mandatoryTotpRequired) {
+    return (
+      <I18nProvider language={uiLanguage}>
+        <div className="h-screen w-screen bg-white dark:bg-[#09090b] flex flex-col overflow-hidden">
+          <WindowTitleBar minimalDragOnly hideActions uiZoom={effectiveUiZoom} />
+          <MandatoryTotpOverlay
+            required={auth.mandatoryTotpRequired}
+            authLockedUntil={auth.authLockedUntil}
+            focusNonce={windowFocusNonce}
+            onUnlocked={(st) => {
+              setAuth(st);
+              void refreshAll();
+            }}
+          />
+          <GlassToaster
+            side="bottom"
+            align="end"
+            offset={18}
+            zIndex={220}
+            title={isEn ? "Notifications" : "通知"}
+            labels={{
+              less: isEn ? "Show less" : "收起",
+              clear: isEn ? "Clear" : "清空",
+            }}
+            aria-label={isEn ? "Notifications" : "系统通知"}
+          >
+            {(item) => <AppCustomToast item={item} />}
+          </GlassToaster>
+        </div>
+      </I18nProvider>
+    );
+  }
+
   const sidebarHidden = activeWorkspace === "workbench" && workbenchImmersive;
   const sidebarWidth = sidebarCollapsed ? 60 : 280;
   const showWorkspaceSurface = auth.isInitialized && !sidebarHidden;
@@ -2721,15 +2792,18 @@ export default function App() {
             className="flex h-full select-none flex-col overflow-hidden"
           >
             <div
+              onMouseEnter={() => sidebarLogoRef.current?.flap()}
+              onClick={() => sidebarLogoRef.current?.flap()}
               className={cn(
                 "flex h-12 shrink-0 items-center whitespace-nowrap",
                 sidebarCollapsed ? "justify-center" : "gap-2.5 px-4"
               )}
             >
-              <img
-                src={sidebarBrandMark}
-                className="size-7 shrink-0 object-contain dark:invert"
-                alt={sidebarCollapsed ? "MuYbaby CALIBER" : ""}
+              <InteractiveSwallowLogo
+                ref={sidebarLogoRef}
+                disableSelfHover
+                className="size-7 text-zinc-950 dark:text-zinc-100"
+                label={sidebarCollapsed ? "MuYbaby CALIBER" : undefined}
               />
               {!sidebarCollapsed && (
                 <>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Marker, PdfSession } from '../types';
 import { PageCanvas } from './PageCanvas';
 import { MarkerGlyph } from './MarkerGlyph';
+import { markerBoxSize } from '../core/marker-size';
 
 export function ExportPreview({
   session,
@@ -44,20 +45,23 @@ export function ExportPreview({
           thumbnail
         />
       )}
-      {annotations && markers.filter((marker) => marker.page === pageNumber).map((marker) => (
-        <span
-          key={marker.id}
-          className="export-preview-marker"
-          style={{
-            left: `${marker.x / page.width * 100}%`,
-            top: `${marker.y / page.height * 100}%`,
-            width: marker.size * scale,
-            height: marker.size * scale,
-          }}
-        >
-          <MarkerGlyph style={marker} number={marker.number} />
-        </span>
-      ))}
+      {annotations && markers.filter((marker) => marker.page === pageNumber).map((marker) => {
+        const box = markerBoxSize(marker, marker.number);
+        return (
+          <span
+            key={marker.id}
+            className="export-preview-marker"
+            style={{
+              left: `${marker.x / page.width * 100}%`,
+              top: `${marker.y / page.height * 100}%`,
+              width: box * scale,
+              height: box * scale,
+            }}
+          >
+            <MarkerGlyph style={marker} number={marker.number} />
+          </span>
+        );
+      })}
     </div>
   );
 }

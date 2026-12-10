@@ -10,7 +10,6 @@ import {
   Lock,
   MonitorDown,
   Power,
-  ShieldCheck,
   Unlock,
   X,
 } from "lucide-react";
@@ -30,7 +29,282 @@ import {
   PrecisionSelect,
   PrecisionSwitch,
 } from "@/components/ui/FormControls";
+import {
+  InteractiveSwallowLogo,
+  type InteractiveSwallowHandle,
+} from "@/components/ui/InteractiveSwallowLogo";
 import type { AuthStatus } from "@/types";
+
+/** Live RFC 6238 30-second TOTP countdown (returns 1..30). */
+function useTotpRemainingSeconds(active: boolean): number {
+  const compute = () => 30 - (Math.floor(Date.now() / 1000) % 30);
+  const [remaining, setRemaining] = useState<number>(compute);
+
+  useEffect(() => {
+    if (!active) return;
+    setRemaining(compute());
+    const id = window.setInterval(() => {
+      setRemaining(compute());
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [active]);
+
+  return remaining;
+}
+
+interface AuthCardBrandHeaderProps {
+  title?: string;
+  subtitle: string;
+  verified?: boolean;
+  verifying?: boolean;
+}
+
+const AuthCardBrandHeader: React.FC<AuthCardBrandHeaderProps> = ({
+  title = "InstrumentLedger",
+  subtitle,
+  verified = false,
+  verifying = false,
+}) => {
+  const logoRef = useRef<InteractiveSwallowHandle | null>(null);
+
+  return (
+    <div className="flex flex-col items-center text-center">
+      <motion.div
+        animate={verified ? { scale: [1, 1.04, 1] } : { scale: 1 }}
+        transition={SPRING_SNAPPY}
+        onMouseEnter={() => {
+          if (!verified && !verifying) logoRef.current?.flap();
+        }}
+        onClick={() => {
+          if (!verified && !verifying) logoRef.current?.flap();
+        }}
+        className={cn(
+          "h-12 w-12 rounded-[14px] flex items-center justify-center transition-all duration-300",
+          "bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 shadow-[0_10px_24px_-8px_rgba(9,9,11,0.38)] dark:shadow-[0_10px_24px_-8px_rgba(255,255,255,0.22)]",
+          verified && "ring-[3px] ring-[#2563eb]/20 dark:ring-[#60a5fa]/25"
+        )}
+      >
+        <AnimatePresence mode="wait" initial={false}>
+          {verified ? (
+            <motion.span
+              key="brand-verified"
+              initial={{ scale: 0.72, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.72, opacity: 0 }}
+              transition={SPRING_SNAPPY}
+              className="flex items-center justify-center"
+            >
+              <Check className="h-5 w-5 stroke-[2.4]" />
+            </motion.span>
+          ) : verifying ? (
+            <motion.span
+              key="brand-verifying"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="flex items-center justify-center"
+            >
+              <Loader2 className="h-5 w-5 animate-spin" />
+            </motion.span>
+          ) : (
+            <motion.span
+              key="brand-mark"
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="flex items-center justify-center"
+            >
+              <InteractiveSwallowLogo
+                ref={logoRef}
+                disableSelfHover
+                className="h-6 w-6 text-white dark:text-zinc-950"
+              />
+            </motion.span>
+          )}
+        </AnimatePresence>
+      </motion.div>
+      <h2 className="mt-3.5 text-[19px] font-bold tracking-tight text-zinc-950 dark:text-white leading-tight">
+        {title}
+      </h2>
+      <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400 font-medium">
+        {subtitle}
+      </p>
+    </div>
+  );
+};
+
+interface AuthUnderlineTabItem<T extends string> {
+  id: T;
+  label: string;
+}
+
+interface AuthUnderlineTabsProps<T extends string> {
+  tabs: ReadonlyArray<AuthUnderlineTabItem<T>>;
+  activeId: T;
+  layoutId: string;
+  onChange?: (id: T) => void;
+  className?: string;
+}
+
+function AuthUnderlineTabs<T extends string>({
+  tabs,
+  activeId,
+  layoutId,
+  onChange,
+  className,
+}: AuthUnderlineTabsProps<T>) {
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-6 border-b border-zinc-200/85 dark:border-white/[0.09]",
+        className
+      )}
+    >
+      {tabs.map((tab) => {
+        const active = tab.id === activeId;
+        const interactive = Boolean(onChange) && tabs.length > 1;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            disabled={!interactive && active}
+            onClick={() => interactive && !active && onChange?.(tab.id)}
+            className={cn(
+              "relative pb-2.5 text-[13px] transition-colors select-none",
+              active
+                ? "font-semibold text-[#2563eb] dark:text-[#60a5fa]"
+                : "font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200",
+              interactive ? "cursor-pointer" : "cursor-default"
+            )}
+          >
+            <span>{tab.label}</span>
+            {active && (
+              <motion.span
+                layoutId={layoutId}
+                transition={SPRING_SNAPPY}
+                className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-[#2563eb] dark:bg-[#60a5fa]"
+              />
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+interface AuthFullscreenLockShellProps {
+  visible: boolean;
+  zIndexClass: string;
+  statusLabel: string;
+  verified?: boolean;
+  shaking?: boolean;
+  clock?: string;
+  dateLabel?: string;
+  children: React.ReactNode;
+}
+
+const AuthFullscreenLockShell: React.FC<AuthFullscreenLockShellProps> = ({
+  visible,
+  zIndexClass,
+  statusLabel,
+  verified = false,
+  shaking = false,
+  clock,
+  dateLabel,
+  children,
+}) => (
+  <AnimatePresence>
+    {visible && (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.28, ease: EASE_PRECISION }}
+        className={cn(
+          "fixed inset-0 flex flex-col items-center justify-center px-6 pb-6 pt-[calc(1.5rem+var(--titlebar-h,0px))] select-none no-print overflow-hidden",
+          "bg-[#eef2f8]/[0.92] dark:bg-[#09090d]/[0.94] backdrop-blur-2xl",
+          zIndexClass
+        )}
+      >
+        <div className="absolute inset-0 bg-precision-grid-light dark:bg-precision-grid opacity-70 pointer-events-none" />
+        <div
+          className="absolute inset-0 pointer-events-none dark:hidden"
+          style={{
+            background:
+              "radial-gradient(ellipse 75% 60% at 50% 28%, rgba(255,255,255,0.92) 0%, rgba(219,234,254,0.42) 48%, rgba(226,232,240,0.65) 100%)",
+          }}
+        />
+        <div
+          className="absolute inset-0 pointer-events-none hidden dark:block"
+          style={{
+            background:
+              "radial-gradient(ellipse 70% 56% at 50% 30%, rgba(37,99,235,0.18) 0%, rgba(56,189,248,0.06) 44%, rgba(9,9,13,0.95) 84%)",
+          }}
+        />
+
+        {/* Minimal top status & clock capsule */}
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.05, duration: 0.3 }}
+          className="absolute top-[calc(1.5rem+var(--titlebar-h,0px))] inset-x-0 flex justify-center pointer-events-none"
+        >
+          <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-white/80 dark:bg-white/[0.06] border border-zinc-200/85 dark:border-white/[0.1] shadow-hairline text-[11.5px] text-zinc-600 dark:text-zinc-300 backdrop-blur-md">
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full transition-colors duration-300",
+                verified
+                  ? "bg-[#2563eb] dark:bg-[#60a5fa] ring-2 ring-[#2563eb]/20 dark:ring-[#60a5fa]/25"
+                  : "bg-[#2563eb] dark:bg-[#60a5fa]"
+              )}
+            />
+            <span className="font-medium text-zinc-900 dark:text-zinc-100">
+              {statusLabel}
+            </span>
+            {clock && (
+              <>
+                <span className="h-3 w-px bg-zinc-300/80 dark:bg-white/[0.14]" />
+                <span className="font-mono tabular-nums font-medium text-zinc-700 dark:text-zinc-200">
+                  {clock}
+                </span>
+              </>
+            )}
+            {dateLabel && (
+              <span className="hidden sm:inline text-[11px] text-zinc-400 dark:text-zinc-500">
+                {dateLabel}
+              </span>
+            )}
+          </div>
+        </motion.div>
+
+        {/* Centered Frosted Card (reference-inspired clean elevated card) */}
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.97, y: 8 }}
+          transition={{ duration: 0.28, ease: EASE_PRECISION }}
+          className={cn(
+            "relative z-10 w-full max-w-[416px] rounded-[24px] overflow-hidden",
+            "bg-white/[0.94] dark:bg-[#131319]/[0.9] backdrop-blur-2xl",
+            "border border-white/90 dark:border-white/[0.1]",
+            "shadow-[0_28px_80px_-20px_rgba(15,23,42,0.18),0_2px_10px_rgba(15,23,42,0.04)] dark:shadow-[0_32px_90px_-18px_rgba(0,0,0,0.85)]",
+            shaking && "animate-shake"
+          )}
+        >
+          <div
+            className={cn(
+              "absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent to-transparent transition-all duration-300",
+              verified
+                ? "via-[#2563eb]/65 dark:via-[#60a5fa]/65"
+                : "via-[#2563eb]/40 dark:via-[#60a5fa]/45"
+            )}
+          />
+          {children}
+        </motion.div>
+      </motion.div>
+    )}
+  </AnimatePresence>
+);
 
 export function isMacPlatform(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -171,22 +445,22 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
     prevValueRef.current = value;
   }, [value, length]);
 
-  // Trigger DesignBookmark OTP merge -> green pill verification sequence
+  // Trigger subtle OTP merge -> refined porcelain-blue verification pill sequence
   useEffect(() => {
     if (!verified) {
-      mergeSpringRef.current = createSpring(0, 260, 24);
-      greenSpringRef.current = createSpring(0, 220, 28);
+      mergeSpringRef.current = createSpring(0, 320, 28);
+      greenSpringRef.current = createSpring(0, 280, 30);
       return;
     }
     const tMerge = window.setTimeout(() => {
       mergeSpringRef.current.t = 1;
-    }, 120);
-    const tGreen = window.setTimeout(() => {
+    }, 45);
+    const tVerify = window.setTimeout(() => {
       greenSpringRef.current.t = 1;
-    }, 360);
+    }, 170);
     return () => {
       window.clearTimeout(tMerge);
-      window.clearTimeout(tGreen);
+      window.clearTimeout(tVerify);
     };
   }, [verified]);
 
@@ -215,10 +489,10 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
       const container = containerRef.current;
       if (!container) return;
 
-      const W = container.offsetWidth || (cur.size === "lg" ? 312 : 264);
+      const W = container.offsetWidth || (cur.size === "lg" ? 344 : 284);
       const gap0 = cur.size === "lg" ? 10 : 8;
-      const maxBw = cur.size === "lg" ? 50 : 42;
-      const baseRadius = cur.size === "lg" ? 14 : 12;
+      const maxBw = cur.size === "lg" ? 50 : 44;
+      const baseRadius = cur.size === "lg" ? 12 : 10;
       const bw = Math.min(maxBw, (W - gap0 * (N - 1)) / N);
 
       const m = clampNum(M.x, 0, 1);
@@ -362,7 +636,7 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
 
   const slots = useMemo(() => Array.from({ length }, (_, idx) => idx), [length]);
   const activeIdx = Math.min(value.length, length - 1);
-  const boxHeightCls = size === "lg" ? "h-[56px]" : "h-[44px]";
+  const boxHeightCls = size === "lg" ? "h-[52px]" : "h-[44px]";
 
   return (
     <motion.div
@@ -392,13 +666,13 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
         className="absolute inset-0 w-full h-full opacity-0 caret-transparent text-transparent select-none cursor-text z-20"
       />
 
-      {/* Seamless unified emerald pill & ambient glow once merged */}
+      {/* Seamless unified porcelain-blue verification pill once merged */}
       <div
         ref={glowRef}
         aria-hidden="true"
-        style={{ opacity: 0, backgroundColor: "#34d17a" }}
+        style={{ opacity: 0 }}
         className={cn(
-          "pointer-events-none absolute top-0 shadow-[0_12px_30px_-8px_rgba(52,209,122,0.52)]",
+          "pointer-events-none absolute top-0 z-[5] bg-[#eff6ff] dark:bg-[#172554]/55 ring-1 ring-inset ring-[#2563eb]/28 dark:ring-[#60a5fa]/35 shadow-[0_6px_20px_-10px_rgba(37,99,235,0.28)] dark:shadow-[0_8px_24px_-10px_rgba(37,99,235,0.45)]",
           boxHeightCls
         )}
       />
@@ -422,10 +696,10 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
               hasError
                 ? "bg-rose-50 dark:bg-[#2a151c]"
                 : isCurrent
-                  ? "bg-white dark:bg-[#1e1e25] shadow-sm"
+                  ? "bg-white dark:bg-[#1a1d28] shadow-[0_2px_10px_-3px_rgba(37,99,235,0.22)]"
                   : filled
-                    ? "bg-white dark:bg-[#1c1c23]"
-                    : "bg-zinc-50 dark:bg-[#17171d]",
+                    ? "bg-white dark:bg-[#1b1c24]"
+                    : "bg-white/85 dark:bg-white/[0.03]",
               disabled && !verified && "opacity-60"
             )}
           >
@@ -440,10 +714,10 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
                 hasError
                   ? "ring-rose-500/80"
                   : isCurrent
-                    ? "ring-[1.5px] ring-zinc-900/75 dark:ring-indigo-400/85"
+                    ? "ring-[1.5px] ring-[#2563eb] dark:ring-[#60a5fa]"
                     : filled
-                      ? "ring-zinc-300/95 dark:ring-white/[0.16]"
-                      : "ring-zinc-200/95 dark:ring-white/[0.1]"
+                      ? "ring-zinc-300/95 dark:ring-white/[0.18]"
+                      : "ring-zinc-200/95 dark:ring-white/[0.11]"
               )}
             />
 
@@ -454,17 +728,17 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
               }}
               aria-hidden="true"
               style={{ opacity: 0 }}
-              className="pointer-events-none absolute inset-0 rounded-[inherit] bg-zinc-900/[0.045] dark:bg-white/[0.09]"
+              className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[#2563eb]/[0.035] dark:bg-[#60a5fa]/[0.08]"
             />
 
-            {/* Verification success emerald flood layer (#34d17a) */}
+            {/* Verification success subtle blue-porcelain fill layer */}
             <span
               ref={(el) => {
                 greenFillRefs.current[idx] = el;
               }}
               aria-hidden="true"
-              style={{ opacity: 0, backgroundColor: "#34d17a" }}
-              className="pointer-events-none absolute inset-0 rounded-[inherit]"
+              style={{ opacity: 0 }}
+              className="pointer-events-none absolute inset-0 rounded-[inherit] bg-[#eff6ff] dark:bg-[#172554]/55"
             />
 
             {/* Bouncy digit / masked dot */}
@@ -499,38 +773,45 @@ const PinSlotInput: React.FC<PinSlotInputProps> = ({
               aria-hidden="true"
               style={{ opacity: 0 }}
               className={cn(
-                "pointer-events-none absolute z-10 w-[2px] rounded-full bg-zinc-900/85 dark:bg-indigo-300",
-                size === "lg" ? "h-6" : "h-5"
+                "pointer-events-none absolute z-10 w-[2px] rounded-full bg-[#2563eb] dark:bg-[#60a5fa]",
+                size === "lg" ? "h-5" : "h-4"
               )}
             />
           </div>
         );
       })}
 
-      {/* Fused green pill verification overlay (Checkmark + Verified label) */}
+      {/* Fused restrained porcelain-blue verification overlay */}
       <div
         ref={okRef}
         aria-live="polite"
-        style={{ opacity: 0, color: "#04140a" }}
-        className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 font-semibold tracking-tight will-change-[transform,opacity]"
+        style={{ opacity: 0 }}
+        className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 font-medium tracking-tight text-[#1e3a8a] dark:text-[#dbeafe] will-change-[transform,opacity]"
       >
-        <svg
-          viewBox="0 0 24 24"
-          className={size === "lg" ? "h-5 w-5" : "h-4 w-4"}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.7"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        <span
+          className={cn(
+            "flex items-center justify-center rounded-full bg-[#2563eb]/12 dark:bg-[#60a5fa]/20 text-[#2563eb] dark:text-[#93c5fd]",
+            size === "lg" ? "h-5 w-5" : "h-4 w-4"
+          )}
         >
-          <path
-            ref={checkPathRef}
-            d="M5 12.5l4.5 4.5L19 7.5"
-            strokeDasharray="24"
-            strokeDashoffset="24"
-          />
-        </svg>
-        <span className={size === "lg" ? "text-[15px]" : "text-xs"}>
+          <svg
+            viewBox="0 0 24 24"
+            className={size === "lg" ? "h-3.5 w-3.5" : "h-3 w-3"}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path
+              ref={checkPathRef}
+              d="M5 12.5l4.5 4.5L19 7.5"
+              strokeDasharray="24"
+              strokeDashoffset="24"
+            />
+          </svg>
+        </span>
+        <span className={size === "lg" ? "text-[13.5px]" : "text-xs"}>
           {verifiedLabel}
         </span>
       </div>
@@ -590,10 +871,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 }) => {
   const { t } = useI18n();
   const sessionDays = defaultSessionDays > 0 ? defaultSessionDays : 7;
-  const [mode, setMode] = useState<AdminLoginMode>("password");
+  const [mode, setMode] = useState<AdminLoginMode>(totpEnabled ? "totp" : "password");
   const [username, setUsername] = useState(defaultUsername || "");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
+  const [totpVerified, setTotpVerified] = useState(false);
   const [resetCode, setResetCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -607,8 +889,21 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
   const totpInputRef = useRef<HTMLInputElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   const isLockedOut = lockRemainingSec > 0;
+  const totpRemainingSec = useTotpRemainingSeconds(
+    open && (mode === "totp" || mode === "reset")
+  );
+  const totpUrgent = totpRemainingSec <= 5;
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setLockedUntilIso(authLockedUntil);
@@ -644,21 +939,32 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setMode("password");
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      const initialMode: AdminLoginMode = totpEnabled ? "totp" : "password";
+      setMode(initialMode);
       setUsername(defaultUsername || "");
       setPassword("");
       setTotpCode("");
+      setTotpVerified(false);
       setResetCode("");
       setNewPassword("");
       setConfirmPassword("");
       setRemember(defaultKeepSession);
       setError("");
+      setLoading(false);
       syncLockoutFromBackend();
-      setTimeout(() => inputRef.current?.focus(), 80);
+      window.setTimeout(() => {
+        if (initialMode === "totp") totpInputRef.current?.focus();
+        else inputRef.current?.focus();
+      }, 80);
     }
-  }, [open, defaultUsername, defaultKeepSession]);
+  }, [open, defaultUsername, defaultKeepSession, totpEnabled]);
 
   const switchMode = (next: AdminLoginMode) => {
+    if (loading || totpVerified) return;
     setMode(next);
     setError("");
     setPassword("");
@@ -666,31 +972,36 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setResetCode("");
     setNewPassword("");
     setConfirmPassword("");
-    if (next === "password") setTimeout(() => inputRef.current?.focus(), 80);
-    if (next === "totp") setTimeout(() => totpInputRef.current?.focus(), 80);
+    if (next === "password") window.setTimeout(() => inputRef.current?.focus(), 80);
+    if (next === "totp") window.setTimeout(() => totpInputRef.current?.focus(), 80);
   };
 
   const submitTotp = async (code: string) => {
-    if (loading || isLockedOut) return;
+    if (loading || totpVerified || isLockedOut) return;
     setError("");
     setLoading(true);
     try {
       const status = await api.adminLoginTotp(username, code, remember, sessionDays);
-      onSuccess(status, remember, sessionDays, "login");
-      onClose();
+      setLoading(false);
+      setTotpVerified(true);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        setTotpVerified(false);
+        onSuccess(status, remember, sessionDays, "login");
+        onClose();
+      }, 600);
     } catch (err) {
       setError(String(err));
       setTotpCode("");
-      syncLockoutFromBackend();
-      setTimeout(() => totpInputRef.current?.focus(), 60);
-    } finally {
       setLoading(false);
+      syncLockoutFromBackend();
+      window.setTimeout(() => totpInputRef.current?.focus(), 60);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isLockedOut) return;
+    if (isLockedOut || totpVerified) return;
     if (mode === "totp") {
       if (totpCode.length === 6) await submitTotp(totpCode);
       return;
@@ -724,82 +1035,165 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     }
   };
 
-  const title =
-    mode === "reset" ? t("找回密码", "Reset Password") : t("管理员身份验证", "Admin Sign In");
+  const subtitle =
+    mode === "reset"
+      ? t("重置管理员密码", "Reset Admin Password")
+      : t("管理员管理后台", "Admin Console Sign In");
+
+  const loginTabs: ReadonlyArray<AuthUnderlineTabItem<"totp" | "password">> = totpEnabled
+    ? [
+        { id: "totp", label: t("令牌动态码", "Authenticator") },
+        { id: "password", label: t("账号密码登录", "Password") },
+      ]
+    : [{ id: "password", label: t("账号密码登录", "Password") }];
 
   return (
     <ModalShell
       open={open}
-      onClose={onClose}
-      closeOnEsc
-      panelClassName="w-full max-w-md"
+      onClose={() => {
+        if (!totpVerified) onClose();
+      }}
+      closeOnEsc={!totpVerified}
+      backdropClassName="bg-slate-900/40 dark:bg-black/72 backdrop-blur-md"
+      panelClassName="w-full max-w-[420px] !rounded-[24px] !bg-white/[0.96] dark:!bg-[#131319]/[0.94] backdrop-blur-2xl !border-zinc-200/80 dark:!border-white/[0.1] shadow-[0_28px_80px_-18px_rgba(15,23,42,0.22)] dark:shadow-[0_32px_90px_-18px_rgba(0,0,0,0.85)]"
     >
-            <div className="px-6 py-4 border-b border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between bg-zinc-50/55 dark:bg-white/[0.015]">
-              <div className="flex items-center gap-3">
-                {mode === "reset" ? (
-                  <button
-                    type="button"
-                    onClick={() => switchMode("password")}
-                    className="btn-tactile h-8 w-8 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
-                    aria-label={t("返回登录", "Back to sign in")}
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                  </button>
-                ) : (
-                  <div className="h-8 w-8 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 flex items-center justify-center shrink-0 shadow-tactile-primary">
-                    <ShieldCheck className="h-4 w-4" />
-                  </div>
-                )}
-                <h2 className="text-sm font-semibold text-zinc-950 dark:text-white tracking-tight">
-                  {title}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                className="btn-tactile p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.07]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {/* Subtle top-right close action */}
+      <button
+        type="button"
+        onClick={() => {
+          if (!totpVerified) onClose();
+        }}
+        aria-label={t("关闭", "Close")}
+        className="btn-tactile absolute right-4 top-4 z-20 p-1.5 rounded-xl text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.07] transition-colors"
+      >
+        <X className="h-4 w-4" />
+      </button>
 
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              {totpEnabled && mode !== "reset" && (
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-100/80 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.07]">
-                  {(
-                    [
-                      ["password", t("密码", "Password")],
-                      ["totp", t("动态码", "Authenticator")],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => mode !== key && switchMode(key)}
-                      className={cn(
-                        "py-1.5 rounded-lg text-xs font-medium transition-colors",
-                        mode === key
-                          ? "bg-white dark:bg-white/[0.1] text-zinc-950 dark:text-white shadow-tactile"
-                          : "text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
+      <div className="px-8 pt-8 pb-7">
+        <AuthCardBrandHeader
+          subtitle={subtitle}
+          verified={totpVerified}
+          verifying={loading && mode === "totp"}
+        />
+
+        {mode === "reset" ? (
+          <div className="mt-6 pb-2.5 border-b border-zinc-200/85 dark:border-white/[0.09] flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => switchMode(totpEnabled ? "totp" : "password")}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>{t("返回登录", "Back to sign in")}</span>
+            </button>
+            <span
+              className={cn(
+                "text-xs font-mono tabular-nums font-medium transition-colors",
+                totpUrgent
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-[#2563eb] dark:text-[#60a5fa]"
+              )}
+            >
+              {t(`${totpRemainingSec}s 后刷新`, `${totpRemainingSec}s`)}
+            </span>
+          </div>
+        ) : (
+          <AuthUnderlineTabs
+            tabs={loginTabs}
+            activeId={mode}
+            layoutId="admin-login-underline-tab"
+            onChange={(next) => switchMode(next)}
+            className="mt-6"
+          />
+        )}
+
+        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          {mode === "totp" && (
+            <div className="space-y-3.5">
+              {!defaultUsername && (
+                <div>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                    {t("管理员账号", "Username")}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder={t("请输入管理员账号", "Enter admin username")}
+                    className={LOGIN_FIELD_CLASS}
+                  />
                 </div>
               )}
 
-              {mode === "reset" && (
-                <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  {t(
-                    "输入验证器 App 中的 6 位动态码，或绑定时保存的一次性恢复码（如 ABCD-EFGH），验证通过后即可设置新密码。",
-                    "Enter the 6-digit code from your authenticator app, or a one-time recovery code (e.g. ABCD-EFGH) to set a new password."
-                  )}
-                </p>
-              )}
-
               <div>
-                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
+                <div className="flex items-center justify-between mb-2.5">
+                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    {t("请输入动态码", "Enter authenticator code")}
+                  </label>
+                  <span
+                    className={cn(
+                      "text-xs font-mono tabular-nums font-medium transition-colors",
+                      totpUrgent
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-[#2563eb] dark:text-[#60a5fa]"
+                    )}
+                  >
+                    {t(`${totpRemainingSec}s 后刷新`, `Refreshes in ${totpRemainingSec}s`)}
+                  </span>
+                </div>
+                <PinSlotInput
+                  length={6}
+                  value={totpCode}
+                  onChange={(next) => {
+                    setTotpCode(next);
+                    setError("");
+                  }}
+                  onComplete={(code) => void submitTotp(code)}
+                  disabled={loading || isLockedOut}
+                  verified={totpVerified}
+                  verifiedLabel={t("已验证", "Verified")}
+                  hasError={Boolean(error) && !isLockedOut}
+                  showDigits
+                  autoFocus={open && mode === "totp" && !isLockedOut}
+                  size="lg"
+                  inputRef={totpInputRef}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="inline-flex items-center gap-1.5">
+                  <PrecisionCheckbox
+                    checked={remember}
+                    onChange={setRemember}
+                    label={
+                      <span className="text-xs text-zinc-600 dark:text-zinc-300">
+                        {t(`${sessionDays} 天内保持登录`, `Keep signed in (${sessionDays}d)`)}
+                      </span>
+                    }
+                  />
+                  <InfoTip
+                    content={t(
+                      `勾选后 ${sessionDays} 天内重启软件无需重输凭证，到期自动恢复只读；可随时在侧边栏退出。`,
+                      `Stay signed in across restarts for ${sessionDays} days. You can sign out anytime from the sidebar.`
+                    )}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => switchMode("reset")}
+                  className="text-xs font-medium text-zinc-400 hover:text-[#2563eb] dark:hover:text-[#60a5fa] transition-colors shrink-0"
+                >
+                  {t("忘记密码？", "Reset password")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {mode === "password" && (
+            <div className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
                   {t("管理员账号", "Username")}
                 </label>
                 <input
@@ -812,224 +1206,225 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                 />
               </div>
 
-              {mode === "password" && (
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                      {t("登录密码", "Password")}
-                    </label>
-                    {totpEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => switchMode("reset")}
-                        className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition"
-                      >
-                        {t("忘记密码？", "Forgot password?")}
-                      </button>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <input
-                      ref={inputRef}
-                      type={showPwd ? "text" : "password"}
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={t("请输入密码", "Enter password")}
-                      className={cn(LOGIN_FIELD_CLASS, "pr-10")}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPwd((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
-                    >
-                      {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {mode === "totp" && (
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                      {t("验证器 App 中的 6 位动态码", "6-digit code from your authenticator app")}
-                    </label>
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    {t("登录密码", "Password")}
+                  </label>
+                  {totpEnabled && (
                     <button
                       type="button"
                       onClick={() => switchMode("reset")}
-                      className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 transition"
+                      className="text-[11.5px] font-medium text-zinc-400 hover:text-[#2563eb] dark:hover:text-[#60a5fa] transition-colors"
                     >
-                      {t("忘记密码？", "Reset password")}
+                      {t("忘记密码？", "Forgot password?")}
                     </button>
-                  </div>
-                  <PinSlotInput
-                    length={6}
-                    value={totpCode}
-                    onChange={(next) => {
-                      setTotpCode(next);
-                      setError("");
-                    }}
-                    onComplete={(code) => void submitTotp(code)}
-                    disabled={loading || isLockedOut}
-                    hasError={Boolean(error)}
-                    showDigits
-                    autoFocus={open && mode === "totp"}
-                    size="md"
-                    inputRef={totpInputRef}
-                  />
-                </div>
-              )}
-
-              {mode === "reset" && (
-                <>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                      {t("动态码或恢复码", "Code or recovery code")}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      autoComplete="one-time-code"
-                      value={resetCode}
-                      onChange={(e) => setResetCode(e.target.value)}
-                      placeholder={t("123456 或 ABCD-EFGH", "123456 or ABCD-EFGH")}
-                      className={cn(LOGIN_FIELD_CLASS, "font-mono tracking-wider")}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                      {t("新密码", "New password")}
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPwd ? "text" : "password"}
-                        required
-                        minLength={6}
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder={t("至少 6 位", "At least 6 characters")}
-                        className={cn(LOGIN_FIELD_CLASS, "pr-10")}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPwd((v) => !v)}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
-                      >
-                        {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                      {t("确认新密码", "Confirm new password")}
-                    </label>
-                    <input
-                      type={showPwd ? "text" : "password"}
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder={t("再次输入新密码", "Re-enter new password")}
-                      className={LOGIN_FIELD_CLASS}
-                    />
-                  </div>
-                </>
-              )}
-
-              {mode !== "reset" && (
-                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-zinc-50/80 dark:bg-white/[0.03] border border-zinc-200/80 dark:border-white/[0.07]">
-                  <PrecisionCheckbox
-                    checked={remember}
-                    onChange={setRemember}
-                    label={
-                      <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                        {t(`${sessionDays} 天内保持登录`, `Keep signed in for ${sessionDays} days`)}
-                      </span>
-                    }
-                  />
-                  <InfoTip
-                    content={t(
-                      `勾选后 ${sessionDays} 天内重启软件无需重输密码，到期自动恢复只读；可随时在侧边栏退出。`,
-                      `Stay signed in across restarts for ${sessionDays} days. You can sign out anytime from the sidebar.`
-                    )}
-                  />
-                </div>
-              )}
-
-              <AnimatePresence>
-                {isLockedOut && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -4, height: 0 }}
-                    animate={{ opacity: 1, y: 0, height: "auto" }}
-                    exit={{ opacity: 0, y: -4, height: 0 }}
-                    transition={SPRING_SNAPPY}
-                    className="overflow-hidden"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-500/[0.08] border border-amber-500/20 rounded-xl px-3.5 py-2.5">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Lock className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          {t("连续验证失败过多，已临时锁定", "Too many failed attempts; temporarily locked")}
-                        </span>
-                      </span>
-                      <span className="font-mono font-semibold tabular-nums shrink-0">
-                        {formatCountdown(lockRemainingSec)}
-                      </span>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              <AnimatePresence>
-                {error && !isLockedOut && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -4, height: 0 }}
-                    animate={{ opacity: 1, y: 0, height: "auto" }}
-                    exit={{ opacity: 0, y: -4, height: 0 }}
-                    transition={SPRING_SNAPPY}
-                    className="overflow-hidden"
-                  >
-                    <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-500/[0.08] border border-rose-500/20 rounded-xl px-3.5 py-2.5">
-                      {error}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <motion.button
-                  type="button"
-                  whileTap={TAP_SCALE}
-                  transition={SPRING_SNAPPY}
-                  onClick={mode === "reset" ? () => switchMode("password") : onClose}
-                  className="px-4 py-2 rounded-xl border border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-white/[0.03] shadow-tactile text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-white/[0.06] transition-colors"
-                >
-                  {mode === "reset" ? t("返回登录", "Back") : t("取消", "Cancel")}
-                </motion.button>
-                <motion.button
-                  type="submit"
-                  disabled={loading || isLockedOut || (mode === "totp" && totpCode.length !== 6)}
-                  whileTap={loading || isLockedOut ? undefined : TAP_SCALE}
-                  transition={SPRING_SNAPPY}
-                  className="btn-sheen inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 disabled:opacity-50 text-white dark:text-zinc-950 text-xs font-semibold shadow-tactile-primary transition-colors"
-                >
-                  {loading ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <KeyRound className="h-3.5 w-3.5" />
                   )}
-                  <span>
-                    {mode === "reset"
-                      ? loading
-                        ? t("重置中...", "Resetting...")
-                        : t("重置密码并登录", "Reset & Sign In")
-                      : loading
-                        ? t("登录中...", "Signing in...")
-                        : t("登录", "Sign In")}
-                  </span>
-                </motion.button>
+                </div>
+                <div className="relative">
+                  <input
+                    ref={inputRef}
+                    type={showPwd ? "text" : "password"}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={t("请输入密码", "Enter password")}
+                    className={cn(LOGIN_FIELD_CLASS, "pr-10")}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPwd((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
+                  >
+                    {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
-            </form>
+
+              <div className="flex items-center gap-2 pt-0.5">
+                <PrecisionCheckbox
+                  checked={remember}
+                  onChange={setRemember}
+                  label={
+                    <span className="text-xs text-zinc-600 dark:text-zinc-300">
+                      {t(`${sessionDays} 天内保持登录`, `Keep signed in for ${sessionDays} days`)}
+                    </span>
+                  }
+                />
+                <InfoTip
+                  content={t(
+                    `勾选后 ${sessionDays} 天内重启软件无需重输密码，到期自动恢复只读；可随时在侧边栏退出。`,
+                    `Stay signed in across restarts for ${sessionDays} days. You can sign out anytime from the sidebar.`
+                  )}
+                />
+              </div>
+            </div>
+          )}
+
+          {mode === "reset" && (
+            <div className="space-y-3.5">
+              <p className="text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                {t(
+                  "输入验证器 App 中的 6 位动态码，或绑定时保存的一次性恢复码（如 ABCD-EFGH），验证通过后即可设置新密码。",
+                  "Enter the 6-digit authenticator code or a one-time recovery code (e.g. ABCD-EFGH) to set a new password."
+                )}
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                  {t("管理员账号", "Username")}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder={t("请输入管理员账号", "Enter admin username")}
+                  className={LOGIN_FIELD_CLASS}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                  {t("动态码或恢复码", "Code or recovery code")}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoComplete="one-time-code"
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value)}
+                  placeholder={t("123456 或 ABCD-EFGH", "123456 or ABCD-EFGH")}
+                  className={cn(LOGIN_FIELD_CLASS, "font-mono tracking-wider")}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                  {t("新密码", "New password")}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPwd ? "text" : "password"}
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder={t("至少 6 位", "At least 6 characters")}
+                    className={cn(LOGIN_FIELD_CLASS, "pr-10")}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPwd((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
+                  >
+                    {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                  {t("确认新密码", "Confirm new password")}
+                </label>
+                <input
+                  type={showPwd ? "text" : "password"}
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder={t("再次输入新密码", "Re-enter new password")}
+                  className={LOGIN_FIELD_CLASS}
+                />
+              </div>
+            </div>
+          )}
+
+          <AnimatePresence>
+            {isLockedOut && (
+              <motion.div
+                initial={{ opacity: 0, y: -4, height: 0 }}
+                animate={{ opacity: 1, y: 0, height: "auto" }}
+                exit={{ opacity: 0, y: -4, height: 0 }}
+                transition={SPRING_SNAPPY}
+                className="overflow-hidden"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-500/[0.08] border border-amber-500/20 rounded-xl px-3.5 py-2.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {t("连续验证失败过多，已临时锁定", "Too many failed attempts; locked")}
+                    </span>
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums shrink-0">
+                    {formatCountdown(lockRemainingSec)}
+                  </span>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <AnimatePresence>
+            {error && !isLockedOut && (
+              <motion.div
+                initial={{ opacity: 0, y: -4, height: 0 }}
+                animate={{ opacity: 1, y: 0, height: "auto" }}
+                exit={{ opacity: 0, y: -4, height: 0 }}
+                transition={SPRING_SNAPPY}
+                className="overflow-hidden"
+              >
+                <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-500/[0.08] border border-rose-500/20 rounded-xl px-3.5 py-2.5 text-center">
+                  {error}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {mode !== "totp" && (
+            <motion.button
+              type="submit"
+              disabled={loading || isLockedOut}
+              whileTap={loading || isLockedOut ? undefined : TAP_SCALE}
+              transition={SPRING_SNAPPY}
+              className="btn-sheen w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-50 text-white text-xs font-semibold shadow-[0_10px_24px_-10px_rgba(37,99,235,0.65)] transition-colors"
+            >
+              {loading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <KeyRound className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {mode === "reset"
+                  ? loading
+                    ? t("重置中...", "Resetting...")
+                    : t("重置密码并登录", "Reset & Sign In")
+                  : loading
+                    ? t("登录中...", "Signing in...")
+                    : t("登录管理后台", "Sign In")}
+              </span>
+            </motion.button>
+          )}
+
+          {/* Subtle centered footer caption matching reference layout */}
+          {mode !== "reset" && (
+            <div className="pt-2 text-center space-y-0.5 text-[11px] leading-relaxed text-zinc-400 dark:text-zinc-500">
+              {mode === "totp" ? (
+                <>
+                  <p>
+                    {t(
+                      `该通道仅绑定本机管理员账号${username ? `（${username}）` : ""}`,
+                      `Bound to local admin account${username ? ` (${username})` : ""}`
+                    )}
+                  </p>
+                  <p>{t("输入 6 位动态码后自动验证进入", "Automatically verifies once 6 digits are entered")}</p>
+                </>
+              ) : (
+                <p>
+                  {t(
+                    "管理员模式支持编辑台账、导入导出与系统安全配置",
+                    "Admin mode unlocks editing, import/export, and security settings"
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+        </form>
+      </div>
     </ModalShell>
   );
 };
@@ -1497,7 +1892,7 @@ export const AppLockOverlay: React.FC<AppLockOverlayProps> = ({
         setPin("");
         setUnlockedSuccess(false);
         onUnlocked(status, false);
-      }, 1320);
+      }, 660);
     } catch (err) {
       setError(String(err));
       triggerShake();
@@ -1542,351 +1937,231 @@ export const AppLockOverlay: React.FC<AppLockOverlayProps> = ({
   // so backend `auth-status-changed` (`isLocked: false`) does not unmount it prematurely.
   const overlayVisible = locked || verifying || unlockedSuccess;
 
+  const lockTabs: ReadonlyArray<AuthUnderlineTabItem<"pin" | "recovery">> = [
+    { id: "pin", label: t("PIN 码解锁", "PIN Unlock") },
+    { id: "recovery", label: t("管理员密码解锁", "Admin Password") },
+  ];
+
   return (
-    <AnimatePresence>
-      {overlayVisible && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.28, ease: EASE_PRECISION }}
-          className="fixed inset-0 z-[100] bg-[#f4f5f8]/[0.86] dark:bg-[#09090b]/[0.88] backdrop-blur-2xl flex flex-col items-center justify-center px-6 pb-6 pt-[calc(1.5rem+var(--titlebar-h,0px))] select-none no-print overflow-hidden"
-        >
-          {/* Adaptive Architectural Grid */}
-          <div className="absolute inset-0 bg-precision-grid-light dark:bg-precision-grid pointer-events-none" />
+    <AuthFullscreenLockShell
+      visible={overlayVisible}
+      zIndexClass="z-[100]"
+      statusLabel={unlockedSuccess ? t("已解锁", "Unlocked") : t("应用已锁定", "App Locked")}
+      verified={unlockedSuccess}
+      shaking={shaking}
+      clock={clock}
+      dateLabel={dateLabel}
+    >
+      <div className="px-8 pt-8 pb-7">
+        <AuthCardBrandHeader
+          subtitle={
+            unlockedSuccess
+              ? t("身份验证通过", "Verification Succeeded")
+              : t("应用安全锁", "Application Security Lock")
+          }
+          verified={unlockedSuccess}
+          verifying={verifying}
+        />
 
-          {/* Subtle Radial Ambient Depth (Light & Dark tuned) */}
-          <div
-            className="absolute inset-0 pointer-events-none dark:hidden"
-            style={{
-              background:
-                "radial-gradient(ellipse 68% 54% at 50% 38%, rgba(255,255,255,0.85) 0%, rgba(226,232,240,0.28) 55%, rgba(244,245,248,0.65) 100%)",
-            }}
-          />
-          <div
-            className="absolute inset-0 pointer-events-none hidden dark:block"
-            style={{
-              background:
-                "radial-gradient(ellipse 68% 54% at 50% 36%, rgba(99,102,241,0.16) 0%, rgba(56,189,248,0.05) 42%, rgba(9,9,11,0.92) 82%)",
-            }}
-          />
+        <AuthUnderlineTabs
+          tabs={lockTabs}
+          activeId={view}
+          layoutId="app-lock-underline-tab"
+          onChange={(next) => {
+            if (unlockedSuccess || verifying) return;
+            setView(next);
+            setError("");
+          }}
+          className="mt-6"
+        />
 
-          {/* Top Minimal Brand Pill */}
-          <motion.div
-            initial={{ opacity: 0, y: -8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.05, duration: 0.3 }}
-            className="absolute top-[calc(1.5rem+var(--titlebar-h,0px))] inset-x-0 flex justify-center pointer-events-none"
-          >
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/80 dark:bg-white/[0.05] border border-zinc-200/90 dark:border-white/[0.09] shadow-hairline text-[11.5px] text-zinc-600 dark:text-zinc-300 transition-colors">
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 rounded-full transition-colors duration-300",
-                  unlockedSuccess
-                    ? "bg-emerald-500"
-                    : "bg-indigo-500 dark:bg-indigo-400"
-                )}
+        <AnimatePresence mode="wait">
+          {view === "pin" ? (
+            <motion.div
+              key="pin-view"
+              initial={{ opacity: 0, x: -8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: 8 }}
+              transition={{ duration: 0.18, ease: EASE_PRECISION }}
+              className="mt-5"
+            >
+              <div className="flex items-center justify-between mb-2.5">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  {t(`请输入 ${effectivePinLen} 位 PIN 码`, `Enter ${effectivePinLen}-digit PIN`)}
+                </span>
+                <span className="text-xs text-zinc-400 dark:text-zinc-500">
+                  {t("输完自动解锁", "Auto-unlock")}
+                </span>
+              </div>
+
+              <PinSlotInput
+                length={effectivePinLen}
+                value={pin}
+                onChange={(next) => {
+                  setPin(next);
+                  if (error) setError("");
+                }}
+                onComplete={handlePinComplete}
+                disabled={verifying}
+                verified={unlockedSuccess}
+                verifiedLabel={t("已解锁", "Unlocked")}
+                hasError={Boolean(error)}
+                autoFocus={locked && view === "pin"}
+                focusNonce={focusNonce}
+                size="lg"
+                inputRef={pinRef}
               />
-              <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                {unlockedSuccess ? t("已解锁", "Unlocked") : t("应用已锁定", "App Locked")}
-              </span>
-            </div>
-          </motion.div>
 
-          {/* Hero Clock */}
-          <motion.div
-            initial={{ opacity: 0, y: -12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.04, duration: 0.34, ease: EASE_PRECISION }}
-            className="relative z-10 text-center mb-8"
-          >
-            <div className="text-[64px] leading-none font-light tracking-tight font-mono tabular-nums text-zinc-900 dark:text-white">
-              {clock}
-            </div>
-            <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-3 tracking-[0.14em] font-medium">
-              {dateLabel}
-            </div>
-          </motion.div>
+              <div className="min-h-[26px] mt-3 flex items-center justify-center">
+                {unlockedSuccess ? null : verifying ? (
+                  <span className="text-xs text-[#2563eb] dark:text-[#60a5fa] font-medium">
+                    {t("验证中...", "Verifying...")}
+                  </span>
+                ) : error ? (
+                  <span className="text-xs text-rose-600 dark:text-rose-400 font-medium text-center">
+                    {error}
+                  </span>
+                ) : null}
+              </div>
 
-          {/* Frosted Glass Unlock Card */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ duration: 0.28, ease: EASE_PRECISION }}
-            className={cn(
-              "relative z-10 w-full max-w-[392px] rounded-2xl overflow-hidden",
-              "bg-white/[0.9] dark:bg-[#131318]/[0.86] backdrop-blur-2xl",
-              "border border-zinc-200/90 dark:border-white/[0.1]",
-              "shadow-[0_24px_70px_-20px_rgba(15,23,42,0.16)] dark:shadow-[0_32px_90px_-20px_rgba(0,0,0,0.85)]",
-              shaking && "animate-shake"
-            )}
-          >
-            {/* Specular Top Accent Hairline */}
-            <div
-              className={cn(
-                "absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent to-transparent transition-all duration-300",
-                unlockedSuccess
-                  ? "via-emerald-500/75 dark:via-emerald-400/75"
-                  : "via-indigo-500/45 dark:via-indigo-400/55"
-              )}
-            />
-
-            <AnimatePresence mode="wait">
-              {view === "pin" ? (
-                <motion.div
-                  key="pin-view"
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 10 }}
-                  transition={{ duration: 0.18 }}
-                  className="p-7"
-                >
-                  <div className="flex flex-col items-center text-center mb-6">
-                    <motion.div
-                      animate={
-                        unlockedSuccess
-                          ? { scale: [1, 1.08, 1] }
-                          : { scale: 1 }
-                      }
-                      transition={SPRING_SNAPPY}
-                      className={cn(
-                        "h-11 w-11 rounded-2xl border flex items-center justify-center mb-3.5 transition-colors duration-300",
-                        unlockedSuccess
-                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400"
-                          : "bg-zinc-900/[0.05] dark:bg-white/[0.07] border-zinc-200/90 dark:border-white/[0.1] text-zinc-800 dark:text-zinc-100"
-                      )}
-                    >
-                      <AnimatePresence mode="wait" initial={false}>
-                        {unlockedSuccess ? (
-                          <motion.span
-                            key="icon-unlocked"
-                            initial={{ scale: 0.5, rotate: -18, opacity: 0 }}
-                            animate={{ scale: 1, rotate: 0, opacity: 1 }}
-                            exit={{ scale: 0.5, opacity: 0 }}
-                            transition={SPRING_SNAPPY}
-                            className="flex items-center justify-center"
-                          >
-                            <Unlock className="h-[18px] w-[18px]" />
-                          </motion.span>
-                        ) : verifying ? (
-                          <motion.span
-                            key="icon-verifying"
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="flex items-center justify-center"
-                          >
-                            <Loader2 className="h-[18px] w-[18px] animate-spin text-indigo-500 dark:text-indigo-400" />
-                          </motion.span>
-                        ) : (
-                          <motion.span
-                            key="icon-locked"
-                            initial={{ scale: 0.85, opacity: 0 }}
-                            animate={{ scale: 1, opacity: 1 }}
-                            exit={{ scale: 0.85, opacity: 0 }}
-                            className="flex items-center justify-center"
-                          >
-                            <Lock className="h-[18px] w-[18px]" />
-                          </motion.span>
-                        )}
-                      </AnimatePresence>
-                    </motion.div>
-                    <h2 className="text-[15px] font-semibold text-zinc-950 dark:text-white tracking-tight">
-                      {unlockedSuccess
-                        ? t("验证通过", "Verified")
-                        : t(`输入 ${effectivePinLen} 位 PIN 码`, `Enter ${effectivePinLen}-Digit PIN`)}
-                    </h2>
-                  </div>
-
-                  <div className="py-1">
-                    <PinSlotInput
-                      length={effectivePinLen}
-                      value={pin}
-                      onChange={(next) => {
-                        setPin(next);
-                        if (error) setError("");
-                      }}
-                      onComplete={handlePinComplete}
-                      disabled={verifying}
-                      verified={unlockedSuccess}
-                      verifiedLabel={t("已解锁", "Unlocked")}
-                      hasError={Boolean(error)}
-                      autoFocus={locked && view === "pin"}
-                      focusNonce={focusNonce}
-                      size="lg"
-                      inputRef={pinRef}
-                    />
-                  </div>
-
-                  {/* Reserved status slot to prevent layout shift */}
-                  <div className="h-6 mt-2.5 flex items-center justify-center">
-                    {unlockedSuccess ? null : verifying ? (
-                      <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium">
-                        验证中...
-                      </span>
-                    ) : error ? (
-                      <span className="text-xs text-rose-600 dark:text-rose-400 font-medium">
-                        {error}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="mt-3 pt-4 border-t border-zinc-200/80 dark:border-white/[0.08] flex justify-center">
-                    <button
-                      type="button"
-                      disabled={unlockedSuccess}
-                      onClick={() => {
-                        setView("recovery");
-                        setError("");
-                      }}
-                      className="inline-flex items-center gap-1.5 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 disabled:opacity-35 transition"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" />
-                      <span>管理员密码解锁</span>
-                    </button>
-                  </div>
-                </motion.div>
-              ) : (
-                <motion.form
-                  key="recovery-view"
-                  initial={{ opacity: 0, x: 10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -10 }}
-                  transition={{ duration: 0.18 }}
-                  onSubmit={handleAdminRecovery}
-                  className="p-7 space-y-4"
-                >
+              <div className="mt-4 pt-4 border-t border-zinc-200/75 dark:border-white/[0.07] text-center space-y-0.5 text-[11px] leading-relaxed text-zinc-400 dark:text-zinc-500">
+                <p>
+                  {t(
+                    `已开启本机应用安全锁保护${username ? `（${username}）` : ""}`,
+                    `Local application lock enabled${username ? ` (${username})` : ""}`
+                  )}
+                </p>
+                <p>{t("忘记 PIN 码时可切换上方「管理员密码解锁」", "Switch to Admin Password above if you forgot your PIN")}</p>
+              </div>
+            </motion.div>
+          ) : (
+            <motion.form
+              key="recovery-view"
+              initial={{ opacity: 0, x: 8 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -8 }}
+              transition={{ duration: 0.18, ease: EASE_PRECISION }}
+              onSubmit={handleAdminRecovery}
+              className="mt-5 space-y-4"
+            >
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    {t("管理员密码", "Admin Password")}
+                  </label>
+                  {username && (
+                    <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500">
+                      {username}
+                    </span>
+                  )}
+                </div>
+                <div className="relative">
+                  <input
+                    ref={adminInputRef}
+                    type={showAdminPwd ? "text" : "password"}
+                    required
+                    value={adminPassword}
+                    onChange={(e) => {
+                      setAdminPassword(e.target.value);
+                      if (error) setError("");
+                    }}
+                    placeholder={t("请输入管理员密码", "Enter admin password")}
+                    className={cn(LOGIN_FIELD_CLASS, "pr-10")}
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      setView("pin");
-                      setError("");
-                    }}
-                    className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition"
+                    onClick={() => setShowAdminPwd((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
                   >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    <span>返回</span>
+                    {showAdminPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
+                </div>
+              </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-[15px] font-semibold text-zinc-950 dark:text-white tracking-tight">
-                      管理员解锁
-                    </h2>
-                    {username && (
-                      <span className="text-xs font-mono text-zinc-400 dark:text-zinc-500">
-                        {username}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="relative">
-                    <input
-                      ref={adminInputRef}
-                      type={showAdminPwd ? "text" : "password"}
-                      required
-                      value={adminPassword}
-                      onChange={(e) => {
-                        setAdminPassword(e.target.value);
-                        if (error) setError("");
-                      }}
-                      placeholder="请输入管理员密码"
-                      className="w-full pl-3.5 pr-10 py-2.5 text-sm rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-zinc-50/70 dark:bg-white/[0.04] text-zinc-900 dark:text-white placeholder-zinc-400 focus:bg-white dark:focus:bg-white/[0.06] focus:outline-none focus:border-zinc-400 dark:focus:border-indigo-400/70 transition"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPwd((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition"
-                    >
-                      {showAdminPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-
-                  {/* Recovery Action Options */}
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                      解锁后操作
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-100/90 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.07]">
-                      {(
-                        [
-                          { id: "unlock_only", label: "仅解锁" },
-                          { id: "reset_pin", label: "重设 PIN" },
-                          { id: "disable_lock", label: "关闭应用锁" },
-                        ] as const
-                      ).map((opt) => {
-                        const active = recoveryAction === opt.id;
-                        return (
-                          <motion.button
-                            key={opt.id}
-                            type="button"
-                            whileTap={TAP_SCALE_SUBTLE}
-                            onClick={() => {
-                              setRecoveryAction(opt.id);
-                              setError("");
-                            }}
-                            className={cn(
-                              "relative py-1.5 px-2 rounded-lg text-[11.5px] font-medium transition-colors",
-                              active
-                                ? "text-zinc-950 dark:text-white"
-                                : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
-                            )}
-                          >
-                            {active && (
-                              <motion.span
-                                layoutId="recovery-action-pill"
-                                transition={SPRING_SNAPPY}
-                                className="absolute inset-0 rounded-lg bg-white dark:bg-white/[0.12] shadow-tactile"
-                              />
-                            )}
-                            <span className="relative z-10">{opt.label}</span>
-                          </motion.button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {recoveryAction === "reset_pin" && (
-                    <div>
-                      <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                        新 PIN 码
-                      </label>
-                      <input
-                        type="password"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={newPin}
-                        onChange={(e) => {
-                          setNewPin(e.target.value.replace(/\D/g, "").slice(0, 6));
-                          if (error) setError("");
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  {t("解锁后操作", "After unlocking")}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-zinc-100/90 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.07]">
+                  {(
+                    [
+                      { id: "unlock_only", label: t("仅解锁", "Unlock") },
+                      { id: "reset_pin", label: t("重设 PIN", "Reset PIN") },
+                      { id: "disable_lock", label: t("关闭应用锁", "Disable") },
+                    ] as const
+                  ).map((opt) => {
+                    const active = recoveryAction === opt.id;
+                    return (
+                      <motion.button
+                        key={opt.id}
+                        type="button"
+                        whileTap={TAP_SCALE_SUBTLE}
+                        onClick={() => {
+                          setRecoveryAction(opt.id);
+                          setError("");
                         }}
-                        placeholder="4~6 位数字"
-                        className="w-full px-3.5 py-2 text-sm font-mono tracking-widest rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-zinc-50/70 dark:bg-white/[0.04] text-zinc-900 dark:text-white placeholder-zinc-400 focus:bg-white dark:focus:bg-white/[0.06] focus:outline-none focus:border-zinc-400 dark:focus:border-indigo-400/70 transition"
-                      />
-                    </div>
-                  )}
+                        className={cn(
+                          "relative py-1.5 px-2 rounded-lg text-[11.5px] font-medium transition-colors",
+                          active
+                            ? "text-[#2563eb] dark:text-[#60a5fa]"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
+                        )}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="recovery-action-pill"
+                            transition={SPRING_SNAPPY}
+                            className="absolute inset-0 rounded-lg bg-white dark:bg-white/[0.1] shadow-tactile"
+                          />
+                        )}
+                        <span className="relative z-10">{opt.label}</span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </div>
 
-                  {error && (
-                    <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-500/[0.08] border border-rose-500/20 rounded-xl px-3 py-2 text-center">
-                      {error}
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={verifying || !adminPassword}
-                    className="w-full py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 disabled:opacity-45 text-white dark:text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-hairline transition"
-                  >
-                    <Unlock className="h-3.5 w-3.5" />
-                    <span>{verifying ? "验证中..." : "解锁"}</span>
-                  </button>
-                </motion.form>
+              {recoveryAction === "reset_pin" && (
+                <div>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
+                    {t("新 PIN 码", "New PIN")}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={newPin}
+                    onChange={(e) => {
+                      setNewPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+                      if (error) setError("");
+                    }}
+                    placeholder={t("4~6 位数字", "4-6 digits")}
+                    className={cn(LOGIN_FIELD_CLASS, "font-mono tracking-widest")}
+                  />
+                </div>
               )}
-            </AnimatePresence>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+
+              {error && (
+                <div className="text-xs text-rose-600 dark:text-rose-400 bg-rose-500/[0.08] border border-rose-500/20 rounded-xl px-3.5 py-2 text-center">
+                  {error}
+                </div>
+              )}
+
+              <motion.button
+                type="submit"
+                disabled={verifying || !adminPassword}
+                whileTap={verifying || !adminPassword ? undefined : TAP_SCALE}
+                transition={SPRING_SNAPPY}
+                className="btn-sheen w-full py-2.5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-[0_10px_24px_-10px_rgba(37,99,235,0.65)] transition-colors"
+              >
+                <Unlock className="h-3.5 w-3.5" />
+                <span>{verifying ? t("验证中...", "Verifying...") : t("验证并解锁", "Verify & Unlock")}</span>
+              </motion.button>
+            </motion.form>
+          )}
+        </AnimatePresence>
+      </div>
+    </AuthFullscreenLockShell>
   );
 };
 
@@ -2066,5 +2341,245 @@ export const CloseActionPromptModal: React.FC<CloseActionPromptModalProps> = ({
               </div>
             </div>
     </ModalShell>
+  );
+};
+
+/* ============================================================================
+ * 5. One-Time Mandatory TOTP Access Gate Overlay
+ * ========================================================================== */
+
+interface MandatoryTotpOverlayProps {
+  required: boolean;
+  authLockedUntil?: string | null;
+  focusNonce?: number;
+  onUnlocked: (status: AuthStatus) => void;
+}
+
+export const MandatoryTotpOverlay: React.FC<MandatoryTotpOverlayProps> = ({
+  required,
+  authLockedUntil = null,
+  focusNonce = 0,
+  onUnlocked,
+}) => {
+  const { t } = useI18n();
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [shaking, setShaking] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [unlockedSuccess, setUnlockedSuccess] = useState(false);
+  const [lockedUntilIso, setLockedUntilIso] = useState<string | null>(authLockedUntil);
+  const [lockRemainingSec, setLockRemainingSec] = useState<number>(() =>
+    computeRemainingSeconds(authLockedUntil)
+  );
+  const [clock, setClock] = useState("");
+  const [dateLabel, setDateLabel] = useState("");
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const unlockTimerRef = useRef<number | null>(null);
+  const isLockedOut = lockRemainingSec > 0;
+
+  useEffect(() => {
+    return () => {
+      if (unlockTimerRef.current !== null) {
+        window.clearTimeout(unlockTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setLockedUntilIso(authLockedUntil);
+    setLockRemainingSec(computeRemainingSeconds(authLockedUntil));
+  }, [authLockedUntil]);
+
+  useEffect(() => {
+    if (!required || !lockedUntilIso) {
+      setLockRemainingSec(0);
+      return;
+    }
+    const tick = () => {
+      const rem = computeRemainingSeconds(lockedUntilIso);
+      setLockRemainingSec(rem);
+      if (rem <= 0) {
+        setLockedUntilIso(null);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [required, lockedUntilIso]);
+
+  useEffect(() => {
+    if (!required) return;
+    const tick = () => {
+      const now = new Date();
+      setClock(
+        now.toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })
+      );
+      setDateLabel(
+        now.toLocaleDateString("zh-CN", {
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+          weekday: "long",
+        })
+      );
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [required]);
+
+  useEffect(() => {
+    if (!required || isLockedOut || verifying || unlockedSuccess) return;
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [required, isLockedOut, verifying, unlockedSuccess, focusNonce]);
+
+  const triggerShake = () => {
+    setShaking(true);
+    window.setTimeout(() => setShaking(false), 380);
+  };
+
+  const syncLockoutFromBackend = () => {
+    api
+      .getAuthStatus()
+      .then((st) => {
+        setLockedUntilIso(st.authLockedUntil);
+        setLockRemainingSec(computeRemainingSeconds(st.authLockedUntil));
+      })
+      .catch(() => {});
+  };
+
+  const handleComplete = async (digits: string) => {
+    if (verifying || unlockedSuccess || isLockedOut) return;
+    setVerifying(true);
+    setError("");
+    try {
+      const status = await api.unlockMandatoryTotp(digits);
+      setVerifying(false);
+      setUnlockedSuccess(true);
+      unlockTimerRef.current = window.setTimeout(() => {
+        unlockTimerRef.current = null;
+        setCode("");
+        setUnlockedSuccess(false);
+        onUnlocked(status);
+      }, 660);
+    } catch (err) {
+      setError(String(err));
+      triggerShake();
+      setCode("");
+      setVerifying(false);
+      syncLockoutFromBackend();
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    }
+  };
+
+  const overlayVisible = required || verifying || unlockedSuccess;
+  const totpRemainingSec = useTotpRemainingSeconds(overlayVisible);
+  const totpUrgent = totpRemainingSec <= 5;
+
+  return (
+    <AuthFullscreenLockShell
+      visible={overlayVisible}
+      zIndexClass="z-[140]"
+      statusLabel={
+        unlockedSuccess ? t("验证通过", "Verified") : t("安全访问验证", "Access Verification")
+      }
+      verified={unlockedSuccess}
+      shaking={shaking}
+      clock={clock}
+      dateLabel={dateLabel}
+    >
+      <div className="px-8 pt-8 pb-7">
+        <AuthCardBrandHeader
+          subtitle={
+            unlockedSuccess
+              ? t("验证通过，正在进入工作区", "Verified, opening workspace")
+              : t("监视与测量管理台账 · 安全访问", "Metrology Ledger · Secure Access")
+          }
+          verified={unlockedSuccess}
+          verifying={verifying}
+        />
+
+        <AuthUnderlineTabs
+          tabs={[{ id: "totp", label: t("令牌动态码", "Authenticator") }]}
+          activeId="totp"
+          layoutId="mandatory-totp-underline-tab"
+          className="mt-6"
+        />
+
+        <div className="mt-5">
+          <div className="flex items-center justify-between mb-2.5">
+            <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              {t("请输入动态码", "Enter authenticator code")}
+            </span>
+            <span
+              className={cn(
+                "text-xs font-mono tabular-nums font-medium transition-colors",
+                totpUrgent
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-[#2563eb] dark:text-[#60a5fa]"
+              )}
+            >
+              {t(`${totpRemainingSec}s 后刷新`, `Refreshes in ${totpRemainingSec}s`)}
+            </span>
+          </div>
+
+          <PinSlotInput
+            length={6}
+            value={code}
+            onChange={(next) => {
+              setCode(next);
+              if (error) setError("");
+            }}
+            onComplete={(digits) => void handleComplete(digits)}
+            disabled={verifying || isLockedOut}
+            verified={unlockedSuccess}
+            verifiedLabel={t("已解锁", "Unlocked")}
+            hasError={Boolean(error) && !isLockedOut}
+            showDigits
+            autoFocus={required && !isLockedOut}
+            focusNonce={focusNonce}
+            size="lg"
+            inputRef={inputRef}
+          />
+
+          <div className="min-h-[28px] mt-3 flex items-center justify-center">
+            {unlockedSuccess ? null : isLockedOut ? (
+              <div className="w-full flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-500/[0.08] border border-amber-500/20 rounded-xl px-3.5 py-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {t("验证失败次数过多，已临时锁定", "Too many failed attempts; locked")}
+                  </span>
+                </span>
+                <span className="font-mono font-semibold tabular-nums shrink-0">
+                  {formatCountdown(lockRemainingSec)}
+                </span>
+              </div>
+            ) : verifying ? (
+              <span className="text-xs text-[#2563eb] dark:text-[#60a5fa] font-medium">
+                {t("验证中...", "Verifying...")}
+              </span>
+            ) : error ? (
+              <span className="text-xs text-rose-600 dark:text-rose-400 font-medium text-center">
+                {error}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="mt-4 pt-4 border-t border-zinc-200/75 dark:border-white/[0.07] text-center space-y-0.5 text-[11px] leading-relaxed text-zinc-400 dark:text-zinc-500">
+            <p>{t("该通道仅支持授权动态口令解锁", "Authorized TOTP verification required")}</p>
+            <p>{t("输入 6 位动态码验证通过后即可访问本机工作区", "Enter the 6-digit code once to unlock this device")}</p>
+          </div>
+        </div>
+      </div>
+    </AuthFullscreenLockShell>
   );
 };

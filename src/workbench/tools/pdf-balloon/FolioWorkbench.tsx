@@ -57,7 +57,14 @@ import { readTabWorkspace, rememberTabWorkspace } from './core/workspace-navigat
 import { RecentDocuments } from './components/RecentDocuments';
 import { createId } from './core/id';
 import { useHistory } from './hooks/useHistory';
-import { resizeStyle } from './core/marker-size';
+import {
+  isLinkActive,
+  resizeStyle,
+  scaleLinkedStyle,
+  serializeLinkedFields,
+  type LinkedStyleFields,
+  type LinkedStyleKey,
+} from './core/marker-size';
 import { usePreferences } from './hooks/usePreferences';
 import type { ExportPreferences } from './core/preferences';
 import { Sidebar } from './components/Sidebar';
@@ -102,7 +109,7 @@ export function FolioWorkbench({
   const history = useHistory(preferences.markerStyle),
     { items: markers, defaults, commit, commitSnapshot, replace, undo, redo } = history;
   const [nextNumber, setNextNumber] = useState(1),
-    [linked, setLinked] = useState(preferences.linked);
+    [linkedFields, setLinkedFields] = useState<LinkedStyleFields>(preferences.linkedFields);
   const [inspectorPlacement, setInspectorPlacement] = useState(preferences.inspectorPlacement);
   const [sidebarTab, setSidebarTab] = useState(preferences.sidebarTab);
   const [zoomMode, setZoomMode] = useState(preferences.zoomMode);
@@ -136,7 +143,8 @@ export function FolioWorkbench({
       inspectorPlacement,
       wheelZoom,
       wheelResize,
-      linked,
+      linked: isLinkActive(linkedFields),
+      linkedFields,
       zoomMode,
       zoomScale: scale,
       markerStyle: defaults,
@@ -147,7 +155,7 @@ export function FolioWorkbench({
     inspectorPlacement,
     wheelZoom,
     wheelResize,
-    linked,
+    linkedFields,
     zoomMode,
     scale,
     defaults,
@@ -766,14 +774,13 @@ export function FolioWorkbench({
     [commit, notify],
   );
 
-  function changeStyle(value: Partial<MarkerStyle>) {
-    const apply = (style: MarkerStyle): MarkerStyle => ({
-      ...style,
-      ...value,
-      ...(linked && value.size !== undefined
-        ? { textSize: clamp((style.textSize * value.size) / style.size, 2, 80) }
-        : {}),
-    });
+  function changeStyle(value: Partial<MarkerStyle>, sourceKey?: LinkedStyleKey) {
+    const apply = (style: MarkerStyle): MarkerStyle => {
+      if (sourceKey && typeof value[sourceKey] === 'number') {
+        return scaleLinkedStyle(style, style, sourceKey, value[sourceKey]!, linkedFields);
+      }
+      return { ...style, ...value };
+    };
     const equal = (a: MarkerStyle, b: MarkerStyle) =>
       (Object.keys(DEFAULT_STYLE) as (keyof MarkerStyle)[]).every((key) => a[key] === b[key]);
     commitSnapshot((state) => {
@@ -793,7 +800,7 @@ export function FolioWorkbench({
   const resizeContext = useRef<{
     token: object;
     selected: Set<string>;
-    linked: boolean;
+    linkedKey: string;
     group: object;
   } | null>(null);
   const keyboardResize = useRef<{ code: string; token: object } | null>(null);
@@ -807,30 +814,36 @@ export function FolioWorkbench({
       document.querySelector('.folio-workbench [role="dialog"]')
     )
       return;
+    const linkedKey = serializeLinkedFields(linkedFields);
     let context = resizeContext.current;
     if (
       !context ||
       context.token !== token ||
       context.selected !== selected ||
-      context.linked !== linked
+      context.linkedKey !== linkedKey
     ) {
-      context = { token, selected, linked, group: {} };
+      context = { token, selected, linkedKey, group: {} };
       resizeContext.current = context;
     }
     commitSnapshot((state, baseline) => {
       const original = new Map(baseline.items.map((a) => [a.id, a]));
       const items = state.items.map((a) =>
-        selected.has(a.id) ? resizeStyle(a, original.get(a.id) ?? a, delta, linked) : a,
+        selected.has(a.id) ? resizeStyle(a, original.get(a.id) ?? a, delta, linkedFields) : a,
       );
       if (items.every((a, i) => a === state.items[i])) return state;
       const activeMarker = findLastMatching(items, (a) => selected.has(a.id));
       if (!activeMarker) return state;
+      const sizeLinked = linkedFields.size && isLinkActive(linkedFields);
       return {
         items,
         defaults: {
           ...state.defaults,
           size: activeMarker.size,
-          textSize: linked ? activeMarker.textSize : state.defaults.textSize,
+          textSize: sizeLinked && linkedFields.textSize ? activeMarker.textSize : state.defaults.textSize,
+          borderWidth:
+            sizeLinked && linkedFields.borderWidth
+              ? activeMarker.borderWidth
+              : state.defaults.borderWidth,
         },
       };
     }, context.group);
@@ -1012,7 +1025,7 @@ export function FolioWorkbench({
         if (!e.repeat || keyboardResize.current?.code !== e.code)
           keyboardResize.current = { code: e.code, token: {} };
         actions.current.resizeMarkers(
-          e.code === 'BracketRight' ? 1 : -1,
+          (e.code === 'BracketRight' ? 1 : -1) * (e.shiftKey ? 1 : 0.1),
           keyboardResize.current!.token,
         );
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -1141,8 +1154,8 @@ export function FolioWorkbench({
       style={activeStyle}
       selected={selectedMarkers}
       next={nextNumber}
-      linked={linked}
-      onLinked={setLinked}
+      linkedFields={linkedFields}
+      onLinkedFieldsChange={setLinkedFields}
       onNext={setNextNumber}
       onChange={changeStyle}
       onNumber={(number) =>
@@ -1654,7 +1667,17 @@ export function FolioWorkbench({
               aria-keyshortcuts="W"
             >
               {resizeHovered && session && wheelResize
-                ? `滚轮调整圆圈 · 字号联动${linked ? '已开启' : '已关闭'}`
+                ? (() => {
+                    const wheelLinked =
+                      linkedFields.size && isLinkActive(linkedFields)
+                        ? [
+                            '圆圈',
+                            ...(linkedFields.textSize ? ['文字'] : []),
+                            ...(linkedFields.borderWidth ? ['边框'] : []),
+                          ].join('/')
+                        : '仅圆圈';
+                    return `滚轮微调 0.1pt · ${wheelLinked}`;
+                  })()
                 : `滚轮${wheelZoom ? '缩放' : '翻页'}`}
               <kbd className="wheel-key">W</kbd>
               <ChevronDown size={11} />

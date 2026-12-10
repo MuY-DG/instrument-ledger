@@ -9,6 +9,19 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { Marker, MarkerStyle } from '../types';
+import {
+  DEFAULT_LINKED_FIELDS,
+  MAX_BORDER_WIDTH,
+  MAX_MARKER_SIZE,
+  MAX_TEXT_SIZE,
+  MIN_BORDER_WIDTH,
+  MIN_MARKER_SIZE,
+  MIN_TEXT_SIZE,
+  isLinkActive,
+  scaleLinkedStyle,
+  type LinkedStyleFields,
+  type LinkedStyleKey,
+} from '../core/marker-size';
 import { MarkerGlyph } from './MarkerGlyph';
 import { DockIcon } from './DockIcon';
 import { NumberField } from './NumberField';
@@ -49,10 +62,10 @@ interface Props {
   style: MarkerStyle;
   selected: Marker[];
   next: number;
-  linked: boolean;
-  onLinked: (value: boolean) => void;
+  linkedFields: LinkedStyleFields;
+  onLinkedFieldsChange: (value: LinkedStyleFields) => void;
   onNext: (n: number) => void;
-  onChange: (value: Partial<MarkerStyle>) => void;
+  onChange: (value: Partial<MarkerStyle>, sourceKey?: LinkedStyleKey) => void;
   onNumber: (value: number) => void;
   onReset: () => void;
   disabled: boolean;
@@ -66,8 +79,8 @@ export function Inspector({
   style,
   selected,
   next,
-  linked,
-  onLinked,
+  linkedFields,
+  onLinkedFieldsChange,
   onNext,
   onChange,
   onNumber,
@@ -83,6 +96,7 @@ export function Inspector({
   const colorPopoverId = useId();
   const colorTriggerRef = useRef<HTMLButtonElement>(null);
   const colorPopoverRef = useRef<HTMLDivElement>(null);
+  const sliderBaselineRef = useRef<MarkerStyle | null>(null);
   const Container = placement === 'toolbar' ? 'div' : 'aside';
 
   // Position updates create a new Marker object but do not change the style.
@@ -138,7 +152,7 @@ export function Inspector({
   }, [colorPopoverOpen, placement]);
 
   function range(
-    key: 'size' | 'textSize' | 'borderWidth',
+    key: LinkedStyleKey,
     title: string,
     min: number,
     max: number,
@@ -156,8 +170,10 @@ export function Inspector({
             step={0.1}
             unit="pt"
             disabled={disabled}
-            onChange={(value) => setDraft((current) => ({ ...current, [key]: value }))}
-            onCommit={(value) => onChange({ [key]: value })}
+            onChange={(value) =>
+              setDraft((current) => scaleLinkedStyle(current, style, key, value, linkedFields))
+            }
+            onCommit={(value) => onChange({ [key]: value }, key)}
           />
         </div>
         <input
@@ -169,13 +185,43 @@ export function Inspector({
           step="0.1"
           value={draft[key]}
           disabled={disabled}
-          onChange={(e) => setDraft((s) => ({ ...s, [key]: Number(e.target.value) }))}
-          onPointerUp={() => onChange({ [key]: draft[key] })}
-          onKeyUp={() => onChange({ [key]: draft[key] })}
+          onPointerDown={() => {
+            sliderBaselineRef.current = style;
+          }}
+          onChange={(e) => {
+            const raw = Number(e.target.value);
+            const base = sliderBaselineRef.current ?? style;
+            setDraft((current) => scaleLinkedStyle(current, base, key, raw, linkedFields));
+          }}
+          onPointerUp={() => {
+            sliderBaselineRef.current = null;
+            onChange({ [key]: draft[key] }, key);
+          }}
+          onKeyUp={() => {
+            sliderBaselineRef.current = null;
+            onChange({ [key]: draft[key] }, key);
+          }}
+          onBlur={() => {
+            sliderBaselineRef.current = null;
+          }}
         />
       </div>
     );
   }
+
+  const linkActive = isLinkActive(linkedFields);
+  const linkedSummaryNames = (
+    [
+      ['size', '圆圈'],
+      ['textSize', '文字'],
+      ['borderWidth', '边框'],
+    ] as const
+  )
+    .filter(([k]) => linkedFields[k])
+    .map(([, label]) => label);
+  const linkTooltip = linkActive
+    ? `当前等比联动：${linkedSummaryNames.join(' + ')}（点击左侧图标可一键关闭，点击单项可自由组合）`
+    : '等比联动已关闭（至少选中 2 项触发联动，点击左侧图标可一键全选 3 项）';
 
   function colorSwatch(color: string, key: string = color, name?: string) {
     const chosen = draft[colorKey]?.toLowerCase() === color;
@@ -275,18 +321,57 @@ export function Inspector({
           <div className="section-divider" />
           <div className="section-label">
             尺寸与文字
-            <button
-              className={`link-toggle ${linked ? 'active' : ''}`}
-              onClick={() => onLinked(!linked)}
-              aria-pressed={linked}
-              title="圆圈与字号等比联动"
-            >
-              {linked ? <Link2 size={13} /> : <Unlink2 size={13} />}联动
-            </button>
+            <div className={`link-group ${linkActive ? 'active' : ''}`} role="group" aria-label="等比联动选项" title={linkTooltip}>
+              <button
+                type="button"
+                className={`link-toggle ${linkActive ? 'active' : ''}`}
+                onClick={() =>
+                  onLinkedFieldsChange(
+                    linkActive
+                      ? { size: false, textSize: false, borderWidth: false }
+                      : { ...DEFAULT_LINKED_FIELDS },
+                  )
+                }
+                aria-pressed={linkActive}
+                title={linkActive ? '关闭全部联动' : '开启全部 3 项等比联动'}
+              >
+                {linkActive ? <Link2 size={12} /> : <Unlink2 size={12} />}
+                <span>联动</span>
+              </button>
+              <div className="link-chips">
+                {(
+                  [
+                    ['size', '圆', '圆圈大小'],
+                    ['textSize', '字', '文字大小'],
+                    ['borderWidth', '框', '边框粗细'],
+                  ] as const
+                ).map(([fieldKey, shortLabel, fullLabel]) => {
+                  const checked = linkedFields[fieldKey];
+                  return (
+                    <button
+                      key={fieldKey}
+                      type="button"
+                      className={`link-chip ${checked ? (linkActive ? 'is-linked' : 'is-pending') : ''}`}
+                      aria-pressed={checked}
+                      aria-label={`${fullLabel}参与联动`}
+                      title={`${fullLabel}：${checked ? '已加入联动（点击取消）' : '独立调节（点击加入联动）'}`}
+                      onClick={() =>
+                        onLinkedFieldsChange({
+                          ...linkedFields,
+                          [fieldKey]: !checked,
+                        })
+                      }
+                    >
+                      {shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-          {range('size', '圆圈大小', 4, 120)}
-          {range('textSize', '文字大小', 2, 80)}
-          {range('borderWidth', '边框粗细', 0, 8)}
+          {range('size', '圆圈大小', MIN_MARKER_SIZE, MAX_MARKER_SIZE)}
+          {range('textSize', '文字大小', MIN_TEXT_SIZE, MAX_TEXT_SIZE)}
+          {range('borderWidth', '边框粗细', MIN_BORDER_WIDTH, MAX_BORDER_WIDTH)}
           <div className="section-divider" />
           <div className="section-label">颜色</div>
           {placement === 'toolbar' && (

@@ -72,6 +72,8 @@ pub const LOCAL_ONLY_SETTING_KEYS: &[&str] = &[
     "totp_key_storage",
     "auth_fail_count",
     "auth_locked_until",
+    "mandatory_totp_unlock_receipt",
+    "mandatory_totp_last_step",
 ];
 
 /// Header, document metadata, and expiry alert preference keys controlled by the

@@ -12,6 +12,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { DocumentView, Marker, MarkerStyle, PdfSession, Rect, Tool } from '../types';
 import { clamp, nearestPage, pageLayout, visiblePages } from '../core/geometry';
 import type { PageSpacing } from '../core/geometry';
+import { markerBoxSize } from '../core/marker-size';
 import { PageCanvas } from './PageCanvas';
 import { MarkerGlyph } from './MarkerGlyph';
 
@@ -136,9 +137,12 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
     )
       return false;
     const bounds = marker.getBoundingClientRect();
+    if (marker.dataset.noCircle === 'true') {
+      return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+    }
     return (
       Math.hypot(x - bounds.left - bounds.width / 2, y - bounds.top - bounds.height / 2) <=
-      bounds.width / 2
+      Math.max(bounds.width / 2, 10)
     );
   }, []);
 
@@ -530,7 +534,8 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
         const steps = Math.trunc(activeGesture.remainder / 100);
         if (steps) {
           activeGesture.remainder -= steps * 100;
-          p.onResize(-steps, activeGesture.group);
+          const stepSize = event.shiftKey ? 1 : 0.1;
+          p.onResize(-steps * stepSize, activeGesture.group);
         }
         return;
       }
@@ -852,45 +857,49 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
                 }
               />
               <div className="marker-layer">
-                {(byPage.get(page.number) ?? []).map((a) => (
-                  <div
-                    key={a.id}
-                    data-marker={a.id}
-                    data-testid={`marker-${a.number}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`序号 ${a.number}，第 ${a.page} 页`}
-                    aria-pressed={selected.has(a.id)}
-                    title={
-                      selected.has(a.id) && props.wheelResize && tool !== 'hand'
-                        ? '滚轮调整圆圈大小；[ 缩小，] 放大；Ctrl＋滚轮缩放文档'
-                        : undefined
-                    }
-                    className={`marker ${selected.has(a.id) ? 'is-selected' : ''}`}
-                    style={{
-                      left: a.x * scale,
-                      top: a.y * scale,
-                      width: a.size * scale,
-                      height: a.size * scale,
-                    }}
-                    onFocus={() => onSelect(new Set([a.id]))}
-                    onDoubleClick={() => onEdit(a.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') onEdit(a.id);
-                    }}
-                  >
-                    <MarkerGlyph style={a} number={a.number} />
-                    {selected.has(a.id) && (
-                      <button
-                        className="marker-delete"
-                        data-delete={a.id}
-                        aria-label={`删除序号 ${a.number}`}
-                      >
-                        ×
-                      </button>
-                    )}
-                  </div>
-                ))}
+                {(byPage.get(page.number) ?? []).map((a) => {
+                  const box = markerBoxSize(a, a.number);
+                  return (
+                    <div
+                      key={a.id}
+                      data-marker={a.id}
+                      data-no-circle={a.size <= 0 ? 'true' : undefined}
+                      data-testid={`marker-${a.number}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`序号 ${a.number}，第 ${a.page} 页`}
+                      aria-pressed={selected.has(a.id)}
+                      title={
+                        selected.has(a.id) && props.wheelResize && tool !== 'hand'
+                          ? '滚轮调整大小（步长 0.1pt，Shift 步长 1pt）；[ 缩小，] 放大；Ctrl＋滚轮缩放文档'
+                          : undefined
+                      }
+                      className={`marker ${selected.has(a.id) ? 'is-selected' : ''}`}
+                      style={{
+                        left: a.x * scale,
+                        top: a.y * scale,
+                        width: box * scale,
+                        height: box * scale,
+                      }}
+                      onFocus={() => onSelect(new Set([a.id]))}
+                      onDoubleClick={() => onEdit(a.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') onEdit(a.id);
+                      }}
+                    >
+                      <MarkerGlyph style={a} number={a.number} />
+                      {selected.has(a.id) && (
+                        <button
+                          className="marker-delete"
+                          data-delete={a.id}
+                          aria-label={`删除序号 ${a.number}`}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               {(index === session.pages.length - 1 ? pageSpacing.paddingY : pageSpacing.gap) >=
                 22 && <span className="page-label">{String(page.number).padStart(2, '0')}</span>}
@@ -901,7 +910,11 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
       <div
         className="marker ghost"
         ref={ghost}
-        style={{ display: 'none', width: style.size * scale, height: style.size * scale }}
+        style={{
+          display: 'none',
+          width: markerBoxSize(style, nextNumber) * scale,
+          height: markerBoxSize(style, nextNumber) * scale,
+        }}
       >
         <MarkerGlyph style={style} number={nextNumber} />
       </div>

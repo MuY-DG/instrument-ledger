@@ -344,10 +344,128 @@ html[data-theme-transition] *::after {
   animation: swallow-beam-sweep 1.35s cubic-bezier(0.42, 0, 0.22, 1) infinite;
 }
 
+/* Interactive Hover-Animated Swallow Brand Mark (4-part anatomical wing/tail rig) */
+.swallow-interactive .swallow-parts {
+  display: none;
+}
+
+.swallow-interactive.is-flapping .swallow-whole {
+  display: none;
+}
+
+.swallow-interactive.is-flapping .swallow-parts {
+  display: block;
+}
+
+.swallow-interactive .swallow-layer {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.swallow-interactive .swallow-body {
+  transform-origin: 58% 49%;
+}
+
+.swallow-interactive .swallow-wing-top {
+  transform-origin: 60% 41%;
+}
+
+.swallow-interactive .swallow-wing-bottom {
+  transform-origin: 67% 57%;
+}
+
+.swallow-interactive .swallow-tail {
+  transform-origin: 49% 56%;
+}
+
+.swallow-interactive .swallow-clip-core {
+  clip-path: polygon(46% 37%, 73% 36%, 100% 32%, 100% 56%, 80% 57%, 64% 62%, 50% 61%, 44% 52%);
+}
+
+.swallow-interactive .swallow-clip-wing-top {
+  clip-path: polygon(0% 0%, 75% 0%, 73% 38%, 61% 45%, 47% 43%, 38% 36%, 0% 36%);
+}
+
+.swallow-interactive .swallow-clip-wing-bottom {
+  clip-path: polygon(50% 62%, 62% 53%, 83% 53%, 86% 100%, 26% 100%, 42% 74%);
+}
+
+.swallow-interactive .swallow-clip-tail {
+  clip-path: polygon(0% 44%, 47% 48%, 55% 57%, 49% 66%, 34% 88%, 0% 88%);
+}
+
+.swallow-interactive.is-flapping .swallow-body {
+  will-change: transform;
+  animation: swallow-hover-bob 0.9s cubic-bezier(0.3, 0, 0.3, 1);
+}
+
+.swallow-interactive.is-flapping .swallow-wing-top {
+  will-change: transform;
+  animation: swallow-hover-wing-top 0.9s cubic-bezier(0.3, 0, 0.3, 1);
+}
+
+.swallow-interactive.is-flapping .swallow-wing-bottom {
+  will-change: transform;
+  animation: swallow-hover-wing-bottom 0.9s cubic-bezier(0.3, 0, 0.3, 1);
+}
+
+.swallow-interactive.is-flapping .swallow-tail {
+  will-change: transform;
+  animation: swallow-hover-tail 0.9s cubic-bezier(0.3, 0, 0.3, 1);
+}
+
+@keyframes swallow-hover-bob {
+  0%, 100% { transform: none; }
+  18% { transform: translateY(-1.5px) rotate(-4.5deg); }
+  40% { transform: translateY(0.5px) rotate(2.2deg); }
+  62% { transform: translateY(-0.6px) rotate(-1.2deg); }
+  82% { transform: translateY(0.2px) rotate(0.4deg); }
+}
+
+@keyframes swallow-hover-wing-top {
+  0%, 100% { transform: none; }
+  12% { transform: rotate(13deg); }
+  26% { transform: rotate(-4.5deg); }
+  42% { transform: rotate(9.5deg); }
+  58% { transform: rotate(-2.5deg); }
+  74% { transform: rotate(3.2deg); }
+}
+
+@keyframes swallow-hover-wing-bottom {
+  0%, 100% { transform: none; }
+  12% { transform: rotate(-11deg); }
+  26% { transform: rotate(3.8deg); }
+  42% { transform: rotate(-7.5deg); }
+  58% { transform: rotate(2deg); }
+  74% { transform: rotate(-2.4deg); }
+}
+
+@keyframes swallow-hover-tail {
+  0%, 100% { transform: none; }
+  18% { transform: rotate(15deg); }
+  36% { transform: rotate(-7deg); }
+  54% { transform: rotate(9deg); }
+  72% { transform: rotate(-3deg); }
+  86% { transform: rotate(2deg); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-swallow-breath,
-  .animate-swallow-beam {
+  .animate-swallow-beam,
+  .swallow-interactive.is-flapping .swallow-body,
+  .swallow-interactive.is-flapping .swallow-wing-top,
+  .swallow-interactive.is-flapping .swallow-wing-bottom,
+  .swallow-interactive.is-flapping .swallow-tail {
     animation: none;
+  }
+  .swallow-interactive.is-flapping .swallow-whole {
+    display: block;
+  }
+  .swallow-interactive.is-flapping .swallow-parts {
+    display: none;
   }
 }
 

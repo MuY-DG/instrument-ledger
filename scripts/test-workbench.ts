@@ -12,7 +12,12 @@ import {
   visiblePages,
 } from "../src/workbench/tools/pdf-balloon/core/geometry";
 import { historyReducer } from "../src/workbench/tools/pdf-balloon/core/history";
-import { resizeStyle } from "../src/workbench/tools/pdf-balloon/core/marker-size";
+import {
+  DEFAULT_LINKED_FIELDS,
+  markerBoxSize,
+  resizeStyle,
+  scaleLinkedStyle,
+} from "../src/workbench/tools/pdf-balloon/core/marker-size";
 import { normalizePreferences } from "../src/workbench/tools/pdf-balloon/core/preferences";
 import { IMAGE_BUDGETS } from "../src/workbench/tools/pdf-balloon/core/image-budget";
 import { imageDpiLimit, imagePlan } from "../src/workbench/tools/pdf-balloon/core/image-plan";
@@ -132,6 +137,20 @@ async function main() {
       pdfScale: 1,
       rotation: 0,
     },
+    {
+      ...DEFAULT_STYLE,
+      id: "m-3",
+      page: 1,
+      x: 420,
+      y: 510,
+      number: 3,
+      size: 0,
+      textSize: 12,
+      pdfX: 420,
+      pdfY: 332,
+      pdfScale: 1,
+      rotation: 0,
+    },
   ];
 
   const flatBytes = await writePdf(baseBytes, sampleMarkers, { editable: false });
@@ -139,15 +158,17 @@ async function main() {
 
   const editableBytes = await writePdf(baseBytes, sampleMarkers, {
     editable: true,
-    nextNumber: 3,
+    nextNumber: 4,
   });
   const recovered = await readEditablePdf(editableBytes);
-  assert.equal(recovered.nextNumber, 3);
-  assert.equal(recovered.markers?.length, 2);
+  assert.equal(recovered.nextNumber, 4);
+  assert.equal(recovered.markers?.length, 3);
   assert.equal(recovered.markers?.[0].number, 1);
   assert.equal(recovered.markers?.[1].borderColor, "#2563eb");
   assert.equal(recovered.markers?.[1].fillColor, null);
-  console.log("✅ Editable & flattened vector PDF roundtrip passed");
+  assert.equal(recovered.markers?.[2].size, 0);
+  assert.equal(recovered.markers?.[2].textSize, 12);
+  console.log("✅ Editable & flattened vector PDF roundtrip (incl. 0pt pure-number mode) passed");
 
   // 3. Geometry & pagination
   const pages = [
@@ -187,7 +208,64 @@ async function main() {
   assert.equal(hist.defaults.size, 36);
   hist = historyReducer(hist, { type: "undo" });
   assert.equal(hist.defaults.size, DEFAULT_STYLE.size);
-  console.log("✅ Grouped undo/redo and linked marker resize checks passed");
+
+  // 0pt pure-number mode, 0.1pt precision, 0.1pt textSize min, and 2-way / 3-way selective linking
+  const all3 = DEFAULT_LINKED_FIELDS;
+  assert.deepEqual(all3, { size: true, textSize: true, borderWidth: true });
+
+  // 3-way linked scaling preserves clean 1-decimal ratios across circle, text & border
+  const scaledDown3 = scaleLinkedStyle(DEFAULT_STYLE, DEFAULT_STYLE, "size", 6.4, all3);
+  assert.equal(scaledDown3.size, 6.4);
+  assert.equal(scaledDown3.textSize, 3.2, "Should round cleanly to 0.1pt (no 6.5828 float artifacts)");
+  assert.equal(scaledDown3.borderWidth, 0.3, "Border should scale proportionally when 3-way linked");
+
+  // Tiny 0.2pt circle -> 0.1pt text & 0.1pt border (textSize minimum is now 0.1pt)
+  const tiny = scaleLinkedStyle(DEFAULT_STYLE, DEFAULT_STYLE, "size", 0.2, all3);
+  assert.equal(tiny.size, 0.2);
+  assert.equal(tiny.textSize, 0.1);
+  assert.equal(tiny.borderWidth, 0.1);
+
+  // 2-way linked (circle + text only, border stays independent!)
+  const twoWay = { size: true, textSize: true, borderWidth: false };
+  const scaled2 = scaleLinkedStyle(DEFAULT_STYLE, DEFAULT_STYLE, "size", 14, twoWay);
+  assert.equal(scaled2.size, 14);
+  assert.equal(scaled2.textSize, 7);
+  assert.equal(scaled2.borderWidth, DEFAULT_STYLE.borderWidth, "Unlinked border must remain untouched");
+  const borderOnly = scaleLinkedStyle(DEFAULT_STYLE, DEFAULT_STYLE, "borderWidth", 3, twoWay);
+  assert.equal(borderOnly.borderWidth, 3);
+  assert.equal(borderOnly.size, DEFAULT_STYLE.size);
+  assert.equal(borderOnly.textSize, DEFAULT_STYLE.textSize);
+
+  // 2-way linked (circle + border only, text stays independent!)
+  const circleBorder = { size: true, textSize: false, borderWidth: true };
+  const scaledCB = scaleLinkedStyle(DEFAULT_STYLE, DEFAULT_STYLE, "size", 14, circleBorder);
+  assert.equal(scaledCB.size, 14);
+  assert.equal(scaledCB.textSize, DEFAULT_STYLE.textSize);
+  assert.equal(scaledCB.borderWidth, 0.8);
+
+  // Driving from textSize scales linked circle & border cleanly
+  const drivenByText = scaleLinkedStyle(DEFAULT_STYLE, DEFAULT_STYLE, "textSize", 7, all3);
+  assert.equal(drivenByText.size, 14);
+  assert.equal(drivenByText.textSize, 7);
+  assert.equal(drivenByText.borderWidth, 0.8);
+
+  // Wheel 0.1pt step & 0pt pure-number divide-by-zero safety
+  const wheelStep = resizeStyle(DEFAULT_STYLE, DEFAULT_STYLE, -0.1, all3);
+  assert.equal(wheelStep.size, 27.9);
+  const zeroMarker = resizeStyle(DEFAULT_STYLE, DEFAULT_STYLE, -50, all3);
+  assert.equal(zeroMarker.size, 0, "Circle size should clamp smoothly down to 0pt");
+  assert.ok(Number.isFinite(zeroMarker.textSize) && zeroMarker.textSize >= 0.1);
+  const grownFromZero = resizeStyle(zeroMarker, zeroMarker, 10, all3);
+  assert.equal(grownFromZero.size, 10);
+  assert.equal(grownFromZero.textSize, zeroMarker.textSize, "Growing from 0pt must not divide by zero");
+  assert.ok(markerBoxSize({ size: 0, textSize: 14 }, 123) >= 14 * 1.4);
+  assert.equal(markerBoxSize({ size: 28, textSize: 14 }, 1), 28);
+  const normPrefs = normalizePreferences({ markerStyle: { size: 0, textSize: 0.1, borderWidth: 1.56 } });
+  assert.equal(normPrefs.markerStyle.size, 0);
+  assert.equal(normPrefs.markerStyle.textSize, 0.1);
+  assert.equal(normPrefs.markerStyle.borderWidth, 1.6);
+  assert.deepEqual(normPrefs.linkedFields, DEFAULT_LINKED_FIELDS);
+  console.log("✅ Grouped undo/redo, 3-way/2-way selective linking, 0.1pt step & 0pt checks passed");
 
   // 5. Preferences & high-DPI streaming PNG encoder
   const prefs = normalizePreferences({ inspectorPlacement: "sidebar", editablePdf: true });
