@@ -1,0 +1,4 @@
+{
+  "payload": "{\"schema\":1,\"revision\":1,\"endpoints\":[\"https://lock.muybaby.com\"],\"updatedAt\":1796914882,\"note\":\"Primary Cloudflare Workers endpoint\"}",
+  "signature": "9VV15L67Etv5DnYgNzl8Xa/1KKmN4NtQVewj+MKAvlBXOk+57LzDNNnKMDW2DT2x5PTCEXtnvHulACdOgoAXBg=="
+}

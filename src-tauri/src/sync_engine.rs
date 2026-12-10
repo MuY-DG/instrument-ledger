@@ -74,6 +74,9 @@ pub const LOCAL_ONLY_SETTING_KEYS: &[&str] = &[
     "auth_locked_until",
     "mandatory_totp_unlock_receipt",
     "mandatory_totp_last_step",
+    // Remote-lock lease & clock-watermark state (sealed with device key; see remote_lock.rs)
+    "remote_lock_state_enc",
+    "remote_lock_totp_last_step",
 ];
 
 /// Header, document metadata, and expiry alert preference keys controlled by the

@@ -60,6 +60,7 @@ import { InfoTip } from "@/components/InfoTip";
 import { MarkdownNotes } from "@/components/MarkdownNotes";
 import { SyncSettingsPanel } from "@/components/SyncSettingsPanel";
 import { TotpSettingsCard, type TotpGuardState } from "@/components/TotpSettingsCard";
+import { RemoteLockDeviceCard } from "@/components/RemoteLockOverlay";
 import { ThresholdSettingsEditor } from "@/components/ThresholdSettingsEditor";
 import {
   EASE_PRECISION,
@@ -79,6 +80,7 @@ import type {
   AppearancePreferencesInput,
   DataDirInfo,
   ReleaseHistoryItem,
+  RemoteLockStatus,
   ResetAppResult,
   SyncConfigView,
   SyncProgressEvent,
@@ -112,6 +114,8 @@ interface SettingsModalProps {
   availableUpdate?: UpdateCheckResult | null;
   updatingApp?: boolean;
   updateProgress?: UpdateDownloadProgress | null;
+  remoteLock?: RemoteLockStatus | null;
+  onRemoteLockUpdated?: (next: RemoteLockStatus) => void;
   onUpdateDetected?: (res: UpdateCheckResult) => void;
   onTriggerInstallUpdate?: (repoOverride?: string, proxyOverride?: string) => Promise<void>;
   syncConfig?: SyncConfigView | null;
@@ -177,6 +181,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   availableUpdate = null,
   updatingApp = false,
   updateProgress = null,
+  remoteLock = null,
+  onRemoteLockUpdated,
   onUpdateDetected,
   onTriggerInstallUpdate,
   syncConfig = null,
@@ -2016,6 +2022,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         />
                       </div>
                     </div>
+
+                    {/* Device ID & Remote Lock Lease Status Card */}
+                    <RemoteLockDeviceCard
+                      status={remoteLock}
+                      onUpdated={onRemoteLockUpdated}
+                    />
 
                     <div ref={autoCheckRowRef} className="flex items-center justify-between gap-4 px-1 py-1">
                       <div className="min-w-0">

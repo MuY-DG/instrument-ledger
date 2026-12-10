@@ -11,6 +11,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::db::{get_setting, init_db, now_iso, set_setting};
 use crate::models::{BackupManifest, BackupResult, RestoreResult};
+use crate::remote_lock::REMOTE_LOCK_SETTING_KEYS;
 use crate::storage::ensure_storage_dirs;
 use crate::sync_engine::CONFIG_SYNC_SETTING_KEYS;
 use crate::totp::TOTP_SETTING_KEYS;
@@ -141,8 +142,8 @@ pub fn create_backup_with_scope(
                     let _ = snap_conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key]);
                 }
             }
-            // TOTP secrets are device-bound and never leave this machine.
-            for key in TOTP_SETTING_KEYS {
+            // TOTP & remote-lock states are device-bound and never leave this machine.
+            for key in TOTP_SETTING_KEYS.iter().chain(REMOTE_LOCK_SETTING_KEYS.iter()) {
                 let _ = snap_conn.execute("DELETE FROM app_settings WHERE key = ?1", params![key]);
             }
         }
@@ -310,8 +311,9 @@ pub fn restore_backup(
     } else {
         Vec::new()
     };
-    // Keep this device's TOTP binding regardless of what the backup contains.
+    // Keep this device's TOTP binding & remote-lock state regardless of what the backup contains.
     preserved_settings.extend(read_keys(TOTP_SETTING_KEYS));
+    preserved_settings.extend(read_keys(REMOTE_LOCK_SETTING_KEYS));
 
     // Validate SQLite integrity and schema
     let (instrument_count, report_count) = {

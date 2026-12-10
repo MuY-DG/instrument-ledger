@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration as StdDuration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use chrono::{Duration, Utc};
@@ -31,6 +32,7 @@ use crate::models::{
     SyncProgressEvent, SyncStatusResult, SyncTestResult, TestSyncConfigInput, TotpRecoveryCodesResult,
     TotpSetupInfo, UpdateCheckResult,
 };
+use crate::remote_lock::{self, RemoteLockStatus};
 use crate::totp;
 use crate::storage::{
     dir_total_size, mime_from_ext, remove_stored_file, resolve_stored_path,
@@ -59,6 +61,11 @@ use crate::workbench_store::{
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub session: Mutex<SessionState>,
+    pub remote_lock: Mutex<RemoteLockStatus>,
+    pub device_id: String,
+    pub app_version: String,
+    pub remote_lock_last_attempt_ms: AtomicU64,
+    pub remote_lock_in_flight: AtomicBool,
     pub pending_update: Mutex<Option<PendingUpdate>>,
     pub allow_exit: AtomicBool,
     pub sync_in_flight: AtomicBool,
@@ -75,7 +82,67 @@ pub struct Base64FilePayload {
     pub size: usize,
 }
 
+fn current_epoch_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn emit_remote_lock_status(app: &AppHandle, status: &RemoteLockStatus) {
+    let _ = app.emit("remote-lock-status-changed", status);
+}
+
+fn refresh_cached_remote_lock_from_db(state: &AppState) -> Result<RemoteLockStatus, String> {
+    let status = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        remote_lock::evaluate_from_db(&conn, &state.data_dir, &state.device_id, &state.app_version)?
+    };
+    if let Ok(mut guard) = state.remote_lock.lock() {
+        *guard = status.clone();
+    }
+    Ok(status)
+}
+
+fn check_remote_lock_access(state: &State<'_, AppState>, allow_updater: bool) -> Result<(), String> {
+    if !remote_lock::is_configured() {
+        return Ok(());
+    }
+    let status = refresh_cached_remote_lock_from_db(state.inner())?;
+    if status.is_blocking {
+        if allow_updater && status.allow_updater_only() {
+            return Ok(());
+        }
+        return Err(status.blocking_error_message());
+    }
+    Ok(())
+}
+
+fn check_remote_lock_write_allowed(state: &State<'_, AppState>) -> Result<(), String> {
+    if !remote_lock::is_configured() {
+        return Ok(());
+    }
+    let status = refresh_cached_remote_lock_from_db(state.inner())?;
+    if status.is_blocking {
+        return Err(status.blocking_error_message());
+    }
+    if status.is_readonly {
+        return Err(status.readonly_error_message());
+    }
+    Ok(())
+}
+
 fn check_mandatory_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
+    check_remote_lock_access(state, false)?;
+    let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+    if session.mandatory_totp_required {
+        return Err("请先完成动态口令验证解锁后再访问应用".to_string());
+    }
+    Ok(())
+}
+
+fn check_mandatory_unlocked_allow_updater(state: &State<'_, AppState>) -> Result<(), String> {
+    check_remote_lock_access(state, true)?;
     let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
     if session.mandatory_totp_required {
         return Err("请先完成动态口令验证解锁后再访问应用".to_string());
@@ -84,6 +151,7 @@ fn check_mandatory_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
 }
 
 fn check_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
+    check_remote_lock_access(state, false)?;
     let session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
     if session.mandatory_totp_required {
         return Err("请先完成动态口令验证解锁后再访问应用".to_string());
@@ -94,7 +162,12 @@ fn check_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-fn check_admin(state: &State<'_, AppState>) -> Result<(), String> {
+fn check_admin_internal(state: &State<'_, AppState>, allow_readonly: bool) -> Result<(), String> {
+    if allow_readonly {
+        check_remote_lock_access(state, false)?;
+    } else {
+        check_remote_lock_write_allowed(state)?;
+    }
     let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
     if session.check_and_expire() {
         if let Ok(conn) = state.db.lock() {
@@ -104,6 +177,14 @@ fn check_admin(state: &State<'_, AppState>) -> Result<(), String> {
         return Err("管理员登录已过期，请重新登录".to_string());
     }
     session.require_admin()
+}
+
+fn check_admin(state: &State<'_, AppState>) -> Result<(), String> {
+    check_admin_internal(state, false)
+}
+
+fn check_admin_readonly_ok(state: &State<'_, AppState>) -> Result<(), String> {
+    check_admin_internal(state, true)
 }
 
 pub fn build_auth_status(conn: &Connection, session: &SessionState) -> Result<AuthStatus, String> {
@@ -204,6 +285,7 @@ pub fn show_main_window(app: &AppHandle) {
         get_setting(&conn, "show_tray_icon").ok().flatten().as_deref() != Some("0")
     });
     apply_tray_visibility(app, show_tray_icon);
+    trigger_remote_lock_check_debounced(app, 15);
 }
 
 pub fn hide_main_window_and_maybe_lock(app: &AppHandle) {
@@ -244,6 +326,10 @@ pub fn lock_app_from_tray(app: &AppHandle) {
         .session
         .lock()
         .is_ok_and(|s| s.mandatory_totp_required)
+        || state
+            .remote_lock
+            .lock()
+            .is_ok_and(|r| r.is_blocking)
     {
         show_main_window(app);
         return;
@@ -273,6 +359,325 @@ pub fn lock_app_from_tray(app: &AppHandle) {
             let _ = app.emit("open-app-lock-setup", ());
         }
     }
+}
+
+// ---------------- Remote Lock & Signed Lease ----------------
+
+struct RemoteLockFlightGuard<'a>(&'a AtomicBool);
+
+impl Drop for RemoteLockFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+pub async fn run_remote_lock_checkin(app: &AppHandle, manual: bool) -> Result<RemoteLockStatus, String> {
+    let state = app.state::<AppState>();
+    if !remote_lock::is_configured() {
+        let status = RemoteLockStatus::unconfigured(
+            state.device_id.clone(),
+            state.app_version.clone(),
+        );
+        return Ok(status);
+    }
+
+    if state
+        .remote_lock_in_flight
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return refresh_cached_remote_lock_from_db(state.inner());
+    }
+    let _guard = RemoteLockFlightGuard(&state.remote_lock_in_flight);
+    state
+        .remote_lock_last_attempt_ms
+        .store(current_epoch_millis(), Ordering::SeqCst);
+
+    let builtin_endpoints = remote_lock::configured_endpoints();
+    if builtin_endpoints.is_empty() {
+        return Err("未配置远程锁服务端点".to_string());
+    }
+    let pubkey = remote_lock::configured_public_key()
+        .ok_or_else(|| "未配置远程锁验证公钥".to_string())?;
+    let bootstrap_url = remote_lock::configured_bootstrap_url();
+    let device_id = state.device_id.clone();
+    let app_version = state.app_version.clone();
+    let device_name = remote_lock::detect_device_name();
+
+    let (candidates, highest_bootstrap_rev, custom_proxy) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let record = remote_lock::load_local_record(&conn, &state.data_dir, &device_id)?;
+        let candidates = remote_lock::resolve_candidate_endpoints(&record, &builtin_endpoints);
+        let proxy = get_setting(&conn, "update_proxy_url")?.unwrap_or_default();
+        (candidates, record.highest_bootstrap_revision, proxy)
+    };
+
+    let fetched = remote_lock::fetch_signed_policy_with_failover(
+        &candidates,
+        bootstrap_url,
+        &custom_proxy,
+        highest_bootstrap_rev,
+        pubkey,
+        &device_id,
+        &app_version,
+        &device_name,
+    )
+    .await;
+
+    let now_utc = Utc::now().timestamp();
+    let (next_status, err_to_return) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        let mut record = remote_lock::load_local_record(&conn, &state.data_dir, &device_id)?;
+        match fetched {
+            Ok(outcome) => {
+                if let Some(bootstrap) = outcome.updated_bootstrap {
+                    let _ = remote_lock::apply_verified_bootstrap(&mut record, bootstrap, now_utc);
+                }
+                match remote_lock::apply_verified_policy(&mut record, outcome.payload, now_utc) {
+                    Ok(()) => {
+                        record.last_working_endpoint = Some(outcome.winning_endpoint);
+                        remote_lock::save_local_record(&conn, &state.data_dir, &device_id, &record)?;
+                        let st = remote_lock::evaluate_status(
+                            true,
+                            &device_id,
+                            &app_version,
+                            &record,
+                            now_utc,
+                            remote_lock::remote_lock_totp_secret().is_some(),
+                            remote_lock::default_grace_hours(),
+                        );
+                        (st, None)
+                    }
+                    Err(apply_err) => {
+                        record.last_sync_error = Some(apply_err.clone());
+                        let _ = remote_lock::save_local_record(
+                            &conn,
+                            &state.data_dir,
+                            &device_id,
+                            &record,
+                        );
+                        let st = remote_lock::evaluate_status(
+                            true,
+                            &device_id,
+                            &app_version,
+                            &record,
+                            now_utc,
+                            remote_lock::remote_lock_totp_secret().is_some(),
+                            remote_lock::default_grace_hours(),
+                        );
+                        (st, Some(apply_err))
+                    }
+                }
+            }
+            Err(net_err) => {
+                remote_lock::advance_clock_watermark(&mut record, now_utc);
+                record.last_sync_error = Some(net_err.clone());
+                let _ = remote_lock::save_local_record(&conn, &state.data_dir, &device_id, &record);
+                let st = remote_lock::evaluate_status(
+                    true,
+                    &device_id,
+                    &app_version,
+                    &record,
+                    now_utc,
+                    remote_lock::remote_lock_totp_secret().is_some(),
+                    remote_lock::default_grace_hours(),
+                );
+                (st, Some(net_err))
+            }
+        }
+    };
+
+    if let Ok(mut guard) = state.remote_lock.lock() {
+        *guard = next_status.clone();
+    }
+    emit_remote_lock_status(app, &next_status);
+
+    if manual {
+        if let Some(err) = err_to_return {
+            return Err(err);
+        }
+    }
+    Ok(next_status)
+}
+
+pub fn trigger_remote_lock_check_debounced(app: &AppHandle, min_gap_secs: u64) {
+    if !remote_lock::is_configured() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let last_ms = state.remote_lock_last_attempt_ms.load(Ordering::SeqCst);
+    let now_ms = current_epoch_millis();
+    if last_ms > 0 && now_ms.saturating_sub(last_ms) < min_gap_secs * 1000 {
+        return;
+    }
+    let app_cloned = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = run_remote_lock_checkin(&app_cloned, false).await;
+    });
+}
+
+pub fn spawn_remote_lock_monitor(app: AppHandle) {
+    if !remote_lock::is_configured() {
+        return;
+    }
+    std::thread::spawn(move || {
+        // Immediate check-in on startup so newly installed devices activate without waiting
+        // and freshly locked devices react immediately.
+        let initial_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = run_remote_lock_checkin(&initial_app, false).await;
+        });
+
+        loop {
+            std::thread::sleep(StdDuration::from_secs(30));
+
+            let state = app.state::<AppState>();
+            let prev_snapshot = state.remote_lock.lock().ok().map(|s| {
+                (
+                    s.effective_state.clone(),
+                    s.policy_epoch,
+                    s.is_blocking,
+                    s.is_readonly,
+                    s.poll_interval_seconds,
+                )
+            });
+
+            // Offline lease expiry & clock rollback check every 30s even with no internet.
+            if let Ok(local_status) = refresh_cached_remote_lock_from_db(state.inner()) {
+                let changed = prev_snapshot.as_ref().is_none_or(|p| {
+                    p.0 != local_status.effective_state
+                        || p.1 != local_status.policy_epoch
+                        || p.2 != local_status.is_blocking
+                        || p.3 != local_status.is_readonly
+                });
+                if changed {
+                    emit_remote_lock_status(&app, &local_status);
+                }
+
+                let poll_secs = local_status.poll_interval_seconds.clamp(15, 3600);
+                let last_ms = state.remote_lock_last_attempt_ms.load(Ordering::SeqCst);
+                let elapsed_ms = current_epoch_millis().saturating_sub(last_ms);
+                if last_ms == 0 || elapsed_ms >= poll_secs * 1000 {
+                    let tick_app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = run_remote_lock_checkin(&tick_app, false).await;
+                    });
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub fn get_remote_lock_status(state: State<'_, AppState>) -> Result<RemoteLockStatus, String> {
+    refresh_cached_remote_lock_from_db(state.inner())
+}
+
+#[tauri::command]
+pub async fn refresh_remote_lock_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<RemoteLockStatus, String> {
+    let _ = &state;
+    run_remote_lock_checkin(&app, true).await
+}
+
+#[tauri::command]
+pub async fn unlock_remote_lock_with_totp(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    code: String,
+) -> Result<RemoteLockStatus, String> {
+    if !remote_lock::is_configured() {
+        return refresh_cached_remote_lock_from_db(state.inner());
+    }
+    let Some((secret, shared_with_mandatory)) = remote_lock::remote_lock_totp_secret() else {
+        return Err("当前安装包未内置管理员动态口令密钥，请联网等待远端解封".to_string());
+    };
+
+    let (current_status, last_step) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        totp::throttle_check(&conn)?;
+        let st = remote_lock::evaluate_from_db(
+            &conn,
+            &state.data_dir,
+            &state.device_id,
+            &state.app_version,
+        )?;
+        if !st.can_unlock_with_totp {
+            return Err(match st.effective_state.as_str() {
+                "hard_remote" | "hard_dual" => {
+                    "当前为远端硬锁状态，无法通过动态口令解锁，请联系管理员后台解封".to_string()
+                }
+                "clock_tampered" => "检测到本机系统时间异常，请先校准系统时间并联网校验".to_string(),
+                "lease_expired" => "当前策略禁止离线动态口令续租，请连接网络续租".to_string(),
+                _ => "当前状态不需要或不支持动态口令解锁".to_string(),
+            });
+        }
+        let step = remote_lock::load_remote_totp_last_step(&conn)?;
+        (st, step)
+    };
+
+    let matched = totp::verify_code_now(&secret, &code, last_step);
+
+    let (new_status, maybe_auth_status) = {
+        let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
+        totp::throttle_check(&conn)?;
+        let Some(step) = matched else {
+            return Err(record_throttle_fail_and_emit(
+                &app,
+                &state,
+                &conn,
+                "动态码错误，请核对后重试",
+            ));
+        };
+
+        let now_utc = Utc::now().timestamp();
+        let mut record =
+            remote_lock::load_local_record(&conn, &state.data_dir, &state.device_id)?;
+        remote_lock::apply_totp_unlock(
+            &mut record,
+            &current_status,
+            now_utc,
+            remote_lock::default_grace_hours(),
+        )?;
+        remote_lock::save_local_record(&conn, &state.data_dir, &state.device_id, &record)?;
+        remote_lock::save_remote_totp_last_step(&conn, step)?;
+        totp::throttle_reset(&conn);
+
+        // If built-in mandatory TOTP shares the same owner secret and is still blocking
+        // first launch, unlock it in the same step to avoid asking the user for two 30s codes.
+        let mut updated_auth = None;
+        if shared_with_mandatory {
+            let mut session = state.session.lock().map_err(|_| "状态锁异常".to_string())?;
+            if session.mandatory_totp_required {
+                totp::complete_mandatory_totp_unlock_for(&conn, &state.data_dir, &secret)?;
+                session.mandatory_totp_required = false;
+                session.pending_totp_secret = None;
+                updated_auth = build_auth_status(&conn, &session).ok();
+            }
+        }
+
+        let next_st = remote_lock::evaluate_status(
+            true,
+            &state.device_id,
+            &state.app_version,
+            &record,
+            now_utc,
+            true,
+            remote_lock::default_grace_hours(),
+        );
+        (next_st, updated_auth)
+    };
+
+    if let Ok(mut guard) = state.remote_lock.lock() {
+        *guard = new_status.clone();
+    }
+    emit_remote_lock_status(&app, &new_status);
+    if let Some(auth_st) = maybe_auth_status {
+        emit_auth_status(&app, &auth_st);
+    }
+    Ok(new_status)
 }
 
 // ---------------- Auth & Lock ----------------
@@ -2110,6 +2515,7 @@ pub fn workbench_pdf_write_workspace(
     screen: String,
 ) -> Result<(), String> {
     check_unlocked(&state)?;
+    check_remote_lock_write_allowed(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     write_pdf_workspace_state(&conn, &WorkbenchPdfWorkspaceState { active_id, screen })
 }
@@ -2159,6 +2565,7 @@ pub fn workbench_pdf_save_source_raw(
     request: tauri::ipc::Request<'_>,
 ) -> Result<WorkbenchPdfSaveResult, String> {
     check_unlocked(&state)?;
+    check_remote_lock_write_allowed(&state)?;
     let encoded_meta = request
         .headers()
         .get("x-draft-meta-b64")
@@ -2187,6 +2594,7 @@ pub fn workbench_pdf_save_markers(
     input: SavePdfMarkersInput,
 ) -> Result<i64, String> {
     check_unlocked(&state)?;
+    check_remote_lock_write_allowed(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     save_pdf_markers(&conn, &input)
 }
@@ -2194,6 +2602,7 @@ pub fn workbench_pdf_save_markers(
 #[tauri::command]
 pub fn workbench_pdf_delete_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
     check_unlocked(&state)?;
+    check_remote_lock_write_allowed(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     delete_pdf_draft(&conn, &state.data_dir, &id)
 }
@@ -2203,6 +2612,7 @@ pub fn workbench_pdf_clear_all(
     state: State<'_, AppState>,
 ) -> Result<WorkbenchCachePruneResult, String> {
     check_unlocked(&state)?;
+    check_remote_lock_write_allowed(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     clear_all_pdf_drafts(&conn, &state.data_dir)
 }
@@ -2223,6 +2633,7 @@ pub fn workbench_pdf_prune_cache(
     protected_id: Option<String>,
 ) -> Result<WorkbenchCachePruneResult, String> {
     check_unlocked(&state)?;
+    check_remote_lock_write_allowed(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     if let Some(mb) = limit_mb {
         set_workbench_cache_limit_and_prune(&conn, &state.data_dir, mb, protected_id.as_deref())
@@ -2497,7 +2908,7 @@ pub fn get_data_dir_info(state: State<'_, AppState>) -> Result<DataDirInfo, Stri
 
 #[tauri::command]
 pub fn open_data_dir(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    check_admin(&state)?;
+    check_admin_readonly_ok(&state)?;
     app.opener()
         .open_path(state.data_dir.to_string_lossy().as_ref(), None::<&str>)
         .map_err(|e| format!("打开数据目录失败: {}", e))
@@ -2509,7 +2920,7 @@ pub fn create_local_backup(
     dest_zip_path: String,
     include_workbench: Option<bool>,
 ) -> Result<BackupResult, String> {
-    check_admin(&state)?;
+    check_admin_readonly_ok(&state)?;
     let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
     let mut scope = get_backup_scope_options(&conn);
     if let Some(wb) = include_workbench {
@@ -2626,6 +3037,13 @@ pub fn reset_app_with_backup(
 
     let auth = build_auth_status(&conn, &session)?;
     emit_auth_status(&app, &auth);
+    drop(session);
+    drop(conn);
+
+    if let Ok(rl_status) = refresh_cached_remote_lock_from_db(state.inner()) {
+        emit_remote_lock_status(&app, &rl_status);
+    }
+    trigger_remote_lock_check_debounced(&app, 0);
 
     Ok(ResetAppResult { backup, auth })
 }
@@ -2660,7 +3078,7 @@ pub async fn check_for_updates(
     github_repo_override: Option<String>,
     proxy_override: Option<String>,
 ) -> Result<UpdateCheckResult, String> {
-    check_mandatory_unlocked(&state)?;
+    check_mandatory_unlocked_allow_updater(&state)?;
     let (repo, proxy) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = load_app_settings(&conn)?;
@@ -2683,7 +3101,7 @@ pub async fn download_and_launch_update(
     github_repo_override: Option<String>,
     proxy_override: Option<String>,
 ) -> Result<String, String> {
-    check_mandatory_unlocked(&state)?;
+    check_mandatory_unlocked_allow_updater(&state)?;
     let (repo, proxy) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = load_app_settings(&conn)?;
@@ -2712,7 +3130,7 @@ pub async fn fetch_release_history(
     github_repo_override: Option<String>,
     proxy_override: Option<String>,
 ) -> Result<Vec<ReleaseHistoryItem>, String> {
-    check_mandatory_unlocked(&state)?;
+    check_mandatory_unlocked_allow_updater(&state)?;
     let (repo, proxy) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
         let settings = load_app_settings(&conn)?;

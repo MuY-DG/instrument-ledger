@@ -25,6 +25,7 @@ src-tauri/gen/
 *.key
 *.pem
 tauri.key
+remote-lock-worker/
 
 # OS / Editor
 .DS_Store

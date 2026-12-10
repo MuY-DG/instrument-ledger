@@ -91,6 +91,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           MANDATORY_TOTP_SECRET: ${{ secrets.MANDATORY_TOTP_SECRET }}
+          REMOTE_LOCK_ENDPOINT: ${{ secrets.REMOTE_LOCK_ENDPOINT }}
+          REMOTE_LOCK_PUBLIC_KEY: ${{ secrets.REMOTE_LOCK_PUBLIC_KEY }}
+          REMOTE_LOCK_BOOTSTRAP_URL: ${{ secrets.REMOTE_LOCK_BOOTSTRAP_URL }}
+          REMOTE_LOCK_DEFAULT_GRACE_HOURS: ${{ secrets.REMOTE_LOCK_DEFAULT_GRACE_HOURS }}
+          REMOTE_LOCK_TOTP_SECRET: ${{ secrets.REMOTE_LOCK_TOTP_SECRET }}
         run: |
           if [ -z "${MANDATORY_TOTP_SECRET:-}" ]; then
             echo "::error::Missing GitHub Actions Secret MANDATORY_TOTP_SECRET"

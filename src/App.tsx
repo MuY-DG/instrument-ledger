@@ -80,6 +80,10 @@ import {
   CloseActionPromptModal,
   MandatoryTotpOverlay,
 } from "@/components/AuthLockModals";
+import {
+  RemoteLockOverlay,
+  RemoteLockReadonlyBanner,
+} from "@/components/RemoteLockOverlay";
 import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
 import { ImportModal } from "@/components/ImportModal";
 import { PrintLedgerView } from "@/components/PrintLedgerView";
@@ -156,6 +160,7 @@ import type {
   CategoryTab,
   ExpiryFilter,
   Instrument,
+  RemoteLockStatus,
   ResetAppResult,
   SortMode,
   StatusFilter,
@@ -427,6 +432,9 @@ export default function App() {
   });
   const authRef = useRef(auth);
   authRef.current = auth;
+  const [remoteLock, setRemoteLock] = useState<RemoteLockStatus | null>(null);
+  const remoteLockRef = useRef<RemoteLockStatus | null>(null);
+  remoteLockRef.current = remoteLock;
 
   // Theme (Default: Follow System -> Light -> Dark) & Collapsible Sidebar
   const [themePreference, setThemePreference] = useState<ThemePreference>(
@@ -867,9 +875,15 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const authSt = await api.getAuthStatus();
+      const [rlSt, authSt] = await Promise.all([
+        api.getRemoteLockStatus().catch(() => null),
+        api.getAuthStatus(),
+      ]);
+      if (rlSt) {
+        setRemoteLock(rlSt);
+      }
       setAuth(authSt);
-      if (authSt.mandatoryTotpRequired) {
+      if (rlSt?.isBlocking || authSt.mandatoryTotpRequired) {
         return;
       }
       const cfg = await api.getSettings();
@@ -1098,6 +1112,14 @@ export default function App() {
   // Listen for native backend tray / window lifecycle events
   useEffect(() => {
     const unlisteners = [
+      listen<RemoteLockStatus>("remote-lock-status-changed", (event) => {
+        const wasBlocking = Boolean(remoteLockRef.current?.isBlocking);
+        const next = event.payload;
+        setRemoteLock(next);
+        if (wasBlocking && !next.isBlocking) {
+          void refreshAll();
+        }
+      }),
       listen<AuthStatus>("auth-status-changed", (event) => {
         if (authRef.current.mandatoryTotpRequired) {
           if (event.payload.mandatoryTotpRequired) {
@@ -1114,12 +1136,17 @@ export default function App() {
         }
       }),
       listen("close-requested-prompt", () => {
-        if (authRef.current.mandatoryTotpRequired) return;
+        if (authRef.current.mandatoryTotpRequired || remoteLockRef.current?.isBlocking) return;
         setClosePromptOpen(true);
       }),
       listen("open-app-lock-setup", () => {
         const current = authRef.current;
-        if (current.mandatoryTotpRequired || !current.isInitialized || current.isLocked) return;
+        if (
+          current.mandatoryTotpRequired ||
+          remoteLockRef.current?.isBlocking ||
+          !current.isInitialized ||
+          current.isLocked
+        ) return;
         if (current.isAdmin) {
           setAppLockSetupState({ open: true, mode: "enable", lockAfterSave: true });
         } else {
@@ -1129,14 +1156,14 @@ export default function App() {
       }),
       listen("window-shown", () => {
         setWindowFocusNonce((n) => n + 1);
-        if (authRef.current.mandatoryTotpRequired) return;
+        if (authRef.current.mandatoryTotpRequired || remoteLockRef.current?.isBlocking) return;
         api.getAuthStatus().then(setAuth).catch(() => {});
       }),
     ];
     return () => {
       unlisteners.forEach((p) => p.then((fn) => fn()));
     };
-  }, [notify]);
+  }, [notify, refreshAll]);
 
   // Close export dropdown on outside click
   useEffect(() => {
@@ -2560,6 +2587,42 @@ export default function App() {
     );
   }
 
+  // Block all UI & data rendering behind Remote Lock when active (hard/soft/dual/lease/unactivated/clock)
+  if (remoteLock?.isBlocking) {
+    return (
+      <I18nProvider language={uiLanguage}>
+        <div className="h-screen w-screen bg-white dark:bg-[#09090b] flex flex-col overflow-hidden">
+          <WindowTitleBar minimalDragOnly hideActions uiZoom={effectiveUiZoom} />
+          <RemoteLockOverlay
+            status={remoteLock}
+            authLockedUntil={auth.authLockedUntil}
+            focusNonce={windowFocusNonce}
+            onStatusUpdated={(next) => {
+              setRemoteLock(next);
+              if (!next.isBlocking) {
+                void refreshAll();
+              }
+            }}
+          />
+          <GlassToaster
+            side="bottom"
+            align="end"
+            offset={18}
+            zIndex={220}
+            title={isEn ? "Notifications" : "通知"}
+            labels={{
+              less: isEn ? "Show less" : "收起",
+              clear: isEn ? "Clear" : "清空",
+            }}
+            aria-label={isEn ? "Notifications" : "系统通知"}
+          >
+            {(item) => <AppCustomToast item={item} />}
+          </GlassToaster>
+        </div>
+      </I18nProvider>
+    );
+  }
+
   // Block all UI & data rendering behind the one-time mandatory TOTP access gate until verified
   if (auth.mandatoryTotpRequired) {
     return (
@@ -2705,6 +2768,13 @@ export default function App() {
           </>
         }
       />
+
+      {remoteLock?.isReadonly && (
+        <RemoteLockReadonlyBanner
+          status={remoteLock}
+          onRefreshed={(next) => setRemoteLock(next)}
+        />
+      )}
 
       {/* First-Launch Intro Animation & Gradual Account Setup (or Settings Preview) */}
       {/* Rendered without AnimatePresence so Liquid Glass sweep View Transitions capture the live app immediately */}
@@ -4260,6 +4330,8 @@ export default function App() {
         availableUpdate={availableUpdate}
         updatingApp={updatingApp}
         updateProgress={updateProgress}
+        remoteLock={remoteLock}
+        onRemoteLockUpdated={setRemoteLock}
         onUpdateDetected={(res) => {
           startupUpdateCheckedRef.current = true;
           manualUpdateResultRef.current += 1;

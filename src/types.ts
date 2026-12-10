@@ -237,6 +237,52 @@ export interface AuthStatus {
   mandatoryTotpRequired: boolean;
 }
 
+export type RemoteLockLevel =
+  | "normal"
+  | "readonly"
+  | "soft_totp"
+  | "hard_remote"
+  | "hard_dual";
+
+export type RemoteLockEffectiveState =
+  | "unconfigured"
+  | "normal"
+  | "readonly"
+  | "soft_totp"
+  | "hard_remote"
+  | "hard_dual"
+  | "dual_totp_pending"
+  | "lease_expired"
+  | "unactivated"
+  | "clock_tampered"
+  | "version_too_old";
+
+export interface RemoteLockStatus {
+  configured: boolean;
+  deviceId: string;
+  appVersion: string;
+  effectiveState: RemoteLockEffectiveState;
+  lockLevel: RemoteLockLevel;
+  isBlocking: boolean;
+  isReadonly: boolean;
+  canUnlockWithTotp: boolean;
+  totpSecretAvailable: boolean;
+  policySource: string;
+  policyEpoch: number;
+  reason: string;
+  leaseExpiresAt: string | null;
+  leaseRemainingSeconds: number | null;
+  offlineExpireAction: "require_online" | "allow_totp_grace" | string;
+  offlineTotpGraceHours: number;
+  inOfflineGrace: boolean;
+  pollIntervalSeconds: number;
+  minAppVersion: string;
+  lastCheckedAt: string | null;
+  lastSyncError: string | null;
+  activeEndpoint?: string;
+  bootstrapRevision?: number;
+}
+
 export interface TotpSetupInfo {
   otpauthUrl: string;
   qrPngBase64: string;

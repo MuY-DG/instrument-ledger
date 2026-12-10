@@ -4,6 +4,7 @@ mod backup;
 mod commands;
 mod db;
 mod models;
+mod remote_lock;
 mod s3_client;
 mod storage;
 mod sync_crypto;
@@ -27,7 +28,8 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalSize, WebviewWindo
 use crate::app_icon::{apply_app_icon_by_id, DEFAULT_APP_ICON_ID};
 use crate::auth::SessionState;
 use crate::commands::{
-    hide_main_window_and_maybe_lock, lock_app_from_tray, show_main_window, AppState,
+    hide_main_window_and_maybe_lock, lock_app_from_tray, show_main_window,
+    spawn_remote_lock_monitor, trigger_remote_lock_check_debounced, AppState,
 };
 use crate::db::{
     get_setting, init_db, is_account_initialized, is_app_lock_configured, load_custom_app_icons,
@@ -327,6 +329,14 @@ pub fn run() {
             let db_path = data_dir.join("ledger.db");
             let conn = init_db(&db_path)?;
             let mandatory_totp_required = totp::enforce_mandatory_totp_on_startup(&conn, &data_dir)?;
+            let hardware_device_id = remote_lock::resolve_hardware_device_id(&data_dir);
+            let app_version = app.package_info().version.to_string();
+            let startup_remote_lock = remote_lock::evaluate_from_db(
+                &conn,
+                &data_dir,
+                &hardware_device_id,
+                &app_version,
+            )?;
 
             // Restore persisted admin session (with expiry validation) and app-lock state independently
             let initialized = is_account_initialized(&conn)?;
@@ -380,12 +390,18 @@ pub fn run() {
                     admin_expires_at,
                     ..Default::default()
                 }),
+                remote_lock: Mutex::new(startup_remote_lock),
+                device_id: hardware_device_id,
+                app_version,
+                remote_lock_last_attempt_ms: AtomicU64::new(0),
+                remote_lock_in_flight: AtomicBool::new(false),
                 pending_update: Mutex::new(None),
                 allow_exit: AtomicBool::new(false),
                 sync_in_flight: AtomicBool::new(false),
                 data_dir,
                 db_path,
             });
+            spawn_remote_lock_monitor(app.handle().clone());
 
             if let Some(win_cfg) = app.config().app.windows.first() {
                 if app.get_webview_window(&win_cfg.label).is_none() {
@@ -450,6 +466,9 @@ pub fn run() {
                 tauri::WindowEvent::Resized(size) => {
                     record_window_resize(window, *size);
                 }
+                tauri::WindowEvent::Focused(true) => {
+                    trigger_remote_lock_check_debounced(window.app_handle(), 15);
+                }
                 tauri::WindowEvent::Destroyed => {
                     flush_window_size(window.app_handle());
                 }
@@ -463,6 +482,7 @@ pub fn run() {
                         .session
                         .lock()
                         .is_ok_and(|s| s.mandatory_totp_required)
+                        || state.remote_lock.lock().is_ok_and(|r| r.is_blocking)
                     {
                         state.allow_exit.store(true, Ordering::SeqCst);
                         window.app_handle().exit(0);
@@ -489,6 +509,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::get_remote_lock_status,
+            commands::refresh_remote_lock_status,
+            commands::unlock_remote_lock_with_totp,
             commands::get_auth_status,
             commands::unlock_mandatory_totp,
             commands::setup_initial_admin,
