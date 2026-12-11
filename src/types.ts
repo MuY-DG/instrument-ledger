@@ -281,6 +281,8 @@ export interface RemoteLockStatus {
   lastSyncError: string | null;
   activeEndpoint?: string;
   bootstrapRevision?: number;
+  totpUnlockedEpoch?: number;
+  realtimeConnected?: boolean;
 }
 
 export interface TotpSetupInfo {

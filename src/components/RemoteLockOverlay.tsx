@@ -888,6 +888,12 @@ export const RemoteLockDeviceCard: React.FC<RemoteLockDeviceCardProps> = ({
               >
                 {badge.label}
               </span>
+              {localStatus.configured && localStatus.realtimeConnected && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border bg-emerald-500/10 border-emerald-500/20 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  {t("实时在线", "Live")}
+                </span>
+              )}
             </div>
             <div className="mt-1 flex items-center gap-1.5 flex-wrap">
               <span className="text-[11px] text-zinc-500 dark:text-zinc-400">

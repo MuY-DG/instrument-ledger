@@ -220,6 +220,10 @@ pub struct RemoteLockStatus {
     pub active_endpoint: String,
     #[serde(default)]
     pub bootstrap_revision: u64,
+    #[serde(default)]
+    pub totp_unlocked_epoch: u64,
+    #[serde(default)]
+    pub realtime_connected: bool,
 }
 
 impl RemoteLockStatus {
@@ -248,6 +252,8 @@ impl RemoteLockStatus {
             last_sync_error: None,
             active_endpoint: String::new(),
             bootstrap_revision: 0,
+            totp_unlocked_epoch: 0,
+            realtime_connected: false,
         }
     }
 
@@ -765,6 +771,8 @@ pub fn evaluate_status(
         last_sync_error: record.last_sync_error.clone(),
         active_endpoint: active_endpoint.clone(),
         bootstrap_revision: record.highest_bootstrap_revision,
+        totp_unlocked_epoch: record.totp_unlocked_epoch,
+        realtime_connected: false,
     };
 
     // 1. Detect backward clock rollback against monotonic watermark.
@@ -1112,7 +1120,63 @@ pub async fn fetch_signed_bootstrap(
     Err(last_err)
 }
 
-// ---------------- Network check-in client ----------------
+// ---------------- Client state snapshot & WebSocket helpers ----------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientStateSnapshot {
+    pub client_effective_state: String,
+    pub applied_policy_epoch: u64,
+    pub totp_unlocked_epoch: u64,
+    pub dual_lock_armed_epoch: u64,
+    pub in_offline_grace: bool,
+    pub client_lease_expires_at: i64,
+}
+
+pub fn build_client_state_snapshot(
+    record: &LocalRemoteLockRecord,
+    status: &RemoteLockStatus,
+) -> ClientStateSnapshot {
+    let policy_exp = record
+        .last_signed_policy
+        .as_ref()
+        .map(|p| p.lease_expires_at)
+        .unwrap_or(0);
+    let grace_exp = record.offline_grace_until.unwrap_or(0);
+    ClientStateSnapshot {
+        client_effective_state: status.effective_state.clone(),
+        applied_policy_epoch: status.policy_epoch,
+        totp_unlocked_epoch: record.totp_unlocked_epoch,
+        dual_lock_armed_epoch: record.dual_lock_armed_epoch,
+        in_offline_grace: status.in_offline_grace,
+        client_lease_expires_at: policy_exp.max(grace_exp),
+    }
+}
+
+pub fn build_device_ws_url(endpoint: &str, device_id: &str) -> Result<String, String> {
+    let mut parsed =
+        Url::parse(endpoint.trim().trim_end_matches('/')).map_err(|e| format!("无效节点 URL: {}", e))?;
+    let ws_scheme = match parsed.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        other => return Err(format!("不支持的协议: {}", other)),
+    };
+    parsed
+        .set_scheme(ws_scheme)
+        .map_err(|_| "转换 WebSocket 协议失败".to_string())?;
+    parsed.set_path("/api/v1/ws");
+    parsed.query_pairs_mut().clear().append_pair("deviceId", device_id);
+    Ok(parsed.to_string())
+}
+
+pub fn is_ws_sync_message(text: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    val.get("type").and_then(|v| v.as_str()) == Some("sync")
+}
+
+// ---------------- Network check-in & state reporting client ----------------
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1123,6 +1187,30 @@ struct CheckinRequestBody<'a> {
     platform: &'a str,
     arch: &'a str,
     device_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_effective_state: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied_policy_epoch: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    totp_unlocked_epoch: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dual_lock_armed_epoch: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    in_offline_grace: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_lease_expires_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StateReportRequestBody<'a> {
+    device_id: &'a str,
+    client_effective_state: &'a str,
+    applied_policy_epoch: u64,
+    totp_unlocked_epoch: u64,
+    dual_lock_armed_epoch: u64,
+    in_offline_grace: bool,
+    client_lease_expires_at: i64,
 }
 
 fn generate_nonce_hex() -> String {
@@ -1131,12 +1219,53 @@ fn generate_nonce_hex() -> String {
     hex::encode(bytes)
 }
 
+pub async fn report_client_state(
+    endpoint: &str,
+    device_id: &str,
+    snapshot: &ClientStateSnapshot,
+) -> Result<(), String> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = reqwest::Client::builder()
+        .connect_timeout(CHECKIN_CONNECT_TIMEOUT)
+        .timeout(CHECKIN_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败: {}", e))?;
+
+    let req_body = StateReportRequestBody {
+        device_id,
+        client_effective_state: &snapshot.client_effective_state,
+        applied_policy_epoch: snapshot.applied_policy_epoch,
+        totp_unlocked_epoch: snapshot.totp_unlocked_epoch,
+        dual_lock_armed_epoch: snapshot.dual_lock_armed_epoch,
+        in_offline_grace: snapshot.in_offline_grace,
+        client_lease_expires_at: snapshot.client_lease_expires_at,
+    };
+    let body_bytes =
+        serde_json::to_vec(&req_body).map_err(|e| format!("构造实态回传请求失败: {}", e))?;
+
+    let url = format!("{}/api/v1/state", endpoint.trim_end_matches('/'));
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-cache")
+        .body(body_bytes)
+        .send()
+        .await
+        .map_err(|e| format!("实态回传网络失败: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("实态回传返回 HTTP {}", resp.status().as_u16()));
+    }
+    Ok(())
+}
+
 pub async fn fetch_signed_policy(
     endpoint: &str,
     public_key: &[u8],
     device_id: &str,
     app_version: &str,
     device_name: &str,
+    state_snapshot: Option<&ClientStateSnapshot>,
 ) -> Result<RemoteLockPolicyPayload, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
@@ -1153,6 +1282,12 @@ pub async fn fetch_signed_policy(
         platform: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         device_name,
+        client_effective_state: state_snapshot.map(|s| s.client_effective_state.as_str()),
+        applied_policy_epoch: state_snapshot.map(|s| s.applied_policy_epoch),
+        totp_unlocked_epoch: state_snapshot.map(|s| s.totp_unlocked_epoch),
+        dual_lock_armed_epoch: state_snapshot.map(|s| s.dual_lock_armed_epoch),
+        in_offline_grace: state_snapshot.map(|s| s.in_offline_grace),
+        client_lease_expires_at: state_snapshot.map(|s| s.client_lease_expires_at),
     };
     let body_bytes = serde_json::to_vec(&req_body)
         .map_err(|e| format!("构造检活请求失败: {}", e))?;
@@ -1200,11 +1335,21 @@ pub async fn fetch_signed_policy_with_failover(
     device_id: &str,
     app_version: &str,
     device_name: &str,
+    state_snapshot: Option<&ClientStateSnapshot>,
 ) -> Result<CheckinOutcome, String> {
     let mut last_err = "未配置可用的远程授权端点".to_string();
 
     for ep in candidates {
-        match fetch_signed_policy(ep, public_key, device_id, app_version, device_name).await {
+        match fetch_signed_policy(
+            ep,
+            public_key,
+            device_id,
+            app_version,
+            device_name,
+            state_snapshot,
+        )
+        .await
+        {
             Ok(payload) => {
                 return Ok(CheckinOutcome {
                     payload,
@@ -1239,7 +1384,16 @@ pub async fn fetch_signed_policy_with_failover(
     }
 
     for ep in &new_candidates {
-        match fetch_signed_policy(ep, public_key, device_id, app_version, device_name).await {
+        match fetch_signed_policy(
+            ep,
+            public_key,
+            device_id,
+            app_version,
+            device_name,
+            state_snapshot,
+        )
+        .await
+        {
             Ok(payload) => {
                 return Ok(CheckinOutcome {
                     payload,
@@ -1595,5 +1749,20 @@ mod tests {
             .expect("repo remote-lock-bootstrap.json must verify against compiled REMOTE_LOCK_PUBLIC_KEY");
         assert!(verified.revision >= 1);
         assert!(!verified.endpoints.is_empty());
+    }
+
+    #[test]
+    fn ws_url_builder_and_sync_message_parser() {
+        assert_eq!(
+            build_device_ws_url("https://lock.muybaby.com/", "IL-1234-5678").unwrap(),
+            "wss://lock.muybaby.com/api/v1/ws?deviceId=IL-1234-5678"
+        );
+        assert_eq!(
+            build_device_ws_url("http://127.0.0.1:8787", "IL-LOCAL").unwrap(),
+            "ws://127.0.0.1:8787/api/v1/ws?deviceId=IL-LOCAL"
+        );
+        assert!(is_ws_sync_message(r#"{"type":"sync","epoch":5}"#));
+        assert!(!is_ws_sync_message(r#"{"type":"hello"}"#));
+        assert!(!is_ws_sync_message("pong"));
     }
 }

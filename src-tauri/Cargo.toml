@@ -1,6 +1,6 @@
 [package]
 name = "instrument-ledger"
-version = "1.7.0"
+version = "1.7.1"
 description = "监视与测量设备管理台账 (JSSK-MPR-170)"
 authors = ["JSSK Quality Team"]
 edition = "2021"
@@ -31,6 +31,9 @@ walkdir = "2"
 base64 = "0.22"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio = { version = "1", features = ["time", "sync", "macros"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 ring = "0.17"
 hex = "0.4"
 flate2 = "1"
