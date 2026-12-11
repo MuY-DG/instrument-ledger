@@ -395,6 +395,8 @@ pub fn run() {
                 app_version,
                 remote_lock_last_attempt_ms: AtomicU64::new(0),
                 remote_lock_in_flight: AtomicBool::new(false),
+                remote_lock_resync_pending: AtomicBool::new(false),
+                remote_lock_state_ack_pending: AtomicBool::new(false),
                 remote_lock_ws_connected: AtomicBool::new(false),
                 pending_update: Mutex::new(None),
                 allow_exit: AtomicBool::new(false),

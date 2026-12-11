@@ -68,6 +68,8 @@ pub struct AppState {
     pub app_version: String,
     pub remote_lock_last_attempt_ms: AtomicU64,
     pub remote_lock_in_flight: AtomicBool,
+    pub remote_lock_resync_pending: AtomicBool,
+    pub remote_lock_state_ack_pending: AtomicBool,
     pub remote_lock_ws_connected: AtomicBool,
     pub pending_update: Mutex<Option<PendingUpdate>>,
     pub allow_exit: AtomicBool,
@@ -390,13 +392,10 @@ pub async fn run_remote_lock_checkin(app: &AppHandle, manual: bool) -> Result<Re
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
+        state.remote_lock_resync_pending.store(true, Ordering::SeqCst);
         return refresh_cached_remote_lock_from_db(state.inner());
     }
     let _guard = RemoteLockFlightGuard(&state.remote_lock_in_flight);
-    state
-        .remote_lock_last_attempt_ms
-        .store(current_epoch_millis(), Ordering::SeqCst);
-
     let builtin_endpoints = remote_lock::configured_endpoints();
     if builtin_endpoints.is_empty() {
         return Err("未配置远程锁服务端点".to_string());
@@ -407,6 +406,13 @@ pub async fn run_remote_lock_checkin(app: &AppHandle, manual: bool) -> Result<Re
     let device_id = state.device_id.clone();
     let app_version = state.app_version.clone();
     let device_name = remote_lock::detect_device_name();
+
+    let mut is_manual = manual;
+    loop {
+        state.remote_lock_resync_pending.store(false, Ordering::SeqCst);
+        state
+            .remote_lock_last_attempt_ms
+            .store(current_epoch_millis(), Ordering::SeqCst);
 
     let (candidates, highest_bootstrap_rev, custom_proxy, pre_snapshot) = {
         let conn = state.db.lock().map_err(|_| "数据库锁异常".to_string())?;
@@ -466,8 +472,17 @@ pub async fn run_remote_lock_checkin(app: &AppHandle, manual: bool) -> Result<Re
                         );
                         st.realtime_connected = ws_connected;
                         let post_snap = remote_lock::build_client_state_snapshot(&record, &st);
-                        let ack = if post_snap != pre_snapshot {
-                            Some((win_ep, post_snap))
+                        let ack = if post_snap.differs_materially(&pre_snapshot) {
+                            let mut ack_endpoints = vec![win_ep];
+                            for ep in remote_lock::resolve_candidate_endpoints(
+                                &record,
+                                &builtin_endpoints,
+                            ) {
+                                if !ack_endpoints.contains(&ep) {
+                                    ack_endpoints.push(ep);
+                                }
+                            }
+                            Some((ack_endpoints, post_snap))
                         } else {
                             None
                         };
@@ -519,21 +534,50 @@ pub async fn run_remote_lock_checkin(app: &AppHandle, manual: bool) -> Result<Re
     }
     emit_remote_lock_status(app, &next_status);
 
-    // Immediately acknowledge post-transition client state to backend so `/admin`
-    // reflects the exact applied lock/unlock state in < 1 second.
-    if let Some((ack_ep, ack_snap)) = ack_target {
-        let dev_id = device_id.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = remote_lock::report_client_state(&ack_ep, &dev_id, &ack_snap).await;
-        });
-    }
+        let will_resync = err_to_return.is_none()
+            && state.remote_lock_resync_pending.load(Ordering::SeqCst);
 
-    if manual {
-        if let Some(err) = err_to_return {
-            return Err(err);
+        // Immediately acknowledge post-transition client state to backend so `/admin`
+        // reflects the exact applied lock/unlock state in < 1 second, with automatic
+        // retries & monitor-loop fallback if transient network jitter drops the ACK.
+        if !will_resync {
+            if let Some((ack_endpoints, ack_snap)) = ack_target {
+                state.remote_lock_state_ack_pending.store(false, Ordering::SeqCst);
+                let dev_id = device_id.clone();
+                let ack_app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let ok = remote_lock::report_client_state_with_retry(
+                        &ack_endpoints,
+                        &dev_id,
+                        &ack_snap,
+                    )
+                    .await;
+                    if !ok {
+                        ack_app
+                            .state::<AppState>()
+                            .remote_lock_state_ack_pending
+                            .store(true, Ordering::SeqCst);
+                    }
+                });
+            } else if err_to_return.is_none() {
+                // Check-in succeeded and material state already matched what `/api/v1/checkin` reported.
+                state.remote_lock_state_ack_pending.store(false, Ordering::SeqCst);
+            }
         }
+
+        if will_resync {
+            is_manual = false;
+            continue;
+        }
+        state.remote_lock_resync_pending.store(false, Ordering::SeqCst);
+
+        if is_manual {
+            if let Some(err) = err_to_return {
+                return Err(err);
+            }
+        }
+        return Ok(next_status);
     }
-    Ok(next_status)
 }
 
 fn set_ws_connected_and_emit(app: &AppHandle, connected: bool) {
@@ -741,6 +785,44 @@ pub fn spawn_remote_lock_monitor(app: AppHandle) {
                     tauri::async_runtime::spawn(async move {
                         let _ = run_remote_lock_checkin(&tick_app, false).await;
                     });
+                } else if !state.remote_lock_in_flight.load(Ordering::SeqCst)
+                    && state.remote_lock_state_ack_pending.swap(false, Ordering::SeqCst)
+                {
+                    let flush_payload = state.db.lock().ok().and_then(|conn| {
+                        let rec = remote_lock::load_local_record(
+                            &conn,
+                            &state.data_dir,
+                            &state.device_id,
+                        )
+                        .ok()?;
+                        let snap = remote_lock::build_client_state_snapshot(&rec, &local_status);
+                        let eps = remote_lock::resolve_candidate_endpoints(
+                            &rec,
+                            &remote_lock::configured_endpoints(),
+                        );
+                        Some((eps, state.device_id.clone(), snap))
+                    });
+                    if let Some((eps, dev_id, snap)) = flush_payload {
+                        let flush_app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let mut ok = false;
+                            for ep in &eps {
+                                if remote_lock::report_client_state(ep, &dev_id, &snap)
+                                    .await
+                                    .is_ok()
+                                {
+                                    ok = true;
+                                    break;
+                                }
+                            }
+                            if !ok {
+                                flush_app
+                                    .state::<AppState>()
+                                    .remote_lock_state_ack_pending
+                                    .store(true, Ordering::SeqCst);
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -862,17 +944,23 @@ pub async fn unlock_remote_lock_with_totp(
     }
 
     // Immediately report the TOTP unlock (`totpUnlockedEpoch` + `normal`) to the backend
-    // so the Admin Console reflects `✅ 已核验解锁` in < 1 second.
+    // so the Admin Console reflects `✅ 已核验解锁` in < 1 second, retrying on transient errors.
+    state.remote_lock_state_ack_pending.store(false, Ordering::SeqCst);
     let (report_endpoints, report_snap) = post_unlock_report;
     let report_device_id = state.device_id.clone();
+    let report_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        for ep in report_endpoints {
-            if remote_lock::report_client_state(&ep, &report_device_id, &report_snap)
-                .await
-                .is_ok()
-            {
-                break;
-            }
+        let ok = remote_lock::report_client_state_with_retry(
+            &report_endpoints,
+            &report_device_id,
+            &report_snap,
+        )
+        .await;
+        if !ok {
+            report_app
+                .state::<AppState>()
+                .remote_lock_state_ack_pending
+                .store(true, Ordering::SeqCst);
         }
     });
 

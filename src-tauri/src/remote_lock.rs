@@ -16,6 +16,7 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -1067,17 +1068,43 @@ fn build_bootstrap_fetch_urls(bootstrap_url: &str, custom_proxy: &str) -> Vec<St
     urls
 }
 
+fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let res = CLIENT.get_or_init(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::builder()
+            .connect_timeout(CHECKIN_CONNECT_TIMEOUT)
+            .timeout(CHECKIN_REQUEST_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(2)
+            .tcp_keepalive(Duration::from_secs(30))
+            .build()
+            .map_err(|e| format!("初始化网络客户端失败: {}", e))
+    });
+    res.as_ref().map_err(Clone::clone)
+}
+
+fn shared_bootstrap_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let res = CLIENT.get_or_init(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::builder()
+            .connect_timeout(BOOTSTRAP_CONNECT_TIMEOUT)
+            .timeout(BOOTSTRAP_REQUEST_TIMEOUT)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(2)
+            .build()
+            .map_err(|e| format!("初始化引导网络客户端失败: {}", e))
+    });
+    res.as_ref().map_err(Clone::clone)
+}
+
 pub async fn fetch_signed_bootstrap(
     bootstrap_url: &str,
     custom_proxy: &str,
     public_key: &[u8],
 ) -> Result<BootstrapPayload, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .connect_timeout(BOOTSTRAP_CONNECT_TIMEOUT)
-        .timeout(BOOTSTRAP_REQUEST_TIMEOUT)
-        .build()
-        .map_err(|e| format!("初始化引导网络客户端失败: {}", e))?;
+    let client = shared_bootstrap_client()?;
 
     let urls = build_bootstrap_fetch_urls(bootstrap_url, custom_proxy);
     let mut last_err = "未能获取有效的签名引导文件".to_string();
@@ -1131,6 +1158,18 @@ pub struct ClientStateSnapshot {
     pub dual_lock_armed_epoch: u64,
     pub in_offline_grace: bool,
     pub client_lease_expires_at: i64,
+}
+
+impl ClientStateSnapshot {
+    /// Returns true if any operator-visible lock/unlock state changed, ignoring routine
+    /// lease renewal timestamp drift so unchanged check-ins do not send redundant ACKs.
+    pub fn differs_materially(&self, other: &Self) -> bool {
+        self.client_effective_state != other.client_effective_state
+            || self.applied_policy_epoch != other.applied_policy_epoch
+            || self.totp_unlocked_epoch != other.totp_unlocked_epoch
+            || self.dual_lock_armed_epoch != other.dual_lock_armed_epoch
+            || self.in_offline_grace != other.in_offline_grace
+    }
 }
 
 pub fn build_client_state_snapshot(
@@ -1224,12 +1263,7 @@ pub async fn report_client_state(
     device_id: &str,
     snapshot: &ClientStateSnapshot,
 ) -> Result<(), String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .connect_timeout(CHECKIN_CONNECT_TIMEOUT)
-        .timeout(CHECKIN_REQUEST_TIMEOUT)
-        .build()
-        .map_err(|e| format!("初始化网络客户端失败: {}", e))?;
+    let client = shared_http_client()?;
 
     let req_body = StateReportRequestBody {
         device_id,
@@ -1259,6 +1293,31 @@ pub async fn report_client_state(
     Ok(())
 }
 
+/// Reports post-transition client state with short exponential backoff retries across
+/// candidate endpoints, reusing the pooled HTTP/2 connection so transient cross-network
+/// jitter does not leave `/admin` showing a stale lock/unlock state.
+pub async fn report_client_state_with_retry(
+    endpoints: &[String],
+    device_id: &str,
+    snapshot: &ClientStateSnapshot,
+) -> bool {
+    if endpoints.is_empty() {
+        return false;
+    }
+    const BACKOFF_MS: &[u64] = &[0, 600, 1800, 4000];
+    for &delay_ms in BACKOFF_MS {
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+        for ep in endpoints {
+            if report_client_state(ep, device_id, snapshot).await.is_ok() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub async fn fetch_signed_policy(
     endpoint: &str,
     public_key: &[u8],
@@ -1267,12 +1326,7 @@ pub async fn fetch_signed_policy(
     device_name: &str,
     state_snapshot: Option<&ClientStateSnapshot>,
 ) -> Result<RemoteLockPolicyPayload, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
-        .connect_timeout(CHECKIN_CONNECT_TIMEOUT)
-        .timeout(CHECKIN_REQUEST_TIMEOUT)
-        .build()
-        .map_err(|e| format!("初始化网络客户端失败: {}", e))?;
+    let client = shared_http_client()?;
 
     let nonce = generate_nonce_hex();
     let req_body = CheckinRequestBody {
@@ -1764,5 +1818,38 @@ mod tests {
         assert!(is_ws_sync_message(r#"{"type":"sync","epoch":5}"#));
         assert!(!is_ws_sync_message(r#"{"type":"hello"}"#));
         assert!(!is_ws_sync_message("pong"));
+    }
+
+    #[test]
+    fn client_state_snapshot_material_diff_ignores_lease_drift() {
+        let base = ClientStateSnapshot {
+            client_effective_state: "normal".to_string(),
+            applied_policy_epoch: 16,
+            totp_unlocked_epoch: 11,
+            dual_lock_armed_epoch: 0,
+            in_offline_grace: false,
+            client_lease_expires_at: 1_790_000_000,
+        };
+        let mut lease_only = base.clone();
+        lease_only.client_lease_expires_at += 900;
+        assert!(!base.differs_materially(&lease_only));
+
+        let mut epoch_changed = base.clone();
+        epoch_changed.applied_policy_epoch = 17;
+        assert!(base.differs_materially(&epoch_changed));
+
+        let mut state_changed = base.clone();
+        state_changed.client_effective_state = "soft_totp".to_string();
+        assert!(base.differs_materially(&state_changed));
+
+        let mut totp_changed = base.clone();
+        totp_changed.totp_unlocked_epoch = 16;
+        assert!(base.differs_materially(&totp_changed));
+
+        let mut grace_changed = base.clone();
+        grace_changed.in_offline_grace = true;
+        assert!(base.differs_materially(&grace_changed));
+
+        assert!(shared_http_client().is_ok());
     }
 }
