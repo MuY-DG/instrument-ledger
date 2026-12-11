@@ -778,27 +778,15 @@ pub fn evaluate_status(
 
     // 1. Detect backward clock rollback against monotonic watermark.
     if record.last_seen_utc > 0 && now_utc + CLOCK_ROLLBACK_TOLERANCE_SECS < record.last_seen_utc {
-        return build(
-            "clock_tampered",
-            true,
-            false,
-            false,
-            Some("检测到本机系统时间异常回拨，请先校准电脑系统时间后再点击“联网校准”".to_string()),
-        );
+        return build("clock_tampered", true, false, false, Some(String::new()));
     }
 
     // 2. First install / never received a signed policy from Worker yet.
     let Some(pol) = policy else {
         if grace_exp > now_utc {
-            return build("normal", false, false, false, None);
+            return build("normal", false, false, false, Some(String::new()));
         }
-        return build(
-            "unactivated",
-            true,
-            false,
-            true,
-            Some("首次使用需要联网完成授权激活；如处于无网环境，可输入管理员动态口令应急激活".to_string()),
-        );
+        return build("unactivated", true, false, true, Some(String::new()));
     };
 
     // 3. Explicit remote blocking lock levels take precedence over lease status.
@@ -820,44 +808,20 @@ pub fn evaluate_status(
     // 4. Dual-lock Stage 2: device was previously in `hard_dual` and admin lifted it
     //    to normal/readonly without passing through `soft_totp` — still require 1-time TOTP confirm.
     if record.dual_lock_armed_epoch > 0 {
-        return build(
-            "dual_totp_pending",
-            true,
-            false,
-            true,
-            Some("管理员已解除远端双重硬锁，请输入管理员动态口令完成最终解锁".to_string()),
-        );
+        return build("dual_totp_pending", true, false, true, Some(String::new()));
     }
 
     // 5. Optional minimum app version enforcement.
     if !pol.min_app_version.trim().is_empty()
         && compare_semver(app_version, &pol.min_app_version) == Ordering::Less
     {
-        return build(
-            "version_too_old",
-            true,
-            false,
-            false,
-            Some(format!(
-                "管理员要求使用 v{} 及以上版本（当前版本 v{}），请先更新软件",
-                pol.min_app_version.trim().trim_start_matches('v'),
-                app_version
-            )),
-        );
+        return build("version_too_old", true, false, false, Some(String::new()));
     }
 
     // 6. Offline lease expiry check.
     if effective_lease_exp <= now_utc {
         let can_totp = pol.offline_expire_action == OfflineExpireAction::AllowTotpGrace;
-        let msg = if can_totp {
-            format!(
-                "离线授权租约已到期，请联网续租；若暂时无法联网，可输入管理员动态口令获取 {} 小时应急宽限期",
-                grace_hours
-            )
-        } else {
-            "离线授权租约已到期（后台已设为严格模式），请连接网络后点击刷新续租".to_string()
-        };
-        return build("lease_expired", true, false, can_totp, Some(msg));
+        return build("lease_expired", true, false, can_totp, Some(String::new()));
     }
 
     // 7. Level 1: Read-only freeze.
@@ -866,7 +830,7 @@ pub fn evaluate_status(
     }
 
     // 8. Normal active state.
-    build("normal", false, false, false, None)
+    build("normal", false, false, false, Some(String::new()))
 }
 
 /// Applies a verified owner TOTP code to unlock eligible states (`soft_totp`,

@@ -598,6 +598,8 @@ fn spawn_remote_lock_ws_listener(app: AppHandle) {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut backoff_secs: u64 = 2;
         let mut had_disconnected = false;
+        let mut endpoint_cursor: usize = 0;
+        let mut last_primary_ep = String::new();
 
         loop {
             let (ws_url, device_id) = {
@@ -613,7 +615,16 @@ fn spawn_remote_lock_ws_listener(app: AppHandle) {
                     })
                     .map(|rec| remote_lock::resolve_candidate_endpoints(&rec, &builtin))
                     .unwrap_or(builtin);
-                let ep = candidates.first().cloned().unwrap_or_default();
+                let primary = candidates.first().cloned().unwrap_or_default();
+                if primary != last_primary_ep {
+                    last_primary_ep = primary;
+                    endpoint_cursor = 0;
+                }
+                let ep = if candidates.is_empty() {
+                    String::new()
+                } else {
+                    candidates[endpoint_cursor % candidates.len()].clone()
+                };
                 let url = if ep.is_empty() {
                     Err("无可用端点".to_string())
                 } else {
@@ -636,6 +647,7 @@ fn spawn_remote_lock_ws_listener(app: AppHandle) {
             match connect_res {
                 Ok(Ok((ws_stream, _))) => {
                     backoff_secs = 2;
+                    endpoint_cursor = 0;
                     set_ws_connected_and_emit(&app, true);
 
                     // After reconnecting from an outage/sleep, sync immediately to catch missed
@@ -698,6 +710,7 @@ fn spawn_remote_lock_ws_listener(app: AppHandle) {
                 }
                 _ => {
                     let _ = &device_id;
+                    endpoint_cursor = endpoint_cursor.wrapping_add(1);
                     had_disconnected = true;
                     set_ws_connected_and_emit(&app, false);
                 }
@@ -765,6 +778,9 @@ pub fn spawn_remote_lock_monitor(app: AppHandle) {
                 });
                 if changed {
                     emit_remote_lock_status(&app, &local_status);
+                    state
+                        .remote_lock_state_ack_pending
+                        .store(true, Ordering::SeqCst);
                 }
 
                 // When real-time WebSocket is connected, relax HTTP check-ins to 15 min
