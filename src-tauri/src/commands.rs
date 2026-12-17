@@ -722,14 +722,75 @@ fn spawn_remote_lock_ws_listener(app: AppHandle) {
     });
 }
 
+const WS_CONNECTED_FOCUS_DEBOUNCE_SECS: u64 = 300;
+const WS_CONNECTED_POLL_INTERVAL_SECS: u64 = 1800;
+const LEASE_RENEWAL_URGENT_THRESHOLD_SECS: i64 = 1800;
+
+fn effective_focus_debounce_secs(
+    min_gap_secs: u64,
+    ws_live: bool,
+    is_blocking: bool,
+    has_sync_error: bool,
+    lease_remaining_seconds: Option<i64>,
+) -> u64 {
+    if min_gap_secs == 0 {
+        return 0;
+    }
+    let lease_healthy =
+        lease_remaining_seconds.is_none_or(|rem| rem > LEASE_RENEWAL_URGENT_THRESHOLD_SECS);
+    if ws_live && !is_blocking && !has_sync_error && lease_healthy {
+        min_gap_secs.max(WS_CONNECTED_FOCUS_DEBOUNCE_SECS)
+    } else {
+        min_gap_secs
+    }
+}
+
+fn effective_remote_lock_poll_secs(
+    configured_poll_secs: u64,
+    ws_live: bool,
+    has_sync_error: bool,
+    lease_remaining_seconds: Option<i64>,
+) -> u64 {
+    let configured = configured_poll_secs.clamp(15, 3600);
+    let lease_healthy =
+        lease_remaining_seconds.is_none_or(|rem| rem > LEASE_RENEWAL_URGENT_THRESHOLD_SECS);
+    if ws_live && !has_sync_error && lease_healthy {
+        configured.max(WS_CONNECTED_POLL_INTERVAL_SECS)
+    } else {
+        configured
+    }
+}
+
 pub fn trigger_remote_lock_check_debounced(app: &AppHandle, min_gap_secs: u64) {
     if !remote_lock::is_configured() {
         return;
     }
     let state = app.state::<AppState>();
+    let ws_live = state.remote_lock_ws_connected.load(Ordering::SeqCst);
+    let (is_blocking, has_sync_error, lease_remaining_seconds) = state
+        .remote_lock
+        .lock()
+        .map(|s| {
+            (
+                s.is_blocking,
+                s.last_sync_error.is_some(),
+                s.lease_remaining_seconds,
+            )
+        })
+        .unwrap_or((false, false, None));
+    let effective_gap_secs = effective_focus_debounce_secs(
+        min_gap_secs,
+        ws_live,
+        is_blocking,
+        has_sync_error,
+        lease_remaining_seconds,
+    );
     let last_ms = state.remote_lock_last_attempt_ms.load(Ordering::SeqCst);
     let now_ms = current_epoch_millis();
-    if last_ms > 0 && now_ms.saturating_sub(last_ms) < min_gap_secs * 1000 {
+    if effective_gap_secs > 0
+        && last_ms > 0
+        && now_ms.saturating_sub(last_ms) < effective_gap_secs * 1000
+    {
         return;
     }
     let app_cloned = app.clone();
@@ -783,16 +844,16 @@ pub fn spawn_remote_lock_monitor(app: AppHandle) {
                         .store(true, Ordering::SeqCst);
                 }
 
-                // When real-time WebSocket is connected, relax HTTP check-ins to 15 min
-                // (lease renewal & belt-and-suspenders safety); otherwise fall back to
-                // the server-configured poll interval seamlessly.
+                // When real-time WebSocket is connected and healthy, relax periodic HTTP
+                // check-ins to 30 min (safely below the 1h minimum lease TTL); otherwise
+                // fall back to the server-configured poll interval seamlessly.
                 let ws_live = state.remote_lock_ws_connected.load(Ordering::SeqCst);
-                let configured_poll = local_status.poll_interval_seconds.clamp(15, 3600);
-                let effective_poll_secs = if ws_live {
-                    configured_poll.max(900)
-                } else {
-                    configured_poll
-                };
+                let effective_poll_secs = effective_remote_lock_poll_secs(
+                    local_status.poll_interval_seconds,
+                    ws_live,
+                    local_status.last_sync_error.is_some(),
+                    local_status.lease_remaining_seconds,
+                );
 
                 let last_ms = state.remote_lock_last_attempt_ms.load(Ordering::SeqCst);
                 let elapsed_ms = current_epoch_millis().saturating_sub(last_ms);
@@ -3711,5 +3772,29 @@ mod tests {
     fn decode_base64_utf8_path_rejects_empty() {
         let encoded = base64::engine::general_purpose::STANDARD.encode("   ".as_bytes());
         assert!(decode_base64_utf8_path(&encoded).is_err());
+    }
+
+    #[test]
+    fn focus_debounce_relaxes_only_when_ws_healthy_and_non_blocking() {
+        // Immediate callers (e.g. reset_app) always stay at 0s.
+        assert_eq!(effective_focus_debounce_secs(0, true, false, false, Some(7200)), 0);
+        // Healthy WS + normal state relaxes 15s focus trigger to 5 min.
+        assert_eq!(effective_focus_debounce_secs(15, true, false, false, Some(7200)), 300);
+        // WS offline, blocking lock, sync error, or expiring lease keeps snappy 15s fallback.
+        assert_eq!(effective_focus_debounce_secs(15, false, false, false, Some(7200)), 15);
+        assert_eq!(effective_focus_debounce_secs(15, true, true, false, Some(7200)), 15);
+        assert_eq!(effective_focus_debounce_secs(15, true, false, true, Some(7200)), 15);
+        assert_eq!(effective_focus_debounce_secs(15, true, false, false, Some(1200)), 15);
+    }
+
+    #[test]
+    fn periodic_poll_relaxes_to_30_min_when_ws_healthy() {
+        assert_eq!(effective_remote_lock_poll_secs(60, true, false, Some(7200)), 1800);
+        // Respects larger server-configured interval (e.g. 3600s).
+        assert_eq!(effective_remote_lock_poll_secs(3600, true, false, Some(7200)), 3600);
+        // Falls back to server interval if WS offline, sync failed, or lease nearly expired.
+        assert_eq!(effective_remote_lock_poll_secs(60, false, false, Some(7200)), 60);
+        assert_eq!(effective_remote_lock_poll_secs(60, true, true, Some(7200)), 60);
+        assert_eq!(effective_remote_lock_poll_secs(60, true, false, Some(900)), 60);
     }
 }
