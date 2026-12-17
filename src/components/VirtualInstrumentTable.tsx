@@ -8,6 +8,10 @@ import { cn } from "@/lib/utils";
 import { InfoTip } from "@/components/InfoTip";
 import { LocationThumb } from "@/components/LocationThumb";
 import { StatusBadge } from "@/components/StatusBadge";
+import {
+  TableColumnFilter,
+  type TableHeaderFilterContext,
+} from "@/components/TableColumnFilter";
 import { PrecisionCheckbox } from "@/components/ui/FormControls";
 import { CopyButton } from "@/components/ui/InteractiveControls";
 import type { CategoryTab, Instrument } from "@/types";
@@ -26,7 +30,7 @@ const REFILL_STEP = 4;
 
 // Pixel-aligned CSS Grid with leading selection checkbox column + sequence + 3 elastic columns + utility columns
 const TABLE_GRID_COLS =
-  "grid-cols-[48px_46px_minmax(144px,22fr)_minmax(110px,16fr)_minmax(122px,18fr)_124px_106px_120px_130px_108px]";
+  "grid-cols-[48px_46px_minmax(152px,22fr)_minmax(124px,16fr)_minmax(122px,18fr)_138px_122px_120px_130px_108px]";
 
 interface WindowRange {
   start: number;
@@ -397,6 +401,8 @@ interface VirtualInstrumentTableProps {
   /** Enable virtualized rendering when item count exceeds virtualizeThreshold */
   virtualize?: boolean;
   virtualizeThreshold?: number;
+  headerFilterContext?: TableHeaderFilterContext;
+  onResetFilters?: () => void;
   onToggleSelect: (id: number, shiftKey: boolean) => void;
   onToggleSelectAllVisible: () => void;
   onView: (inst: Instrument) => void;
@@ -428,6 +434,8 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
   rowOffset = 0,
   virtualize = true,
   virtualizeThreshold = DEFAULT_VIRTUALIZE_THRESHOLD,
+  headerFilterContext,
+  onResetFilters,
   onToggleSelect,
   onToggleSelectAllVisible,
   onView,
@@ -613,12 +621,16 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
     <div
       ref={containerRef}
       onScroll={shouldVirtualize ? handleScroll : undefined}
-      className="min-h-0 flex-1 overflow-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable]"
+      className="flex min-h-0 flex-1 flex-col overflow-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable]"
     >
       <div
         role="table"
         aria-rowcount={total}
-        className={cn("w-full min-w-[1050px] text-left", hasSelection && "pb-16")}
+        className={cn(
+          "w-full min-w-[1110px] text-left",
+          total === 0 && "flex flex-1 flex-col",
+          hasSelection && "pb-16"
+        )}
       >
         {/* Solid opaque sticky header — eliminates per-frame WKWebView backdrop-filter readback */}
         <div
@@ -648,33 +660,110 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
             <div role="columnheader" className="py-2.5 px-1.5 font-mono">
               #
             </div>
-            <div role="columnheader" className="py-2.5 px-3">
-              {t("设备与使用部门", "Equipment & Dept")}
+            <div role="columnheader" className="flex items-center py-1.5 px-3">
+              {headerFilterContext ? (
+                <TableColumnFilter
+                  column="equipment"
+                  label={t("设备与使用部门", "Equipment & Dept")}
+                  width={276}
+                  ctx={headerFilterContext}
+                />
+              ) : (
+                t("设备与使用部门", "Equipment & Dept")
+              )}
             </div>
-            <div role="columnheader" className="py-2.5 px-3">
-              {t("编号 / 型号规格", "Serial / Spec")}
+            <div role="columnheader" className="flex items-center py-1.5 px-3">
+              {headerFilterContext ? (
+                <TableColumnFilter
+                  column="serial"
+                  label={t("编号 / 型号规格", "Serial / Spec")}
+                  width={276}
+                  ctx={headerFilterContext}
+                />
+              ) : (
+                t("编号 / 型号规格", "Serial / Spec")
+              )}
             </div>
-            <div role="columnheader" className="py-2.5 px-3">
-              {t("存放位置", "Location")}
+            <div role="columnheader" className="flex items-center py-1.5 px-3">
+              {headerFilterContext ? (
+                <TableColumnFilter
+                  column="location"
+                  label={t("存放位置", "Location")}
+                  width={276}
+                  ctx={headerFilterContext}
+                />
+              ) : (
+                t("存放位置", "Location")
+              )}
             </div>
-            <div role="columnheader" className="py-2.5 px-3">
-              {t("上次校验 / 周期", "Last Cal / Cycle")}
+            <div role="columnheader" className="flex items-center py-1.5 px-3">
+              {headerFilterContext ? (
+                <TableColumnFilter
+                  column="lastCal"
+                  label={t("上次校验 / 周期", "Last Cal / Cycle")}
+                  width={304}
+                  ctx={headerFilterContext}
+                />
+              ) : (
+                t("上次校验 / 周期", "Last Cal / Cycle")
+              )}
             </div>
-            <div role="columnheader" className="flex items-center gap-1.5 py-2.5 px-3">
-              {t("下次校验", "Next Cal")}
-              <InfoTip
-                placement="bottom"
-                content={t(
-                  "下次校验日期自动按「上次校验 + 周期(月) - 1天」计算",
-                  "Next calibration date is calculated as: Last Cal Date + Cycle (months) − 1 day"
-                )}
-              />
+            <div role="columnheader" className="flex items-center py-1.5 px-3">
+              {headerFilterContext ? (
+                <TableColumnFilter
+                  column="nextCal"
+                  label={t("下次校验", "Next Cal")}
+                  align="right"
+                  width={304}
+                  ctx={headerFilterContext}
+                  trailing={
+                    <InfoTip
+                      placement="bottom"
+                      content={t(
+                        "下次校验日期自动按「上次校验 + 周期(月) - 1天」计算",
+                        "Next calibration date is calculated as: Last Cal Date + Cycle (months) − 1 day"
+                      )}
+                    />
+                  }
+                />
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  {t("下次校验", "Next Cal")}
+                  <InfoTip
+                    placement="bottom"
+                    content={t(
+                      "下次校验日期自动按「上次校验 + 周期(月) - 1天」计算",
+                      "Next calibration date is calculated as: Last Cal Date + Cycle (months) − 1 day"
+                    )}
+                  />
+                </span>
+              )}
             </div>
-            <div role="columnheader" className="py-2.5 px-3">
-              {t("效期状态", "Status")}
+            <div role="columnheader" className="flex items-center py-1.5 px-3">
+              {headerFilterContext ? (
+                <TableColumnFilter
+                  column="status"
+                  label={t("效期状态", "Status")}
+                  align="right"
+                  width={224}
+                  ctx={headerFilterContext}
+                />
+              ) : (
+                t("效期状态", "Status")
+              )}
             </div>
-            <div role="columnheader" className="py-2.5 px-3">
-              {t("校验报告", "Reports")}
+            <div role="columnheader" className="flex items-center py-1.5 px-3">
+              {headerFilterContext ? (
+                <TableColumnFilter
+                  column="report"
+                  label={t("校验报告", "Reports")}
+                  align="right"
+                  width={224}
+                  ctx={headerFilterContext}
+                />
+              ) : (
+                t("校验报告", "Reports")
+              )}
             </div>
             <div role="columnheader" className="py-2.5 pl-3 pr-7 text-right">
               {t("操作", "Actions")}
@@ -683,35 +772,58 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
         </div>
 
         {/* Body: GPU translate3d positioning in virtual mode, zero-overhead native flow in paged mode */}
-        <div
-          role="rowgroup"
-          className={shouldVirtualize ? "relative" : undefined}
-          style={shouldVirtualize ? { height: totalHeight } : undefined}
-        >
-          {visibleSlice.map((inst, offset) => {
-            const idx = startIdx + offset;
-            return (
-              <InstrumentRow
-                key={inst.id}
-                inst={inst}
-                rowIndex={idx}
-                rowNumber={rowOffset + idx + 1}
-                virtualized={shouldVirtualize}
-                statusInfo={statusById.get(inst.id) ?? FALLBACK_STATUS}
-                showCategoryBadge={showCategoryBadge}
-                isAdmin={isAdmin}
-                isActive={activeInstrumentId === inst.id}
-                isSelected={selectedIds.has(inst.id)}
-                onToggleSelect={onToggleSelect}
-                onView={onView}
-                onEdit={onEdit}
-                onDelete={onDelete}
-                onOpenReport={onOpenReport}
-                onOpenPhoto={onOpenPhoto}
-              />
-            );
-          })}
-        </div>
+        {total === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
+            <p className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
+              {t("没有找到匹配的设备记录", "No matching equipment records")}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              {t(
+                "请尝试调整搜索关键词或表头筛选条件",
+                "Try adjusting your search query or active column filters"
+              )}
+            </p>
+            {onResetFilters && (
+              <button
+                type="button"
+                onClick={onResetFilters}
+                className="btn-tactile mt-1 rounded-full bg-zinc-100 px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:text-zinc-100 dark:hover:bg-white/[0.14]"
+              >
+                {t("重置筛选", "Reset Filters")}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div
+            role="rowgroup"
+            className={shouldVirtualize ? "relative" : undefined}
+            style={shouldVirtualize ? { height: totalHeight } : undefined}
+          >
+            {visibleSlice.map((inst, offset) => {
+              const idx = startIdx + offset;
+              return (
+                <InstrumentRow
+                  key={inst.id}
+                  inst={inst}
+                  rowIndex={idx}
+                  rowNumber={rowOffset + idx + 1}
+                  virtualized={shouldVirtualize}
+                  statusInfo={statusById.get(inst.id) ?? FALLBACK_STATUS}
+                  showCategoryBadge={showCategoryBadge}
+                  isAdmin={isAdmin}
+                  isActive={activeInstrumentId === inst.id}
+                  isSelected={selectedIds.has(inst.id)}
+                  onToggleSelect={onToggleSelect}
+                  onView={onView}
+                  onEdit={onEdit}
+                  onDelete={onDelete}
+                  onOpenReport={onOpenReport}
+                  onOpenPhoto={onOpenPhoto}
+                />
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

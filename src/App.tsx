@@ -62,6 +62,13 @@ import { OnboardingSetup, type OnboardingIntroStyle } from "@/components/Onboard
 import { RecoveryCodesModal } from "@/components/RecoveryCodesModal";
 import { UpdateTitleBarPopover } from "@/components/UpdateTitleBarPopover";
 import { VirtualInstrumentTable } from "@/components/VirtualInstrumentTable";
+import type { TableHeaderFilterContext } from "@/components/TableColumnFilter";
+import {
+  DEFAULT_TABLE_COLUMN_FILTERS,
+  hasActiveTableColumnFilters,
+  matchesInstrumentFilters,
+  sortInstruments,
+} from "@/lib/tableFilters";
 import { BatchActionBar } from "@/components/BatchActionBar";
 import { BatchEditModal } from "@/components/BatchEditModal";
 import {
@@ -157,6 +164,7 @@ import type {
   AppSettings,
   AppearancePreferencesInput,
   AuthStatus,
+  CalibrationStatus,
   CategoryTab,
   ExpiryFilter,
   Instrument,
@@ -168,6 +176,7 @@ import type {
   SyncConfigView,
   SyncProgressEvent,
   SyncStatusResult,
+  TableColumnFilters,
   UiLanguage,
   UiScaleMode,
   UpdateCheckResult,
@@ -551,8 +560,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<CategoryTab>("gauge");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [expiryFilter, setExpiryFilter] = useState<ExpiryFilter>("all");
-  const [deptFilter, setDeptFilter] = useState("all");
   const [calTypeFilter, setCalTypeFilter] = useState("all");
+  const [columnFilters, setColumnFilters] = useState<TableColumnFilters>(
+    DEFAULT_TABLE_COLUMN_FILTERS
+  );
   const [sortMode, setSortMode] = useState<SortMode>("seq");
   const [searchQuery, setSearchQuery] = useState("");
   const [pageSize, setPageSize] = useState<PageSizeOption>(() =>
@@ -1691,64 +1702,26 @@ export default function App() {
 
   // Filtered and sorted rows (O(1) precomputed status & search haystack lookup)
   const filteredInstruments = useMemo(() => {
-    const q = deferredSearchQuery.trim().toLowerCase();
-    const list = categoryScoped.filter((inst) => {
-      const st = statusById.get(inst.id);
-      const status = st?.status ?? "exempt";
-      const daysRemaining = st?.daysRemaining ?? null;
-
-      if (statusFilter !== "all" && status !== statusFilter) return false;
-
-      if (expiryFilter === "expired") {
-        if (status !== "expired") return false;
-      } else if (typeof expiryFilter === "number") {
-        if (
-          daysRemaining === null ||
-          daysRemaining < 0 ||
-          daysRemaining > expiryFilter
-        ) {
-          return false;
-        }
-      }
-
-      if (deptFilter !== "all") {
-        if (deptFilter === "__empty__" && inst.department.trim() !== "") return false;
-        if (deptFilter !== "__empty__" && inst.department.trim() !== deptFilter)
-          return false;
-      }
-
-      if (calTypeFilter !== "all" && inst.calibrationType !== calTypeFilter) {
-        return false;
-      }
-
-      if (q) {
-        const hay = searchIndexById.get(inst.id) || "";
-        if (!hay.includes(q)) return false;
-      }
-
-      return true;
-    });
-
-    if (sortMode === "expiry") {
-      return [...list].sort((a, b) => {
-        const da = statusById.get(a.id)?.daysRemaining ?? Number.MAX_SAFE_INTEGER;
-        const db = statusById.get(b.id)?.daysRemaining ?? Number.MAX_SAFE_INTEGER;
-        return da - db;
-      });
-    }
-    if (sortMode === "name") {
-      return [...list].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-    }
-    return list;
+    const combined = {
+      statusFilter,
+      expiryFilter,
+      calTypeFilter,
+      searchQuery: deferredSearchQuery,
+      columnFilters,
+    };
+    const list = categoryScoped.filter((inst) =>
+      matchesInstrumentFilters(inst, statusById, searchIndexById, combined)
+    );
+    return sortInstruments(list, sortMode, statusById);
   }, [
     categoryScoped,
     statusById,
     searchIndexById,
     statusFilter,
     expiryFilter,
-    deptFilter,
     calTypeFilter,
     deferredSearchQuery,
+    columnFilters,
     sortMode,
   ]);
 
@@ -1761,8 +1734,8 @@ export default function App() {
     activeTab,
     statusFilter,
     expiryFilter,
-    deptFilter,
     calTypeFilter,
+    columnFilters,
     sortMode,
     deferredSearchQuery,
   ]);
@@ -1987,8 +1960,8 @@ export default function App() {
     setActiveTab("gauge");
     setStatusFilter("all");
     setExpiryFilter("all");
-    setDeptFilter("all");
     setCalTypeFilter("all");
+    setColumnFilters(DEFAULT_TABLE_COLUMN_FILTERS);
     setSearchQuery("");
     setSortMode("seq");
     setPageSize(DEFAULT_PAGE_SIZE);
@@ -2257,32 +2230,81 @@ export default function App() {
     setSettingsModalOpen(true);
   };
 
-  const handleSelectStatusFilter = (next: StatusFilter) => {
+  const handleSelectStatusFilter = useCallback((next: StatusFilter) => {
     setStatusFilter(next);
+    setColumnFilters((prev) => ({
+      ...prev,
+      statuses: next === "all" ? [] : [next],
+    }));
     if (next === "expired") {
       setExpiryFilter("expired");
     } else {
       setExpiryFilter("all");
     }
-  };
+  }, []);
 
-  const handleSelectExpiryFilter = (next: ExpiryFilter) => {
-    setExpiryFilter(next);
-    if (next === "expired") {
-      setStatusFilter("expired");
-    } else if (typeof next === "number") {
-      setStatusFilter("all");
-    } else if (statusFilter === "expired") {
-      setStatusFilter("all");
-    }
-  };
+  const handleToggleStatusMulti = useCallback((target: CalibrationStatus) => {
+    setColumnFilters((prev) => {
+      const current =
+        prev.statuses.length > 0
+          ? prev.statuses
+          : statusFilter !== "all"
+            ? [statusFilter]
+            : [];
+      const next = current.includes(target)
+        ? current.filter((s) => s !== target)
+        : [...current, target];
+
+      if (next.length === 0) {
+        setStatusFilter("all");
+        setExpiryFilter((ef) => (ef === "expired" ? "all" : ef));
+      } else if (next.length === 1) {
+        setStatusFilter(next[0]);
+        setExpiryFilter(next[0] === "expired" ? "expired" : "all");
+      } else {
+        setStatusFilter("all");
+        setExpiryFilter((ef) => (ef === "expired" ? "all" : ef));
+      }
+      return { ...prev, statuses: next };
+    });
+  }, [statusFilter]);
+
+  const handleSelectExpiryFilter = useCallback(
+    (next: ExpiryFilter) => {
+      setExpiryFilter(next);
+      if (next === "expired") {
+        setStatusFilter("expired");
+        setColumnFilters((prev) => ({ ...prev, statuses: ["expired"] }));
+      } else if (typeof next === "number") {
+        setStatusFilter("all");
+        setColumnFilters((prev) =>
+          prev.statuses.length > 0 ? { ...prev, statuses: [] } : prev
+        );
+      } else if (statusFilter === "expired") {
+        setStatusFilter("all");
+        setColumnFilters((prev) =>
+          prev.statuses.length === 1 && prev.statuses[0] === "expired"
+            ? { ...prev, statuses: [] }
+            : prev
+        );
+      }
+    },
+    [statusFilter]
+  );
+
+  const handleUpdateColumnFilters = useCallback(
+    (patch: Partial<TableColumnFilters>) => {
+      setColumnFilters((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
 
   const handleApplyFilterFromAlertModal = (next: ExpiryFilter) => {
     setActiveWorkspace("ledger");
     setWorkbenchImmersive(false);
     setActiveTab("all");
-    setDeptFilter("all");
     setCalTypeFilter("all");
+    setColumnFilters(DEFAULT_TABLE_COLUMN_FILTERS);
     setSearchQuery("");
     handleSelectExpiryFilter(next);
     setSortMode("expiry");
@@ -2507,21 +2529,78 @@ export default function App() {
           ? "bg-emerald-500"
           : "bg-zinc-400";
 
-  const resetAllFilters = () => {
+  const resetAllFilters = useCallback(() => {
     setStatusFilter("all");
     setExpiryFilter("all");
-    setDeptFilter("all");
     setCalTypeFilter("all");
+    setColumnFilters(DEFAULT_TABLE_COLUMN_FILTERS);
     setSearchQuery("");
-  };
+  }, []);
 
   const compactToolbar = settings.compactToolbar !== false;
   const hasActiveFilters =
     statusFilter !== "all" ||
     expiryFilter !== "all" ||
-    deptFilter !== "all" ||
     calTypeFilter !== "all" ||
-    searchQuery.trim() !== "";
+    searchQuery.trim() !== "" ||
+    hasActiveTableColumnFilters(columnFilters);
+
+  const tableHeaderFilterContext = useMemo<TableHeaderFilterContext>(
+    () => ({
+      categoryScoped,
+      statusById,
+      searchIndexById,
+      departmentOptions,
+      descThresholds,
+      statusFilter,
+      expiryFilter,
+      calTypeFilter,
+      searchQuery: deferredSearchQuery,
+      columnFilters,
+      onSelectStatusFilter: handleSelectStatusFilter,
+      onToggleStatusMulti: handleToggleStatusMulti,
+      onSelectExpiryFilter: handleSelectExpiryFilter,
+      onCalTypeFilterChange: setCalTypeFilter,
+      onUpdateColumnFilters: handleUpdateColumnFilters,
+    }),
+    [
+      categoryScoped,
+      statusById,
+      searchIndexById,
+      departmentOptions,
+      descThresholds,
+      statusFilter,
+      expiryFilter,
+      calTypeFilter,
+      deferredSearchQuery,
+      columnFilters,
+      handleSelectStatusFilter,
+      handleToggleStatusMulti,
+      handleSelectExpiryFilter,
+      handleUpdateColumnFilters,
+    ]
+  );
+
+  const columnFiltersResetKey = useMemo(
+    () =>
+      [
+        columnFilters.names.join(","),
+        columnFilters.departments.join(","),
+        columnFilters.serialNos.join(","),
+        columnFilters.modelSpecs.join(","),
+        columnFilters.locations.join(","),
+        columnFilters.photoFilter,
+        columnFilters.cycles.join(","),
+        columnFilters.lastCalFrom,
+        columnFilters.lastCalTo,
+        columnFilters.nextCalPresence,
+        columnFilters.nextCalFrom,
+        columnFilters.nextCalTo,
+        columnFilters.statuses.join(","),
+        columnFilters.reportFilter,
+      ].join("|"),
+    [columnFilters]
+  );
 
   const activeHeading =
     activeTab === "gauge"
@@ -3000,7 +3079,15 @@ export default function App() {
                                   setActiveWorkspace("ledger");
                                   setWorkbenchImmersive(false);
                                   setActiveTab(item.id);
-                                  setDeptFilter("all");
+                                  setColumnFilters((prev) => ({
+                                    ...prev,
+                                    names: [],
+                                    departments: [],
+                                    serialNos: [],
+                                    modelSpecs: [],
+                                    locations: [],
+                                    cycles: [],
+                                  }));
                                 }}
                                 aria-label={item.label}
                                 className={cn(
@@ -3750,12 +3837,34 @@ export default function App() {
                     className="h-[34px] min-w-[10.5rem] max-w-sm flex-1 bg-[#fafafa] hover:bg-white focus-within:bg-white shadow-none dark:bg-white/[0.04] dark:focus-within:bg-white/[0.06]"
                   />
 
-                  {/* Pill Department Select */}
+                  {/* Pill Department Select (synced with multi-select column filter) */}
                   <PrecisionSelect
                     pill
-                    value={deptFilter}
-                    onChange={setDeptFilter}
+                    value={
+                      columnFilters.departments.length === 0
+                        ? "all"
+                        : columnFilters.departments.length === 1
+                          ? columnFilters.departments[0]
+                          : "__multi__"
+                    }
+                    onChange={(val) => {
+                      if (val === "__multi__") return;
+                      handleUpdateColumnFilters({
+                        departments: val === "all" ? [] : [val],
+                      });
+                    }}
                     options={[
+                      ...(columnFilters.departments.length > 1
+                        ? [
+                            {
+                              value: "__multi__",
+                              label: t(
+                                `已选 ${columnFilters.departments.length} 个部门`,
+                                `${columnFilters.departments.length} Depts`
+                              ),
+                            },
+                          ]
+                        : []),
                       { value: "all", label: t("全部部门", "All Depts") },
                       ...departmentOptions.map((d) => ({ value: d, label: d })),
                       { value: "__empty__", label: t("未填部门", "Unassigned") },
@@ -3773,6 +3882,7 @@ export default function App() {
                       { value: "seq", label: t("默认序号", "Default Order") },
                       { value: "expiry", label: t("到期日优先", "Due Soonest") },
                       { value: "name", label: t("名称排序", "By Name") },
+                      { value: "serial", label: t("编号排序", "By Serial No.") },
                     ]}
                     className="h-[34px] min-w-[8.75rem] bg-[#fafafa] shadow-none dark:bg-white/[0.04]"
                   />
@@ -4058,22 +4168,6 @@ export default function App() {
                   </div>
                 </div>
               </div>
-            ) : deferredFilteredInstruments.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center gap-2.5 p-8 text-center">
-                <p className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
-                  {t("没有找到匹配的设备记录", "No matching equipment records")}
-                </p>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {t("请尝试调整搜索关键词或筛选条件", "Try adjusting your search query or active filters")}
-                </p>
-                <button
-                  type="button"
-                  onClick={resetAllFilters}
-                  className="btn-tactile mt-1 px-3.5 py-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-xs font-medium text-zinc-800 dark:text-zinc-100 transition-colors"
-                >
-                  {t("重置筛选", "Reset Filters")}
-                </button>
-              </div>
             ) : (
               <VirtualInstrumentTable
                 items={pagedInstruments}
@@ -4093,7 +4187,9 @@ export default function App() {
                 pageSize={pageSize}
                 virtualize={isShowAll || pagedInstruments.length > 120}
                 virtualizeThreshold={virtualizeThreshold}
-                resetScrollKey={`${activeTab}|${statusFilter}|${expiryFilter}|${deptFilter}|${calTypeFilter}|${sortMode}|${deferredSearchQuery}`}
+                headerFilterContext={tableHeaderFilterContext}
+                onResetFilters={hasActiveFilters ? resetAllFilters : undefined}
+                resetScrollKey={`${activeTab}|${statusFilter}|${expiryFilter}|${calTypeFilter}|${columnFiltersResetKey}|${sortMode}|${deferredSearchQuery}`}
                 onToggleSelect={handleToggleSelect}
                 onToggleSelectAllVisible={handleToggleSelectAllVisible}
                 onView={openViewDrawer}
@@ -4203,7 +4299,15 @@ export default function App() {
           setActiveWorkspace("ledger");
           setWorkbenchImmersive(false);
           setActiveTab(tab);
-          setDeptFilter("all");
+          setColumnFilters((prev) => ({
+            ...prev,
+            names: [],
+            departments: [],
+            serialNos: [],
+            modelSpecs: [],
+            locations: [],
+            cycles: [],
+          }));
         }}
         onFilterStatus={(st) => {
           setActiveWorkspace("ledger");

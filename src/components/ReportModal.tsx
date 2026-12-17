@@ -27,6 +27,7 @@ import { InfoTip } from "@/components/InfoTip";
 import { SPRING_SNAPPY, TAP_SCALE } from "@/lib/motion";
 import { Collapsible, ModalShell } from "@/components/ui/MotionPrimitives";
 import { PrecisionCheckbox } from "@/components/ui/FormControls";
+import { DatePickerField } from "@/components/ui/DateRangeCalendar";
 import {
   ActionStatusButton,
   CopyButton,
@@ -448,11 +449,11 @@ export const ReportModal: React.FC<ReportModalProps> = ({
                         <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                           校验日期
                         </label>
-                        <input
-                          type="date"
+                        <DatePickerField
+                          size="sm"
                           value={calDate}
-                          onChange={(e) => setCalDate(e.target.value)}
-                          className="precision-field w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] text-zinc-900 dark:text-zinc-100"
+                          onChange={setCalDate}
+                          placeholder="选择校验日期"
                         />
                       </div>
                       <div>

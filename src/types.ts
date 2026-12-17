@@ -4,7 +4,27 @@ export type CalibrationType = "internal" | "external" | "exempt";
 export type CalibrationStatus = "valid" | "warning" | "expired" | "exempt";
 export type StatusFilter = "all" | "valid" | "warning" | "expired" | "exempt";
 export type ExpiryFilter = "all" | "expired" | number;
-export type SortMode = "seq" | "expiry" | "name";
+export type SortMode = "seq" | "expiry" | "name" | "serial";
+export type ReportFilter = "all" | "has" | "none";
+export type PhotoFilter = "all" | "has_photo" | "no_photo";
+export type NextCalPresenceFilter = "all" | "has_date" | "no_date";
+
+export interface TableColumnFilters {
+  names: string[];
+  departments: string[];
+  serialNos: string[];
+  modelSpecs: string[];
+  locations: string[];
+  photoFilter: PhotoFilter;
+  cycles: string[];
+  lastCalFrom: string;
+  lastCalTo: string;
+  nextCalPresence: NextCalPresenceFilter;
+  nextCalFrom: string;
+  nextCalTo: string;
+  statuses: CalibrationStatus[];
+  reportFilter: ReportFilter;
+}
 export type AlertPopupFrequency = "every_open" | "daily" | "interval";
 export type CloseBehavior = "ask" | "minimize_to_tray" | "exit";
 export type UiLanguage = "system" | "zh-CN" | "en";

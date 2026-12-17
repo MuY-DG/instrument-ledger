@@ -10,6 +10,13 @@ export {
 } from './glass-action-button'
 export { GlassCard, type GlassCardProps } from './glass-card'
 export { GlassBadge, type GlassBadgeProps } from './glass-badge'
+export { GlassLens, type GlassLensProps } from './glass-lens'
+export {
+  GlassTabs,
+  type GlassTabOption,
+  type GlassTabsProps,
+  type GlassTabsSize,
+} from './glass-tabs'
 export {
   GlassPopover,
   GlassPopoverTrigger,

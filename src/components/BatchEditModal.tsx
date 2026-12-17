@@ -18,6 +18,7 @@ import {
   PrecisionCheckbox,
   PrecisionSelect,
 } from "@/components/ui/FormControls";
+import { DatePickerField } from "@/components/ui/DateRangeCalendar";
 import {
   ActionStatusButton,
   NumberStepper,
@@ -270,7 +271,7 @@ export const BatchEditModal: React.FC<BatchEditModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setLastCalDate(getTodayStr())}
-                      className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                      className="rounded px-1.5 py-0.5 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
                     >
                       设为今日
                     </button>
@@ -278,11 +279,10 @@ export const BatchEditModal: React.FC<BatchEditModalProps> = ({
                 </div>
                 {editLastCalDate && (
                   <div className="pl-6 space-y-1.5">
-                    <input
-                      type="date"
+                    <DatePickerField
                       value={lastCalDate}
-                      onChange={(e) => setLastCalDate(e.target.value)}
-                      className={cn(INPUT_CLS, "font-mono")}
+                      onChange={setLastCalDate}
+                      placeholder="选择上次校验日期"
                     />
                     <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                       保存后将自动按每台设备的校验周期重算「下次校验日期」
