@@ -90,7 +90,9 @@ export interface PageVectorAnalysis {
   width: number;
   height: number;
   textItemCount: number;
-  /** True when the page contains meaningful selectable vector text (vs scanned / outlined PDF) */
+  /** Number of native PDF text spans containing at least one digit */
+  digitTextItemCount?: number;
+  /** True when the page contains meaningful selectable numeric vector text (vs scanned / SHX outlined PDF) */
   isVectorPage: boolean;
   allCandidates: VectorDimensionCandidate[];
   autoCandidates: VectorDimensionCandidate[];
@@ -538,8 +540,9 @@ export function buildVectorDimensionCandidates(
       if (used.has(nextIdx) || next.orientation !== first.orientation) continue;
       const maxH = Math.max(cur.fontHeight, next.fontHeight);
       const minH = Math.min(cur.fontHeight, next.fontHeight);
-      // Do not inline-merge stacked sub/superscript tolerances here (handled in step 3)
+      // Do not inline-merge stacked sub/superscript tolerances or mismatched-scale spans
       if (minH < maxH * 0.72 && isSignedToleranceToken(next.str)) continue;
+      if (minH < maxH * 0.62) continue;
       const [nu, nv] = projectUV(next.ox, next.oy, first.ux, first.uy, first.vx, first.vy);
       const dv = Math.abs(nv - curV0);
       const gap = nu - tailU;
@@ -964,10 +967,10 @@ function detectNonDimensionZones(
   const titleAnchors = spans.filter((s) => {
     const trimmed = s.str.trim();
     if (trimmed.length > 18) return false;
-    if (s.bbox.x < pageWidth * 0.38 || s.bbox.y < pageHeight * 0.66) return false;
-    return /^(?:未注公差|未注尺寸|零件名称|零件图号|第一视角投影|所有尺寸为公制|材料\/|表面处理|设计\/|制图\/|审核\/|批准\/|图幅\/|比例\/|版本\/|页码)/.test(
+    if (s.bbox.x < pageWidth * 0.36 || s.bbox.y < pageHeight * 0.66) return false;
+    return /^(?:未注公差|未注尺寸|未标尺寸|金属件公差|塑胶件公差|零件名称|零件图号|第一视角投影|所有尺寸为公制|材料\/|表面处理|设计\/|制图\/|审核\/|批准\/|图幅\/|比例\/|版本\/|页码)/.test(
       trimmed,
-    );
+    ) || /(?:\d+\s*[≤<]\s*d?\s*[≤<]?\s*\d+|(?:^|[^0-9])d\s*<\s*\d+)/i.test(trimmed);
   });
   if (titleAnchors.length >= 2) {
     let minX = pageWidth;
@@ -978,7 +981,7 @@ function detectNonDimensionZones(
     }
     // Keep top padding tight (4pt) so dimensions sitting directly above the title block (e.g. 1087.05) stay captured.
     const left = Math.max(pageWidth * 0.36, minX - 28);
-    const top = Math.max(pageHeight * 0.65, minY - 4);
+    const top = Math.max(pageHeight * 0.65, minY - 6);
     zones.push({
       x: left,
       y: top,
@@ -1020,7 +1023,14 @@ function detectNonDimensionZones(
   }
 
   // 3. Multi-line technical / test requirement prose paragraphs (tightly bounded horizontally to prose width)
-  const noteAnchors = spans.filter((s) => /技术要求|测试要求/.test(s.str));
+  const noteAnchors = spans.filter(
+    (s) =>
+      /技术要求|测试要求/.test(s.str) ||
+      (s.bbox.x < pageWidth * 0.25 &&
+        s.bbox.y > pageHeight * 0.45 &&
+        s.bbox.y < pageHeight * 0.88 &&
+        /^(?:要求[：:]?|测试[：:]?|术)$/.test(s.str.trim())),
+  );
   for (const anchor of noteAnchors) {
     const colLeft = Math.max(0, anchor.bbox.x - 18);
     const colMaxRight = Math.min(pageWidth, anchor.bbox.x + pageWidth * 0.36);
@@ -1028,11 +1038,31 @@ function detectNonDimensionZones(
       (s) =>
         s.bbox.x >= colLeft &&
         s.bbox.x <= colMaxRight &&
-        s.bbox.y >= anchor.bbox.y - 6 &&
+        s.bbox.y >= anchor.bbox.y - 8 &&
         /[\u4e00-\u9fa5]{5,}/.test(s.str),
     );
     if (prose.length >= 3) {
       zones.push(expandRect(unionRects([anchor.bbox, ...prose.map((p) => p.bbox)]), 6));
+      continue;
+    }
+    // Fragmented SHX / OCR prose fallback (e.g. mixed SHX strokes + TrueType fallback glyphs split across short spans)
+    if (anchor.bbox.x < pageWidth * 0.25 && anchor.bbox.y > pageHeight * 0.45) {
+      const fragProse = spans.filter(
+        (s) =>
+          s.bbox.x >= Math.max(0, colLeft - 14) &&
+          s.bbox.x <= Math.min(pageWidth * 0.4, colMaxRight) &&
+          s.bbox.y >= anchor.bbox.y - 10 &&
+          /[\u4e00-\u9fa5]{2,}/.test(s.str),
+      );
+      if (fragProse.length >= 8) {
+        const union = unionRects([anchor.bbox, ...fragProse.map((p) => p.bbox)]);
+        zones.push({
+          x: Math.max(0, union.x - 16),
+          y: Math.max(pageHeight * 0.42, union.y - 12),
+          width: Math.min(pageWidth * 0.42, union.width + 28),
+          height: pageHeight - Math.max(pageHeight * 0.42, union.y - 12),
+        });
+      }
     }
   }
 
@@ -1132,13 +1162,17 @@ export async function analyzePdfPageVector(
     options,
   );
   const autoCandidates = allCandidates.filter((c) => !c.excludedFromAuto);
+  const digitTextItemCount = spans.filter((s) => /\d/.test(normalizeAsciiDigits(s.str))).length;
 
   return {
     pageNumber,
     width: viewport.width,
     height: viewport.height,
     textItemCount: spans.length,
-    isVectorPage: spans.length >= 3,
+    digitTextItemCount,
+    // Guard against AutoCAD SHX / semi-outlined PDFs that contain scattered TrueType CJK
+    // fallback glyphs while all digits/dimensions are stroked vector paths (digitTextItemCount === 0).
+    isVectorPage: spans.length >= 3 && (digitTextItemCount >= 2 || allCandidates.length > 0),
     allCandidates,
     autoCandidates,
   };

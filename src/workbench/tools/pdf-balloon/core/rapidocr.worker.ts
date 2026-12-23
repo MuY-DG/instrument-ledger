@@ -2,10 +2,20 @@ import * as ort from 'onnxruntime-web/wasm';
 import {
   parsePpOcrDictionary,
   recognizeImageBoxes,
+  recognizeLineRgba,
   recognizeRegionCrop,
   type RapidOcrSessions,
 } from './rapidocr-core';
+import type { Rect } from '../types';
 import type { OcrTextBox } from './ocr-provider';
+
+export interface RapidOcrLineInput {
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+  bbox: Rect;
+  angleDeg: 0 | 270;
+}
 
 export type RapidOcrWorkerRequest =
   | {
@@ -34,6 +44,12 @@ export type RapidOcrWorkerRequest =
       height: number;
       rgba: Uint8ClampedArray;
       maxSideLen?: number;
+    }
+  | {
+      id: number;
+      action: 'rec-lines';
+      modelId: string;
+      lines: RapidOcrLineInput[];
     };
 
 export type RapidOcrWorkerResponse =
@@ -144,6 +160,24 @@ self.onmessage = async (event: MessageEvent<RapidOcrWorkerRequest>) => {
         { data: req.rgba, width: req.width, height: req.height },
         { maxSideLen: req.maxSideLen ?? 960, minConfidence: 0.45 },
       );
+      self.postMessage({ id: req.id, ok: true, boxes } satisfies RapidOcrWorkerResponse);
+      return;
+    }
+    if (req.action === 'rec-lines') {
+      const boxes: OcrTextBox[] = [];
+      for (const line of req.lines) {
+        const res = await recognizeLineRgba(sessions, {
+          data: line.rgba,
+          width: line.width,
+          height: line.height,
+        });
+        boxes.push({
+          text: res.text,
+          bbox: line.bbox,
+          confidence: res.confidence,
+          angleDeg: line.angleDeg,
+        });
+      }
       self.postMessage({ id: req.id, ok: true, boxes } satisfies RapidOcrWorkerResponse);
     }
   } catch (error) {

@@ -3,12 +3,23 @@ import type { PdfSession, Rect, ToleranceStandard } from '../types';
 import type { OcrTextBox } from './ocr-provider';
 import { DEFAULT_OCR_MODEL_ID, loadOcrModelAssets } from './ocr-models';
 import { deduplicateOcrBoxes } from './rapidocr-core';
-import type { RapidOcrWorkerRequest, RapidOcrWorkerResponse } from './rapidocr.worker';
+import type {
+  RapidOcrLineInput,
+  RapidOcrWorkerRequest,
+  RapidOcrWorkerResponse,
+} from './rapidocr.worker';
 import {
   buildVectorDimensionCandidates,
   ocrBoxesToTextSpans,
   type PageVectorAnalysis,
 } from './vector-extract';
+import {
+  extractVectorStrokeSummary,
+  mergeHorizontalScaleRatioWithGlyphs,
+  postProcessVectorStrokeRec,
+  rasterizeWordRunUpright,
+  type VectorStrokePageSummary,
+} from './vector-strokes';
 
 function getOcrWasmUrl(): string {
   const pathStr = typeof __OCR_RESOURCE_PATH__ !== 'undefined' ? __OCR_RESOURCE_PATH__ : 'ocr/ppocr-v4';
@@ -138,6 +149,130 @@ async function callOcrInference(
   return postWorkerRequest({ id, ...payload, rgba: copy }, [copy.buffer], signal);
 }
 
+async function callOcrRecLines(
+  modelId: string,
+  lines: RapidOcrLineInput[],
+  signal?: AbortSignal,
+): Promise<OcrTextBox[]> {
+  if (!lines.length) return [];
+  await ensureWorkerModelLoaded(modelId, signal);
+  const copies: RapidOcrLineInput[] = [];
+  const transfers: Transferable[] = [];
+  for (const line of lines) {
+    const copy = new Uint8ClampedArray(line.rgba);
+    copies.push({ ...line, rgba: copy });
+    transfers.push(copy.buffer);
+  }
+  const id = ++reqCounter;
+  return postWorkerRequest(
+    { id, action: 'rec-lines', modelId, lines: copies },
+    transfers,
+    signal,
+  );
+}
+
+function multiplyViewportMatrix(m: readonly number[], n: readonly number[]): number[] {
+  return [
+    m[0] * n[0] + m[2] * n[1],
+    m[1] * n[0] + m[3] * n[1],
+    m[0] * n[2] + m[2] * n[3],
+    m[1] * n[2] + m[3] * n[3],
+    m[0] * n[4] + m[2] * n[5] + m[4],
+    m[1] * n[4] + m[3] * n[5] + m[5],
+  ];
+}
+
+/**
+ * Extracts non-empty native PDF text items as OcrTextBox[] so semi-outlined CAD PDFs
+ * (which retain scattered TrueType CJK glyphs alongside SHX vector strokes) preserve
+ * technical-requirement and title-block exclusion anchors.
+ */
+async function extractNativeContextTextBoxes(page: PDFPageProxy): Promise<OcrTextBox[]> {
+  const vp = page.getViewport({ scale: 1 });
+  const tc = await page.getTextContent();
+  const boxes: OcrTextBox[] = [];
+  for (const item of tc.items) {
+    if (!('str' in item) || !item.str) continue;
+    const text = item.str.trim();
+    if (!text || text === '▽' || text === '▼') continue;
+    const tx = multiplyViewportMatrix(vp.transform, item.transform);
+    const lenY = Math.hypot(tx[2], tx[3]);
+    const fh = lenY || Math.abs(item.height) || 8;
+    const w = item.width > 0 ? item.width : text.length * fh * 0.6;
+    boxes.push({
+      text,
+      bbox: {
+        x: tx[4],
+        y: tx[5] - fh * 0.85,
+        width: Math.max(2, w),
+        height: Math.max(2, fh),
+      },
+      confidence: 1,
+      angleDeg: 0,
+    });
+  }
+  return boxes;
+}
+
+/**
+ * Recognizes clustered vector-stroke word runs (e.g. AutoCAD SHX / outlined CAD fonts)
+ * by rasterizing each isolated run upright with thickened anti-aliased strokes and
+ * feeding directly into PP-OCRv4 CRNN (bypassing DBNet line-clutter and dense merge issues).
+ */
+async function recognizeVectorStrokeSummary(
+  summary: VectorStrokePageSummary,
+  modelId: string,
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (percent: number, label: string) => void;
+    progressLabelPrefix?: string;
+  } = {},
+): Promise<OcrTextBox[]> {
+  const runs = summary.runs;
+  if (!runs.length) return [];
+
+  const chunkSize = 48;
+  const recognized: OcrTextBox[] = [];
+
+  for (let offset = 0; offset < runs.length; offset += chunkSize) {
+    options.signal?.throwIfAborted();
+    const chunkRuns = runs.slice(offset, offset + chunkSize);
+    const pct = 12 + Math.round(((offset + chunkRuns.length * 0.5) / runs.length) * 82);
+    if (options.onProgress) {
+      const done = Math.min(runs.length, offset + chunkRuns.length);
+      options.onProgress(
+        pct,
+        `${options.progressLabelPrefix ?? '正在矢量去线直识'}（${done}/${runs.length} 词组）…`,
+      );
+    }
+
+    const lineInputs: RapidOcrLineInput[] = chunkRuns.map((run) => {
+      const strip = rasterizeWordRunUpright(run);
+      return {
+        width: strip.width,
+        height: strip.height,
+        rgba: strip.data,
+        bbox: run.bbox,
+        angleDeg: run.angleDeg,
+      };
+    });
+
+    const rawBoxes = await callOcrRecLines(modelId, lineInputs, options.signal);
+    for (let i = 0; i < chunkRuns.length; i++) {
+      const raw = rawBoxes[i];
+      if (!raw) continue;
+      const processed = postProcessVectorStrokeRec(chunkRuns[i], raw);
+      if (processed) recognized.push(processed);
+    }
+  }
+
+  return mergeHorizontalScaleRatioWithGlyphs(
+    recognized,
+    summary.horizontalColons,
+    summary.glyphs,
+  );
+}
+
 async function renderPageCropRgba(
   page: PDFPageProxy,
   region: Rect,
@@ -191,6 +326,50 @@ export async function runRapidOcrOnRegion(
   const page = await session.doc.getPage(pageNumber);
   const pageInfo = session.pages[pageNumber - 1];
   const maxDim = Math.max(region.width, region.height, 1);
+
+  // Fast-path for outlined / SHX vector CAD drawings: only engage when the marquee region
+  // has no selectable numeric PDF text (so TrueType PDFs like NBP21 are untouched) and no raster image.
+  try {
+    const nativeBoxes = await extractNativeContextTextBoxes(page).catch(() => [] as OcrTextBox[]);
+    const hasNativeDigitsInRegion = nativeBoxes.some(
+      (b) =>
+        /\d/.test(b.text) &&
+        b.bbox.x <= region.x + region.width + 2 &&
+        b.bbox.x + b.bbox.width >= region.x - 2 &&
+        b.bbox.y <= region.y + region.height + 2 &&
+        b.bbox.y + b.bbox.height >= region.y - 2,
+    );
+    if (!hasNativeDigitsInRegion) {
+      const strokeSummary = await extractVectorStrokeSummary(page, { region });
+      if (strokeSummary.imageOpCount === 0 && strokeSummary.runs.length > 0) {
+        const vectorBoxes = await recognizeVectorStrokeSummary(strokeSummary, modelId, {
+          signal: options.signal,
+        });
+        if (vectorBoxes.length > 0) {
+          const vectorSpans = ocrBoxesToTextSpans(vectorBoxes);
+          const vectorCandidates = buildVectorDimensionCandidates(
+            pageNumber,
+            pageInfo.width,
+            pageInfo.height,
+            vectorSpans,
+            [],
+            standard,
+            { gdtBlank: options.gdtBlank },
+          );
+          if (vectorCandidates.length > 0) {
+            return {
+              boxes: vectorBoxes,
+              rawCombinedText: vectorBoxes.map((b) => b.text).join(' ').trim(),
+              candidates: vectorCandidates,
+            };
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    // Fall through to standard rendered-crop RapidOCR on any operator-list edge case.
+  }
 
   let pageBoxes: OcrTextBox[] = [];
 
@@ -298,6 +477,51 @@ export async function runRapidOcrOnFullPage(
 
   options.onProgress?.(5, '正在加载本地 RapidOCR 模型引擎…');
   await ensureWorkerModelLoaded(modelId, options.signal);
+
+  // SHX / outlined-text vector PDF fast-path: strip black leader/extension lines, cluster
+  // character-scale strokes into crisp horizontal/vertical word strips, thicken strokes,
+  // and run direct CRNN recognition (zero impact on raster scans, higher accuracy & faster).
+  try {
+    options.onProgress?.(8, `正在分析第 ${pageNumber} 页矢量笔画结构…`);
+    const strokeSummary = await extractVectorStrokeSummary(page);
+    if (strokeSummary.isOutlinedVectorPage) {
+      const [strokeBoxes, nativeContextBoxes] = await Promise.all([
+        recognizeVectorStrokeSummary(strokeSummary, modelId, {
+          signal: options.signal,
+          onProgress: options.onProgress,
+          progressLabelPrefix: `正在矢量去线识别第 ${pageNumber} 页`,
+        }),
+        extractNativeContextTextBoxes(page).catch(() => [] as OcrTextBox[]),
+      ]);
+      const combinedBoxes = [...strokeBoxes, ...nativeContextBoxes];
+      const spans = ocrBoxesToTextSpans(combinedBoxes);
+      const allCandidates = buildVectorDimensionCandidates(
+        pageNumber,
+        pageInfo.width,
+        pageInfo.height,
+        spans,
+        [],
+        standard,
+        { gdtBlank: options.gdtBlank },
+      );
+      if (allCandidates.length > 0) {
+        const autoCandidates = allCandidates.filter((c) => !c.excludedFromAuto);
+        options.onProgress?.(100, `第 ${pageNumber} 页矢量转曲直识完成`);
+        return {
+          pageNumber,
+          width: pageInfo.width,
+          height: pageInfo.height,
+          textItemCount: spans.length,
+          isVectorPage: false,
+          allCandidates,
+          autoCandidates,
+        };
+      }
+    }
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    // Non-fatal: fall through to standard tiled RapidOCR if vector-stroke path fails or yields empty.
+  }
 
   const scale = Math.max(1.8, Math.min(3.0, 2600 / Math.max(pageInfo.width, pageInfo.height, 1)));
   const tilePdfW = 920 / scale;

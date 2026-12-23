@@ -24,7 +24,11 @@ import {
 } from "../src/workbench/tools/pdf-balloon/core/marker-size";
 import { normalizePreferences } from "../src/workbench/tools/pdf-balloon/core/preferences";
 import { IMAGE_BUDGETS } from "../src/workbench/tools/pdf-balloon/core/image-budget";
-import { imageDpiLimit, imagePlan } from "../src/workbench/tools/pdf-balloon/core/image-plan";
+import {
+  imageDpiLimit,
+  imagePlan,
+  resolveExcelImageFormat,
+} from "../src/workbench/tools/pdf-balloon/core/image-plan";
 import { PNGStreamEncoder } from "../src/workbench/tools/pdf-balloon/core/codecs/png-stream";
 import { DEFAULT_CACHE_LIMIT_MB } from "../src/workbench/tools/pdf-balloon/core/drafts";
 import {
@@ -58,6 +62,15 @@ import {
   hasMeaningfulDarkInk,
   stripLightCadLines,
 } from "../src/workbench/tools/pdf-balloon/core/rapidocr-core";
+import {
+  buildVectorStrokeGlyphs,
+  buildVectorStrokeWordRuns,
+  findHorizontalColonMarkers,
+  mergeHorizontalScaleRatioWithGlyphs,
+  postProcessVectorStrokeRec,
+  rasterizeWordRunUpright,
+  type CandidateVectorStroke,
+} from "../src/workbench/tools/pdf-balloon/core/vector-strokes";
 import { buildCmmExcelBytes } from "../src/workbench/tools/pdf-balloon/core/cmm-excel";
 import { DEFAULT_STYLE, type Marker } from "../src/workbench/tools/pdf-balloon/types";
 import {
@@ -1394,7 +1407,132 @@ async function main() {
     assert.equal(isValidPdfBinaryResource(bytes), true, `Bundled asset ${rel} must pass validation`);
   }
 
-  console.log("✅ PDF Balloon Phase 1 & Phase 2 (tolerance rules, exclusive 1-to-1 binding, Page 2 zone filter, non-overlapping layout, RapidOCR dedup/clustering, renumber & verbatim CMM Excel export) passed");
+  // 9l. SHX / outlined vector-stroke glyph clustering, de-lining, rasterization & scale-ratio filtering
+  assert.equal(parseDimensionText("1:1.5", newStd), null, "Decimal detail-view scale ratio 1:1.5 must be rejected");
+  assert.equal(parseDimensionText("1 : 1.5", newStd), null, "Spaced decimal scale ratio 1 : 1.5 must be rejected");
+
+  const mkStroke = (opIdx: number, x: number, y: number, w: number, h: number): CandidateVectorStroke => ({
+    opIdx,
+    segs: [
+      [x, y, x + w, y],
+      [x + w, y, x + w, y + h],
+      [x + w, y + h, x, y + h],
+      [x, y + h, x, y],
+    ],
+    x,
+    y,
+    x2: x + w,
+    y2: y + h,
+    w,
+    h,
+    isFilled: false,
+    hasCurve: false,
+  });
+
+  // Two tightly packed vertical ordinate dimensions separated by only 0.9pt horizontally (like 75.60 & 29.26)
+  // must NEVER merge across columns!
+  const packedVertStrokes: CandidateVectorStroke[] = [
+    // Col 1: x=467.9..477.6 (w=9.7), 4 digits bottom-to-top
+    mkStroke(1, 467.9, 55.5, 9.7, 4.5),
+    mkStroke(2, 467.9, 48.7, 9.7, 4.6),
+    mkStroke(3, 467.9, 39.6, 9.7, 4.6),
+    mkStroke(4, 467.9, 33.9, 9.7, 3.4),
+    // Col 2: x=478.5..488.2 (0.9pt gap!), 4 digits bottom-to-top
+    mkStroke(5, 478.5, 55.5, 9.7, 4.5),
+    mkStroke(6, 478.5, 48.7, 9.7, 4.6),
+    mkStroke(7, 478.5, 39.6, 9.7, 4.6),
+    mkStroke(8, 478.5, 32.8, 9.7, 4.6),
+  ];
+  const packedGlyphs = buildVectorStrokeGlyphs(packedVertStrokes);
+  assert.equal(packedGlyphs.length, 8, "Adjacent vertical digits must stay distinct glyphs");
+  const packedRuns = buildVectorStrokeWordRuns(packedGlyphs);
+  assert.equal(packedRuns.length, 2, "Tightly packed vertical columns (0.9pt gap) must cluster into 2 disjoint runs");
+  assert.equal(packedRuns[0].angleDeg, 270);
+  assert.equal(packedRuns[1].angleDeg, 270);
+  const strip = rasterizeWordRunUpright(packedRuns[0]);
+  assert.equal(strip.height, 48, "Upright CRNN strip must render at native 48px height");
+  assert.equal(hasMeaningfulDarkInk(strip), true, "Thickened upright vector strip must contain crisp dark ink");
+
+  // Bidirectional clustering captures shorter leading '+' on "+0.15" and keeps lower standalone '0' separate
+  const stackedTolStrokes: CandidateVectorStroke[] = [
+    // '+' crossing bars (h=6.5) before '0' (h=9.8)
+    { opIdx: 10, segs: [[264.4, 130.4, 264.4, 136.9]], x: 264.4, y: 130.4, x2: 264.4, y2: 136.9, w: 0, h: 6.5, isFilled: false, hasCurve: false },
+    { opIdx: 11, segs: [[262.1, 133.7, 266.7, 133.7]], x: 262.1, y: 133.7, x2: 266.7, y2: 133.7, w: 4.6, h: 0, isFilled: false, hasCurve: false },
+    mkStroke(12, 269.0, 128.8, 3.4, 9.8),
+    mkStroke(13, 276.9, 128.8, 2.3, 9.8),
+    mkStroke(14, 281.5, 128.8, 4.6, 9.8),
+    // Lower standalone '0' shifted down by +13pt
+    mkStroke(15, 269.0, 141.8, 3.4, 9.7),
+  ];
+  const stackedRuns = buildVectorStrokeWordRuns(buildVectorStrokeGlyphs(stackedTolStrokes));
+  const upperTolRun = stackedRuns.find((r) => !r.single && r.angleDeg === 0);
+  const lowerZeroRun = stackedRuns.find((r) => r.single && r.angleDeg === 0);
+  assert.ok(upperTolRun, "Upper tolerance '+0.15' must form a horizontal run");
+  assert.ok(upperTolRun.bbox.x <= 262.2, "Bidirectional clustering must include leading '+' sign");
+  assert.ok(lowerZeroRun, "Lower standalone '0' must remain an independent single-digit run");
+  const normalizedZero = postProcessVectorStrokeRec(lowerZeroRun, { text: "o", confidence: 0.61 });
+  assert.equal(normalizedZero?.text, "0", "Standalone oval 'o' must normalize to '0' for unilateral tolerance pairing");
+
+  // Horizontal scale ratio "1 : 1.5" merger must convert "1.5" right of ':' to "1:1.5" while leaving vertical dims untouched
+  const scaleGlyphs = buildVectorStrokeGlyphs([
+    mkStroke(20, 128, 46, 2.2, 9.8), // thin '1'
+    { opIdx: 21, segs: [[138, 48, 138, 49.5]], x: 138, y: 48, x2: 138, y2: 49.5, w: 0, h: 1.5, isFilled: false, hasCurve: false },
+    { opIdx: 22, segs: [[138, 52.5, 138, 54]], x: 138, y: 52.5, x2: 138, y2: 54, w: 0, h: 1.5, isFilled: false, hasCurve: false },
+  ]);
+  const colons = findHorizontalColonMarkers(scaleGlyphs);
+  assert.equal(colons.length, 1, "Vertically aligned colon dots must be detected");
+  const mergedScale = mergeHorizontalScaleRatioWithGlyphs(
+    [
+      { text: "1.5", bbox: { x: 147, y: 46, width: 11, height: 10 }, confidence: 0.99, angleDeg: 0 },
+      { text: "420.53", bbox: { x: 142, y: 27, width: 10, height: 33 }, confidence: 0.99, angleDeg: 270 },
+    ],
+    colons,
+    scaleGlyphs,
+  );
+  assert.equal(mergedScale[0].text, "1:1.5", "Horizontal '1.5' after '1 :' must merge into '1:1.5'");
+  assert.equal(mergedScale[1].text, "420.53", "Vertical dimensions must never be affected by horizontal colon filter");
+
+  // Bottom tolerance table with "未标尺寸 / 金属件公差 / 塑胶件公差" must be excluded from auto-ballooning
+  const customTolTableSpans = ocrBoxesToTextSpans([
+    { text: "未标尺寸", bbox: { x: 378, y: 492, width: 32, height: 8 }, confidence: 1, angleDeg: 0 },
+    { text: "金属件公差", bbox: { x: 425, y: 492, width: 36, height: 8 }, confidence: 1, angleDeg: 0 },
+    { text: "0.2", bbox: { x: 433, y: 532, width: 12, height: 6 }, confidence: 1, angleDeg: 0 },
+    { text: "856±0.8", bbox: { x: 449, y: 128, width: 41, height: 10 }, confidence: 1, angleDeg: 0 },
+  ]);
+  const customTolCands = buildVectorDimensionCandidates(1, 842, 595, customTolTableSpans, [], newStd);
+  assert.deepEqual(
+    customTolCands.filter((c) => !c.excludedFromAuto).map((c) => c.rawText),
+    ["856±0.8"],
+    "Bottom '未标尺寸' tolerance table values must be excluded while main dimensions stay captured",
+  );
+
+  // 9m. Unified image quality settings for Excel embedded drawings (OOXML format mapping & high-DPI planning)
+  assert.equal(resolveExcelImageFormat("png"), "png", "PNG must remain lossless PNG in Excel");
+  assert.equal(resolveExcelImageFormat("jpg"), "jpg", "JPEG must remain JPEG in Excel");
+  assert.equal(resolveExcelImageFormat("webp"), "jpg", "WebP must fall back to Excel-compatible JPEG");
+  const a3At300Plan = imagePlan({ width: 1191, height: 842 }, 300 / 72, "png", IMAGE_BUDGETS.safe);
+  assert.ok(a3At300Plan.width >= 4960 && a3At300Plan.height >= 3500, "A3 300 DPI Excel embed must not be capped to 2400px");
+  assert.equal(a3At300Plan.tiled, true, "A3 300 DPI PNG must engage tiled stripe rendering automatically");
+  const excelPngBytes = await buildCmmExcelBytes({
+    markers: [],
+    standard: newStd,
+    embeddedImages: [
+      {
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        ext: "png",
+        width: a3At300Plan.width,
+        height: a3At300Plan.height,
+        name: "A3_300dpi_p1",
+      },
+    ],
+  });
+  const { default: JSZipCheck } = await import("jszip");
+  const excelZip = await JSZipCheck.loadAsync(excelPngBytes);
+  assert.ok(excelZip.file("xl/media/image1.png"), "PNG embedded drawing must be written to xl/media/image1.png");
+  const excelCt = await excelZip.file("[Content_Types].xml")!.async("string");
+  assert.ok(excelCt.includes('Extension="png"'), "[Content_Types].xml must register png extension");
+
+  console.log("✅ PDF Balloon Phase 1 & Phase 2 (tolerance rules, exclusive 1-to-1 binding, Page 2 zone filter, non-overlapping layout, RapidOCR dedup/clustering, SHX vector-stroke de-line/clustering, renumber & verbatim CMM Excel export) passed");
 }
 
 main().catch((err) => {

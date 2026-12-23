@@ -225,6 +225,15 @@ export function ExportDialog({
                     }}
                   />在 Excel 右侧嵌入带序号图纸
                 </label>
+                {embedImageInExcel && (
+                  <small className="export-excel-quality-hint">
+                    {format === 'webp'
+                      ? '跟随本次清晰度与压缩质量（WebP 嵌入 Excel 时将自动转为 JPEG 以保证兼容）'
+                      : !annotations
+                        ? '跟随本次清晰度与格式，嵌入 Excel 的图纸仍会自动包含序号圆圈'
+                        : '直接复用本次导出图片的高清画质与格式嵌入 Excel'}
+                  </small>
+                )}
               </div>
             )}
           </div>

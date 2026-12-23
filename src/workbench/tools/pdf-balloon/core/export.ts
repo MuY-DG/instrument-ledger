@@ -4,8 +4,15 @@ import type { PdfMarker, PdfSaveOptions } from './pdf-format';
 import { runPdfWorker } from './pdf-worker-client';
 import { exportDimensions, exportScale } from './geometry';
 import { normalizeImageBudgetMode, resolveImageBudget, type ImageBudgetMode } from './image-budget';
-import { imageDpiLimit, imagePlan } from './image-plan';
+import {
+  imageDpiLimit,
+  imagePlan,
+  resolveExcelImageFormat,
+  type ExcelImageFormat,
+} from './image-plan';
 import { saveExportBlob, type SaveFileResult } from '../../../desktopBridge';
+
+export { resolveExcelImageFormat, type ExcelImageFormat };
 
 export interface ImageOptions {
   format: 'png' | 'jpg' | 'webp';
@@ -19,6 +26,14 @@ export interface ImageOptions {
   embedImageInExcel?: boolean;
 }
 
+export interface ExcelImageRenderOptions {
+  /** Desired image format; 'webp' is automatically mapped to 'jpg' for Excel OOXML compatibility */
+  format: ImageOptions['format'];
+  dpi: string;
+  quality: number;
+  budgetMode: ImageBudgetMode;
+}
+
 export interface RenderedPageImage {
   pageNumber: number;
   bytes: Uint8Array;
@@ -26,62 +41,171 @@ export interface RenderedPageImage {
   width: number;
   height: number;
   name: string;
+  capped?: boolean;
+}
+
+async function renderPageToBlob(
+  session: PdfSession,
+  markers: Marker[],
+  pageNumber: number,
+  format: ImageOptions['format'],
+  dpiSpec: string,
+  quality: number,
+  budgetMode: ImageBudgetMode,
+  annotations: boolean,
+  maxBytesRemaining: number,
+  signal: AbortSignal,
+  onProgress?: (fraction: number, tiled: boolean) => void,
+): Promise<{
+  blob: Blob;
+  width: number;
+  height: number;
+  ext: 'png' | 'jpeg' | 'webp';
+  capped: boolean;
+}> {
+  signal.throwIfAborted();
+  const budget = resolveImageBudget(normalizeImageBudgetMode(budgetMode));
+  const info = session.pages[pageNumber - 1];
+  if (dpiSpec !== 'auto') {
+    const requestedDpi = Number(dpiSpec);
+    if (!Number.isFinite(requestedDpi) || requestedDpi <= 0) {
+      throw new Error('请选择有效的导出 DPI');
+    }
+    const limit = imageDpiLimit(info, format, budget);
+    if (requestedDpi > limit) {
+      throw new Error(
+        `当前${budget.label}档下第 ${pageNumber} 页最高支持 ${limit} DPI，请调整档位或降低清晰度${format === 'webp' ? '；超大图片可改用 PNG / JPEG 分块导出' : ''}`,
+      );
+    }
+  }
+
+  const page = await session.doc.getPage(pageNumber);
+  const dpi = dpiSpec === 'auto' ? await imageDpi(session, pageNumber) : Number(dpiSpec);
+  let scale = dpiSpec === 'auto' ? exportScale(info, dpi, budget) : dpi / 72;
+  let capped = scale < dpi / 72;
+  const mime = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }[format];
+  let blob: Blob | null = null;
+  let width = 1;
+  let height = 1;
+
+  for (let attempt = 0; attempt < 3 && !blob; attempt++) {
+    signal.throwIfAborted();
+    const plan = imagePlan(info, scale, format, budget);
+    if (format !== 'webp' && plan.tiled) {
+      const { renderStripes } = await import('./image-stripes');
+      const pageMarkers = annotations ? markers.filter((a) => a.page === pageNumber) : [];
+      const viewport = page.getViewport({ scale });
+      const tiledPlan = imagePlan(viewport, 1, format, budget);
+      width = tiledPlan.width;
+      height = tiledPlan.height;
+      blob = await renderStripes(
+        page,
+        scale,
+        format,
+        quality,
+        scale * 72,
+        budget,
+        maxBytesRemaining,
+        signal,
+        (ctx) => drawMarkers(ctx, pageMarkers, scale),
+        (fraction) => onProgress?.(fraction, true),
+      );
+      break;
+    }
+
+    const canvas = document.createElement('canvas');
+    const viewport = page.getViewport({ scale });
+    const dimensions = exportDimensions(viewport, 1);
+    width = dimensions.width;
+    height = dimensions.height;
+    let task: ReturnType<typeof page.render> | undefined;
+    const abort = () => task?.cancel();
+    try {
+      canvas.width = dimensions.width;
+      canvas.height = dimensions.height;
+      task = page.render({ canvas, viewport, background: '#ffffff' });
+      signal.addEventListener('abort', abort, { once: true });
+      await task.promise;
+      signal.throwIfAborted();
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('无法创建导出画布');
+      if (annotations) {
+        drawMarkers(
+          ctx,
+          markers.filter((a) => a.page === pageNumber),
+          scale,
+        );
+      }
+      blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, mime, format === 'png' ? undefined : quality),
+      );
+      onProgress?.(1, false);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (attempt === 2 || dpiSpec !== 'auto') throw error;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      canvas.width = canvas.height = 0;
+    }
+
+    if (!blob) {
+      if (dpiSpec !== 'auto') {
+        throw new Error(`无法按 ${dpi} DPI 生成图片，请降低清晰度后重试`);
+      }
+      scale *= 0.75;
+      capped = true;
+    }
+  }
+
+  if (!blob) throw new Error('无法生成图片，请降低 DPI 后重试');
+  signal.throwIfAborted();
+  if (session.resourceErrors.size) {
+    throw new Error('字体资源不完整，已停止导出以避免缺字。请重新加载文档后重试。');
+  }
+  const ext =
+    blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpeg';
+  return { blob, width, height, ext, capped };
 }
 
 /**
- * Renders a single annotated PDF page into a compact JPEG/PNG buffer suitable for
- * embedding into the right side of the exported CMM Excel workbook.
+ * Renders a single annotated PDF page into an Excel-compatible JPEG/PNG buffer
+ * using the exact same DPI, format, compression quality, and budget pipeline as image export.
  */
 export async function renderAnnotatedPageForExcel(
   session: PdfSession,
   markers: Marker[],
   pageNumber: number,
   signal: AbortSignal,
-  targetDpi = 150,
+  options: Partial<ExcelImageRenderOptions> = {},
+  onProgress?: (fraction: number, tiled: boolean) => void,
 ): Promise<RenderedPageImage> {
-  signal.throwIfAborted();
-  const page = await session.doc.getPage(pageNumber);
-  const info = session.pages[pageNumber - 1];
-  // Cap pixel dimensions so embedded Excel sheets stay snappy (~max 2400px longest side)
-  const maxSide = 2400;
-  const maxScale = Math.min(targetDpi / 72, maxSide / Math.max(1, info.width, info.height));
-  const scale = Math.max(0.5, maxScale);
-  const viewport = page.getViewport({ scale });
-  const dimensions = exportDimensions(viewport, 1);
-  const canvas = document.createElement('canvas');
-  let task: ReturnType<typeof page.render> | undefined;
-  const abort = () => task?.cancel();
-  try {
-    canvas.width = dimensions.width;
-    canvas.height = dimensions.height;
-    task = page.render({ canvas, viewport, background: '#ffffff' });
-    signal.addEventListener('abort', abort, { once: true });
-    await task.promise;
-    signal.throwIfAborted();
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('无法创建插图画布');
-    drawMarkers(
-      ctx,
-      markers.filter((a) => a.page === pageNumber),
-      scale,
-    );
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.9),
-    );
-    if (!blob) throw new Error(`第 ${pageNumber} 页插图编码失败`);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    return {
-      pageNumber,
-      bytes,
-      ext: 'jpeg',
-      width: dimensions.width,
-      height: dimensions.height,
-      name: `${session.name}_p${pageNumber}`,
-    };
-  } finally {
-    signal.removeEventListener('abort', abort);
-    canvas.width = canvas.height = 0;
-  }
+  const format = resolveExcelImageFormat(options.format ?? 'jpg');
+  const dpi = options.dpi ?? 'auto';
+  const quality = options.quality ?? 0.95;
+  const budgetMode = options.budgetMode ?? 'auto';
+  const rendered = await renderPageToBlob(
+    session,
+    markers,
+    pageNumber,
+    format,
+    dpi,
+    quality,
+    budgetMode,
+    true,
+    128 * 1024 * 1024,
+    signal,
+    onProgress,
+  );
+  const bytes = new Uint8Array(await rendered.blob.arrayBuffer());
+  return {
+    pageNumber,
+    bytes,
+    ext: rendered.ext === 'png' ? 'png' : 'jpeg',
+    width: rendered.width,
+    height: rendered.height,
+    name: `${session.name}_p${pageNumber}`,
+    capped: rendered.capped,
+  };
 }
 
 export async function download(blob: Blob, name: string): Promise<SaveFileResult> {
@@ -218,93 +342,61 @@ export async function exportImages(
   }
   const { default: JSZip } = await import('jszip');
   const zip = options.pages.length > 1 ? new JSZip() : null;
+  const reuseForExcel = Boolean(
+    options.exportExcel &&
+      options.embedImageInExcel &&
+      options.annotations &&
+      options.format !== 'webp',
+  );
+  const embeddedImages: RenderedPageImage[] = [];
   let total = 0,
     capped = false,
     single: Blob | null = null;
-  const mime = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }[options.format];
   for (let i = 0; i < options.pages.length; i++) {
     signal.throwIfAborted();
-    const number = options.pages[i],
-      info = session.pages[number - 1],
-      page = await session.doc.getPage(number);
+    const number = options.pages[i];
     progress(
       (i / options.pages.length) * 90,
       `正在导出第 ${number} 页（${i + 1}/${options.pages.length}）`,
     );
-    const dpi = options.dpi === 'auto' ? await imageDpi(session, number) : Number(options.dpi);
-    let scale = options.dpi === 'auto' ? exportScale(info, dpi, budget) : dpi / 72;
-    capped ||= scale < dpi / 72;
-    let blob: Blob | null = null;
-    for (let attempt = 0; attempt < 3 && !blob; attempt++) {
-      signal.throwIfAborted();
-      if (options.format !== 'webp' && imagePlan(info, scale, options.format, budget).tiled) {
-        const { renderStripes } = await import('./image-stripes');
-        const pageMarkers = options.annotations ? markers.filter((a) => a.page === number) : [];
-        // Errors are surfaced at the requested resolution; no partially encoded file is downloaded.
-        blob = await renderStripes(
-          page,
-          scale,
-          options.format,
-          options.quality,
-          scale * 72,
-          budget,
-          128 * 1024 * 1024 - total,
-          signal,
-          (ctx) => drawMarkers(ctx, pageMarkers, scale),
-          (fraction) =>
-            progress(
-              ((i + fraction) / options.pages.length) * 90,
-              `正在分块导出第 ${number} 页（${Math.floor(fraction * 100)}%）`,
-            ),
-        );
-        break;
-      }
-      const canvas = document.createElement('canvas'),
-        viewport = page.getViewport({ scale }),
-        dimensions = exportDimensions(viewport, 1);
-      let task: ReturnType<typeof page.render> | undefined;
-      const abort = () => task?.cancel();
-      try {
-        canvas.width = dimensions.width;
-        canvas.height = dimensions.height;
-        task = page.render({ canvas, viewport, background: '#ffffff' });
-        signal.addEventListener('abort', abort, { once: true });
-        await task.promise;
-        signal.throwIfAborted();
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('无法创建导出画布');
-        if (options.annotations)
-          drawMarkers(
-            ctx,
-            markers.filter((a) => a.page === number),
-            scale,
+    const rendered = await renderPageToBlob(
+      session,
+      markers,
+      number,
+      options.format,
+      options.dpi,
+      options.quality,
+      options.budgetMode,
+      options.annotations,
+      128 * 1024 * 1024 - total,
+      signal,
+      (fraction, tiled) => {
+        if (tiled) {
+          progress(
+            ((i + fraction) / options.pages.length) * 90,
+            `正在分块导出第 ${number} 页（${Math.floor(fraction * 100)}%）`,
           );
-        blob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob(resolve, mime, options.format === 'png' ? undefined : options.quality),
-        );
-      } catch (error) {
-        signal.throwIfAborted();
-        if (attempt === 2 || options.dpi !== 'auto') throw error;
-      } finally {
-        signal.removeEventListener('abort', abort);
-        canvas.width = canvas.height = 0;
-      }
-      if (!blob) {
-        if (options.dpi !== 'auto')
-          throw new Error(`无法按 ${dpi} DPI 生成图片，请降低清晰度后重试`);
-        scale *= 0.75;
-        capped = true;
-      }
-    }
-    if (!blob) throw new Error('无法生成图片，请降低 DPI 后重试');
-    signal.throwIfAborted();
-    if (session.resourceErrors.size)
-      throw new Error('字体资源不完整，已停止导出以避免缺字。请重新加载文档后重试。');
-    total += blob.size;
+        }
+      },
+    );
+    capped ||= rendered.capped;
+    total += rendered.blob.size;
     if (total > 128 * 1024 * 1024) throw new Error('本次图片超过 128 MB，请分批选择页面导出');
-    const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg';
-    if (zip) zip.file(`${session.name}_p${String(number).padStart(3, '0')}.${ext}`, blob);
-    else single = blob;
+    const fileExt =
+      rendered.ext === 'png' ? 'png' : rendered.ext === 'webp' ? 'webp' : 'jpg';
+    if (zip) zip.file(`${session.name}_p${String(number).padStart(3, '0')}.${fileExt}`, rendered.blob);
+    else single = rendered.blob;
+    if (reuseForExcel && (rendered.ext === 'png' || rendered.ext === 'jpeg')) {
+      embeddedImages.push({
+        pageNumber: number,
+        bytes: new Uint8Array(await rendered.blob.arrayBuffer()),
+        ext: rendered.ext,
+        width: rendered.width,
+        height: rendered.height,
+        name: `${session.name}_p${number}`,
+        capped: rendered.capped,
+      });
+    }
   }
   progress(95, zip ? '正在打包图片…' : '图片生成完成');
   const result = zip
@@ -322,5 +414,6 @@ export async function exportImages(
     blob: result,
     name: `${session.name}_${zip ? '图片' : 'p' + options.pages[0]}.${ext}`,
     capped,
+    embeddedImages: reuseForExcel ? embeddedImages : undefined,
   };
 }

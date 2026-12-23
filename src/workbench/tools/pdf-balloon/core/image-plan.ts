@@ -3,6 +3,15 @@ import type { ImageBudget } from './image-budget';
 import { exportDimensions, exportDpiLimit } from './geometry';
 
 export type ImageFormat = 'png' | 'jpg' | 'webp';
+export type ExcelImageFormat = 'jpg' | 'png';
+
+/**
+ * Resolves the OOXML-compatible image format used when embedding drawings into .xlsx workbooks.
+ * PNG stays lossless PNG, JPEG stays JPEG, and WebP falls back to JPEG for Excel/WPS compatibility.
+ */
+export function resolveExcelImageFormat(format: ImageFormat): ExcelImageFormat {
+  return format === 'png' ? 'png' : 'jpg';
+}
 
 export function imageOutputBudget(format: ImageFormat, budget: ImageBudget): ImageBudget {
   return format === 'webp'

@@ -1663,7 +1663,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
               if (!cachedReadyOcrModel) {
                 cachedReadyOcrModel = await ensureReadyOcrModel(
                   { kind: 'auto', mode },
-                  `检测到第 ${p} 页为扫描/非矢量图纸，需要下载本地 OCR 模型才能完成识别。`,
+                  `检测到第 ${p} 页为扫描或文字转曲图纸，需要下载本地 OCR 模型才能完成识别。`,
                 );
                 if (!cachedReadyOcrModel) return;
               }
@@ -1761,7 +1761,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
             if (!cachedReadyOcrModel) {
               cachedReadyOcrModel = await ensureReadyOcrModel(
                 { kind: 'auto', mode },
-                `检测到第 ${pageNum} 页为扫描/非矢量图纸，需要下载本地 OCR 模型才能完成自动识别。`,
+                `检测到第 ${pageNum} 页为扫描或文字转曲图纸，需要下载本地 OCR 模型才能完成自动识别。`,
               );
               if (!cachedReadyOcrModel) return;
             }
@@ -1817,7 +1817,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         const summaryMsg =
           `自动识别完成：共标注 ${created.length} 处尺寸` +
           (gdtCount ? `（含 ${gdtCount} 处形位公差）` : '') +
-          (ocrPagesUsed ? ` · 已自动启用本地 RapidOCR 处理 ${ocrPagesUsed} 页非矢量图纸` : '');
+          (ocrPagesUsed ? ` · 已自动启用本地 RapidOCR 处理 ${ocrPagesUsed} 页扫描/转曲图纸` : '');
 
         if (preferences.revealAnimationEnabled && orderedNewlyCreated.length > 0) {
           startRevealAnimation(keptIds, orderedNewlyCreated, summaryMsg, {
@@ -2007,10 +2007,14 @@ export const FolioWorkbench = memo(function FolioWorkbench({
   async function runExcelExport(options: ExcelExportOptions) {
     const current = session;
     if (!current || job || exportController.current) return false;
+    if (current.resourceErrors.size && options.embedImage) {
+      notify('字体资源不完整，请重新加载文档后再导出带图 Excel', true);
+      return false;
+    }
     const next = new AbortController();
     exportController.current = next;
     setExcelExportDialog(false);
-    setJob({ label: '正在生成三坐标数据表…', progress: 15, kind: 'export' });
+    setJob({ label: '正在生成三坐标数据表…', progress: 10, kind: 'export' });
     try {
       const [{ download, renderAnnotatedPageForExcel }, { buildCmmExcelBlob }] = await Promise.all([
         import('./core/export'),
@@ -2018,21 +2022,44 @@ export const FolioWorkbench = memo(function FolioWorkbench({
       ]);
       const std = resolveActiveToleranceStandard(preferences.toleranceStandards, options.standardId);
       const embeddedImages = [];
+      let capped = false;
       if (options.embedImage && options.embedPages.length) {
         for (let i = 0; i < options.embedPages.length; i++) {
           next.signal.throwIfAborted();
           const pageNum = options.embedPages[i];
+          const baseProgress = 15 + (i / options.embedPages.length) * 65;
+          const span = 65 / options.embedPages.length;
           setJob({
-            label: `正在渲染第 ${pageNum} 页标注图用于嵌入表格…`,
-            progress: 20 + Math.round(((i + 0.5) / options.embedPages.length) * 55),
+            label: `正在按所选画质渲染第 ${pageNum} 页标注图（${i + 1}/${options.embedPages.length}）…`,
+            progress: Math.round(baseProgress),
             kind: 'export',
           });
-          embeddedImages.push(
-            await renderAnnotatedPageForExcel(current, markers, pageNum, next.signal),
+          const rendered = await renderAnnotatedPageForExcel(
+            current,
+            markers,
+            pageNum,
+            next.signal,
+            {
+              format: options.imageFormat,
+              dpi: options.dpi,
+              quality: options.quality,
+              budgetMode: options.budgetMode,
+            },
+            (fraction, tiled) => {
+              if (tiled) {
+                setJob({
+                  label: `正在分块渲染第 ${pageNum} 页标注图（${Math.floor(fraction * 100)}%）…`,
+                  progress: Math.round(baseProgress + fraction * span),
+                  kind: 'export',
+                });
+              }
+            },
           );
+          capped ||= Boolean(rendered.capped);
+          embeddedImages.push(rendered);
         }
       }
-      setJob({ label: '正在写入三坐标模板…', progress: 85, kind: 'export' });
+      setJob({ label: '正在写入三坐标模板…', progress: 88, kind: 'export' });
       const blob = await buildCmmExcelBlob({
         markers,
         standard: std,
@@ -2043,11 +2070,20 @@ export const FolioWorkbench = memo(function FolioWorkbench({
       if (saved.status === 'cancelled') return false;
       setPreferences((p) => ({
         ...p,
-        imageExport: { ...p.imageExport, embedImageInExcel: options.embedImage },
+        imageExport: {
+          ...p.imageExport,
+          embedImageInExcel: options.embedImage,
+          format: options.embedImage ? options.imageFormat : p.imageExport.format,
+          dpi: options.embedImage ? options.dpi : p.imageExport.dpi,
+          quality: options.embedImage ? options.quality : p.imageExport.quality,
+          budgetMode: options.embedImage ? options.budgetMode : p.imageExport.budgetMode,
+        },
       }));
       notify(
         options.embedImage
-          ? `已导出三坐标数据表（含 ${markers.length} 条数据与右侧标注图）`
+          ? capped
+            ? `已导出三坐标数据表（含 ${markers.length} 条数据与右侧标注图；部分大页面已降低分辨率以控制内存）`
+            : `已导出三坐标数据表（含 ${markers.length} 条数据与右侧标注图）`
           : `已导出三坐标数据表（含 ${markers.length} 条数据）`,
       );
       return true;
@@ -2099,12 +2135,24 @@ export const FolioWorkbench = memo(function FolioWorkbench({
             preferences.toleranceStandards,
             options.toleranceStandardId ?? preferences.activeToleranceStandardId,
           );
-          const embeddedImages = [];
-          if (options.embedImageInExcel) {
-            for (const pageNum of options.pages) {
+          let embeddedImages = result.embeddedImages ?? [];
+          if (options.embedImageInExcel && !embeddedImages.length) {
+            embeddedImages = [];
+            for (let i = 0; i < options.pages.length; i++) {
               next.signal.throwIfAborted();
+              const pageNum = options.pages[i];
+              setJob({
+                label: `正在按同等画质生成第 ${pageNum} 页 Excel 标注图（${i + 1}/${options.pages.length}）…`,
+                progress: 91 + Math.round(((i + 0.5) / options.pages.length) * 7),
+                kind: 'export',
+              });
               embeddedImages.push(
-                await renderAnnotatedPageForExcel(current, markers, pageNum, next.signal),
+                await renderAnnotatedPageForExcel(current, markers, pageNum, next.signal, {
+                  format: options.format,
+                  dpi: options.dpi,
+                  quality: options.quality,
+                  budgetMode: options.budgetMode,
+                }),
               );
             }
           }
@@ -2668,7 +2716,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                   onClick={() => void runAutoRecognize('auto-current')}
                 >
                   <strong>全自动打序号并识别（当前页）</strong>
-                  <small>矢量优先，非矢量第 {currentPage} 页自动切换本地 RapidOCR</small>
+                  <small>矢量优先，扫描或文字转曲的第 {currentPage} 页自动切换本地 RapidOCR</small>
                 </button>
                 <button
                   type="button"
@@ -3326,7 +3374,8 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           markers={markers}
           standards={preferences.toleranceStandards}
           activeStandardId={activeStandard.id}
-          defaultEmbedImage={preferences.imageExport.embedImageInExcel}
+          initialImagePreferences={preferences.imageExport}
+          onImagePreferencesChange={changeExportPreferences}
           onUpdateMarkerDimension={updateMarkerDimension}
           onExport={(options) => void runExcelExport(options)}
           onClose={() => setExcelExportDialog(false)}

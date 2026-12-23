@@ -197,8 +197,9 @@ const DISALLOWED_PATTERNS: RegExp[] = [
   /\b\d{4}[/-]\d{1,2}[/-]\d{1,2}\b/,
   // Part numbers / long serials: 840013201-00, 7160100051
   /\b\d{6,}(?:-\d+)?\b/,
-  // Ratios / page counts: 1:1, 2:1, 1/3
-  /^\s*\d+\s*[:：/]\s*\d+\s*$/,
+  // Ratios / page counts: 1:1, 2:1, 1:1.5, 1/3
+  /^\s*\d+(?:\.\d+)?\s*[:：]\s*\d+(?:\.\d+)?\s*$/,
+  /^\s*\d+\s*\/\s*\d+\s*$/,
   // Tolerance table interval formulas: 0≤d<6mm, 6<=d<30
   /[≤<>]\s*d\s*[≤<>]/i,
   // Engineering standards / electrical / material test units
