@@ -21,7 +21,7 @@ class RenderQueue {
     });
   }
   private pump() {
-    while (this.running < 2 && this.jobs.length) {
+    while (this.running < 3 && this.jobs.length) {
       const job = this.jobs.shift()!;
       if (job.signal.aborted) {
         job.resolve();

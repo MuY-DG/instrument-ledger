@@ -58,13 +58,18 @@ export function renderRegion(
   scale: number,
   viewport: Rect,
   dpr: number,
-  budget = 8_000_000,
+  budget = 10_000_000,
 ) {
   const output = Math.min(2, Math.max(1, dpr));
   const full =
     page.width * page.height * scale * scale * output * output <= budget &&
     Math.max(page.width, page.height) * scale * output <= 8192;
-  const margin = 180 / scale;
+  const marginPx = clamp(
+    Math.round(Math.max(viewport.width, viewport.height) * scale * 0.45),
+    280,
+    520,
+  );
+  const margin = marginPx / scale;
   const region: Rect = full
     ? { x: 0, y: 0, width: page.width, height: page.height }
     : {

@@ -1,7 +1,13 @@
 import { DEFAULT_STYLE } from '../types';
-import type { MarkerStyle } from '../types';
+import type { MarkerStyle, ToleranceStandard, ViewDisplayMode } from '../types';
 import { normalizeImageBudgetMode, type ImageBudgetMode } from './image-budget';
 import { DEFAULT_PAGE_SPACING, MAX_PAGE_SPACING, type PageSpacing } from './geometry';
+import {
+  DEFAULT_STANDARD_ID,
+  getDefaultToleranceStandards,
+  normalizeToleranceStandards,
+  resolveActiveToleranceStandard,
+} from './tolerance-rules';
 import {
   DEFAULT_LINKED_FIELDS,
   MAX_BORDER_WIDTH,
@@ -23,6 +29,8 @@ export interface ExportPreferences {
   quality: number;
   annotations: boolean;
   budgetMode: ImageBudgetMode;
+  exportExcel: boolean;
+  embedImageInExcel: boolean;
 }
 export interface WorkspacePreferences {
   version: 1;
@@ -41,6 +49,21 @@ export interface WorkspacePreferences {
   markerStyle: MarkerStyle;
   imageExport: ExportPreferences;
   editablePdf: boolean;
+  autoRenumberOnDelete: boolean;
+  autoBalloonSize: number;
+  viewMode: ViewDisplayMode;
+  showBalloons: boolean;
+  showDimensionLabels: boolean;
+  showDimensionHighlights: boolean;
+  showLeaderLines: boolean;
+  gdtBlankMode: boolean;
+  toleranceStandards: ToleranceStandard[];
+  activeToleranceStandardId: string;
+  activeOcrModelId: string;
+  revealAnimationEnabled: boolean;
+  /** Interval in ms between markers popping in during auto-recognize / full-page OCR (20..400) */
+  revealAnimationSpeed: number;
+  revealFollowCamera: boolean;
 }
 export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   version: 1,
@@ -57,8 +80,30 @@ export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   zoomScale: 1,
   pageSpacing: DEFAULT_PAGE_SPACING,
   markerStyle: DEFAULT_STYLE,
-  imageExport: { format: 'jpg', dpi: 'auto', quality: 0.95, annotations: true, budgetMode: 'auto' },
+  imageExport: {
+    format: 'jpg',
+    dpi: 'auto',
+    quality: 0.95,
+    annotations: true,
+    budgetMode: 'auto',
+    exportExcel: false,
+    embedImageInExcel: true,
+  },
   editablePdf: false,
+  autoRenumberOnDelete: true,
+  autoBalloonSize: 14,
+  viewMode: 'balloon',
+  showBalloons: true,
+  showDimensionLabels: true,
+  showDimensionHighlights: true,
+  showLeaderLines: true,
+  gdtBlankMode: false,
+  toleranceStandards: getDefaultToleranceStandards(),
+  activeToleranceStandardId: DEFAULT_STANDARD_ID,
+  activeOcrModelId: 'ppocr-v4-zh',
+  revealAnimationEnabled: true,
+  revealAnimationSpeed: 75,
+  revealFollowCamera: true,
 };
 const record = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -77,6 +122,11 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
     spacing = record(v.pageSpacing);
   const legacyLinked = boolean(v.linked, d.linked);
   const linkedFields = normalizeLinkedFields(v.linkedFields, legacyLinked);
+  const toleranceStandards = normalizeToleranceStandards(v.toleranceStandards);
+  const activeToleranceStandardId = resolveActiveToleranceStandard(
+    toleranceStandards,
+    typeof v.activeToleranceStandardId === 'string' ? v.activeToleranceStandardId : undefined,
+  ).id;
   return {
     version: 1,
     sidebarOpen: boolean(v.sidebarOpen, d.sidebarOpen),
@@ -87,6 +137,25 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
     wheelZoom: boolean(v.wheelZoom, d.wheelZoom),
     wheelResize: boolean(v.wheelResize, d.wheelResize),
     editablePdf: boolean(v.editablePdf, d.editablePdf),
+    autoRenumberOnDelete: boolean(v.autoRenumberOnDelete, d.autoRenumberOnDelete),
+    autoBalloonSize: roundPt(
+      number(v.autoBalloonSize, d.autoBalloonSize, MIN_MARKER_SIZE, MAX_MARKER_SIZE),
+    ),
+    viewMode: v.viewMode === 'original' ? 'original' : 'balloon',
+    showBalloons: boolean(v.showBalloons, d.showBalloons),
+    showDimensionLabels: boolean(v.showDimensionLabels, d.showDimensionLabels),
+    showDimensionHighlights: boolean(v.showDimensionHighlights, d.showDimensionHighlights),
+    showLeaderLines: boolean(v.showLeaderLines, d.showLeaderLines),
+    gdtBlankMode: boolean(v.gdtBlankMode, d.gdtBlankMode),
+    toleranceStandards,
+    activeToleranceStandardId,
+    activeOcrModelId:
+      typeof v.activeOcrModelId === 'string' && v.activeOcrModelId.trim()
+        ? v.activeOcrModelId.trim()
+        : d.activeOcrModelId,
+    revealAnimationEnabled: boolean(v.revealAnimationEnabled, d.revealAnimationEnabled),
+    revealAnimationSpeed: Math.round(number(v.revealAnimationSpeed, d.revealAnimationSpeed, 20, 400)),
+    revealFollowCamera: boolean(v.revealFollowCamera, d.revealFollowCamera),
     linked: isLinkActive(linkedFields),
     linkedFields,
     zoomMode: v.zoomMode === 'custom' ? 'custom' : 'fit',
@@ -115,6 +184,8 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
       quality: [1, 0.98, 0.95, 0.9].includes(Number(image.quality)) ? Number(image.quality) : 0.95,
       annotations: boolean(image.annotations, true),
       budgetMode: normalizeImageBudgetMode(image.budgetMode),
+      exportExcel: boolean(image.exportExcel, d.imageExport.exportExcel),
+      embedImageInExcel: boolean(image.embedImageInExcel, d.imageExport.embedImageInExcel),
     },
   };
 }

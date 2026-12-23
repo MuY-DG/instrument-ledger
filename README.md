@@ -83,6 +83,21 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 To compile a desktop binary locally, run `pnpm tauri build --no-bundle`. The desktop stack is Tauri 2, Rust, React, TypeScript, and SQLite.
 
+### Build cache & artifact cleanup
+
+The repository includes automatic build-cache housekeeping ([`scripts/tauri-cli.mjs`](scripts/tauri-cli.mjs), [`scripts/tauri-cache.mjs`](scripts/tauri-cache.mjs)) and desktop-focused dev profile settings in [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml) so `src-tauri/target/` does not keep growing across version bumps:
+
+- **Automatic overwrite & version pruning**: `pnpm tauri build` clears the previous `bundle/` directory before packaging so only the latest installers are kept. When `src-tauri/Cargo.toml` bumps version, the next `pnpm tauri dev` or `pnpm tauri build` automatically prunes stale `instrument-ledger` artifacts while keeping third-party Rust dependencies cached. Set `TAURI_SKIP_AUTO_CLEAN=1` to bypass this step.
+- **Manual cleanup commands**:
+
+```bash
+# Fast cleanup: remove stale artifacts and installer bundles for this crate while keeping third-party Rust dependency caches
+pnpm clean:rust
+
+# Full cleanup: remove the entire src-tauri/target/ directory to reclaim all Rust build space
+pnpm clean:rust:all
+```
+
 ## ⭐ Star History
 
 <a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&type=date&legend=top-left">

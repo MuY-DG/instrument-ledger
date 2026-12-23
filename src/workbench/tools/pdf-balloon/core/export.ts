@@ -14,6 +14,74 @@ export interface ImageOptions {
   pages: number[];
   annotations: boolean;
   budgetMode: ImageBudgetMode;
+  exportExcel?: boolean;
+  toleranceStandardId?: string;
+  embedImageInExcel?: boolean;
+}
+
+export interface RenderedPageImage {
+  pageNumber: number;
+  bytes: Uint8Array;
+  ext: 'jpeg' | 'png';
+  width: number;
+  height: number;
+  name: string;
+}
+
+/**
+ * Renders a single annotated PDF page into a compact JPEG/PNG buffer suitable for
+ * embedding into the right side of the exported CMM Excel workbook.
+ */
+export async function renderAnnotatedPageForExcel(
+  session: PdfSession,
+  markers: Marker[],
+  pageNumber: number,
+  signal: AbortSignal,
+  targetDpi = 150,
+): Promise<RenderedPageImage> {
+  signal.throwIfAborted();
+  const page = await session.doc.getPage(pageNumber);
+  const info = session.pages[pageNumber - 1];
+  // Cap pixel dimensions so embedded Excel sheets stay snappy (~max 2400px longest side)
+  const maxSide = 2400;
+  const maxScale = Math.min(targetDpi / 72, maxSide / Math.max(1, info.width, info.height));
+  const scale = Math.max(0.5, maxScale);
+  const viewport = page.getViewport({ scale });
+  const dimensions = exportDimensions(viewport, 1);
+  const canvas = document.createElement('canvas');
+  let task: ReturnType<typeof page.render> | undefined;
+  const abort = () => task?.cancel();
+  try {
+    canvas.width = dimensions.width;
+    canvas.height = dimensions.height;
+    task = page.render({ canvas, viewport, background: '#ffffff' });
+    signal.addEventListener('abort', abort, { once: true });
+    await task.promise;
+    signal.throwIfAborted();
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('无法创建插图画布');
+    drawMarkers(
+      ctx,
+      markers.filter((a) => a.page === pageNumber),
+      scale,
+    );
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.9),
+    );
+    if (!blob) throw new Error(`第 ${pageNumber} 页插图编码失败`);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return {
+      pageNumber,
+      bytes,
+      ext: 'jpeg',
+      width: dimensions.width,
+      height: dimensions.height,
+      name: `${session.name}_p${pageNumber}`,
+    };
+  } finally {
+    signal.removeEventListener('abort', abort);
+    canvas.width = canvas.height = 0;
+  }
 }
 
 export async function download(blob: Blob, name: string): Promise<SaveFileResult> {

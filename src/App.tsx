@@ -2352,6 +2352,23 @@ export default function App() {
     );
   }, []);
 
+  const handleWorkbenchCacheLimitChanged = useCallback((nextMb: number) => {
+    setSettings((prev) => ({ ...prev, workbenchCacheLimitMb: nextMb }));
+  }, []);
+
+  const handleWorkbenchCacheCleared = useCallback(() => {
+    setMountedWorkbenchTools((prev) => prev.filter((id) => id !== "pdf-balloon"));
+    setActiveWorkbenchToolId((cur) => (cur === "pdf-balloon" ? null : cur));
+    setWorkbenchImmersive(false);
+    void import("@/workbench/tools/pdf-balloon/core/pdf")
+      .then((m) => m.clearPdfResourceCache())
+      .catch(() => {});
+  }, []);
+
+  const handleToggleWorkbenchImmersive = useCallback(() => {
+    setWorkbenchImmersive((v) => !v);
+  }, []);
+
   const hostOverlayOpen =
     commandOpen ||
     settingsModalOpen ||
@@ -4249,19 +4266,10 @@ export default function App() {
             theme={theme}
             immersive={workbenchImmersive}
             cacheLimitMb={settings.workbenchCacheLimitMb || 1024}
-            onCacheLimitChanged={(nextMb) =>
-              setSettings((prev) => ({ ...prev, workbenchCacheLimitMb: nextMb }))
-            }
-            onCacheCleared={() => {
-              setMountedWorkbenchTools((prev) => prev.filter((id) => id !== "pdf-balloon"));
-              setActiveWorkbenchToolId((cur) => (cur === "pdf-balloon" ? null : cur));
-              setWorkbenchImmersive(false);
-              void import("@/workbench/tools/pdf-balloon/core/pdf")
-                .then((m) => m.clearPdfResourceCache())
-                .catch(() => {});
-            }}
-            onToggleImmersive={() => setWorkbenchImmersive((v) => !v)}
-            onLaunchTool={(toolId) => launchWorkbenchTool(toolId)}
+            onCacheLimitChanged={handleWorkbenchCacheLimitChanged}
+            onCacheCleared={handleWorkbenchCacheCleared}
+            onToggleImmersive={handleToggleWorkbenchImmersive}
+            onLaunchTool={launchWorkbenchTool}
             onBackToHub={openWorkbenchHub}
             onCloseTool={closeWorkbenchTool}
             onNotify={notify}

@@ -1,4 +1,4 @@
-import React, { Component, Suspense, lazy, useEffect, useMemo, useRef } from "react";
+import React, { Component, Suspense, lazy, memo, useEffect, useMemo, useRef } from "react";
 import { motion } from "motion/react";
 import {
   AlertTriangle,
@@ -111,7 +111,7 @@ interface WorkbenchShellProps {
 
 const DEFAULT_IDLE_HIBERNATE_MS = 15 * 60 * 1000;
 
-export const WorkbenchShell: React.FC<WorkbenchShellProps> = ({
+export const WorkbenchShell: React.FC<WorkbenchShellProps> = memo(({
   visible,
   activeToolId,
   mountedToolIds,
@@ -140,6 +140,19 @@ export const WorkbenchShell: React.FC<WorkbenchShellProps> = ({
   const hibernateTimersRef = useRef<Map<string, number>>(new Map());
   const onCloseToolRef = useRef(onCloseTool);
   onCloseToolRef.current = onCloseTool;
+  const onConsumeIncomingFileRef = useRef(onConsumeIncomingFile);
+  onConsumeIncomingFileRef.current = onConsumeIncomingFile;
+  const consumeHandlersRef = useRef<Map<string, (fileId: string) => void>>(new Map());
+  const getConsumeHandler = (toolId: string) => {
+    let handler = consumeHandlersRef.current.get(toolId);
+    if (!handler) {
+      handler = (fileId: string) => {
+        onConsumeIncomingFileRef.current?.(toolId, fileId);
+      };
+      consumeHandlersRef.current.set(toolId, handler);
+    }
+    return handler;
+  };
 
   useEffect(() => {
     const timers = hibernateTimersRef.current;
@@ -300,9 +313,7 @@ export const WorkbenchShell: React.FC<WorkbenchShellProps> = ({
                   onNotify={onNotify}
                   incomingFile={incomingFiles?.[toolId] ?? null}
                   onConsumeIncomingFile={
-                    onConsumeIncomingFile
-                      ? (fileId) => onConsumeIncomingFile(toolId, fileId)
-                      : undefined
+                    onConsumeIncomingFile ? getConsumeHandler(toolId) : undefined
                   }
                 />
               </Suspense>
@@ -312,4 +323,4 @@ export const WorkbenchShell: React.FC<WorkbenchShellProps> = ({
       })}
     </div>
   );
-};
+});

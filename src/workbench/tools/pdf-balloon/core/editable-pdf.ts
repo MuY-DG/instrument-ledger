@@ -4,6 +4,7 @@ import {
   type PDFFont, type PDFOperator, type PDFObject,
 } from 'pdf-lib';
 import { EDITABLE_PDF_KEY, type PdfMarker, type PdfSaveOptions, type PdfWorkerResult } from './pdf-format';
+import { normalizeMarkerDimension } from './tolerance-rules';
 
 const workspaceKey = PDFName.of('FolioWorkspace');
 const markerKey = PDFName.of('FolioMarker');
@@ -27,6 +28,7 @@ function readMarker(value: unknown): PdfMarker {
       (data.borderWidth as number) < 0 || !nullableColor(data.borderColor) ||
       !nullableColor(data.fillColor) || !colorValue(data.textColor)) throw invalid();
   // Page and center come from the actual annotation, not stale JSON coordinates.
+  const dimension = normalizeMarkerDimension(data.dimension);
   return {
     id: data.id, page: 1, number: data.number as number,
     x: data.x as number, y: data.y as number,
@@ -35,6 +37,7 @@ function readMarker(value: unknown): PdfMarker {
     size: data.size as number, textSize: data.textSize as number,
     borderWidth: data.borderWidth as number, borderColor: data.borderColor as string | null,
     fillColor: data.fillColor as string | null, textColor: data.textColor,
+    ...(dimension ? { dimension } : {}),
   };
 }
 

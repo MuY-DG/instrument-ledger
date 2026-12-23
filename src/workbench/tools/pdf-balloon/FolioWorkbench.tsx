@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileUp,
   FileText,
@@ -30,15 +30,48 @@ import {
   Search,
   HardDrive,
   CheckCircle2,
+  Sparkles,
+  ScanSearch,
+  Link2,
+  Ban,
 } from 'lucide-react';
 import pdfPackage from 'pdfjs-dist/package.json';
 import { isTauriEnvironment } from '@/lib/themeTransition';
 import type { WorkbenchToolProps } from '../../types';
 import { pickPdfFileInTauri, readLocalFileAsWebFile } from '../../desktopBridge';
-import type { DocumentView, Marker, MarkerStyle, PdfSession, Tool } from './types';
+import type {
+  DimensionSourceKind,
+  DocumentView,
+  Marker,
+  MarkerDimension,
+  MarkerStyle,
+  PdfSession,
+  Rect,
+  Tool,
+} from './types';
 import type { ImageOptions } from './core/export';
 import { DEFAULT_STYLE } from './types';
 import { clamp, DEFAULT_PAGE_SPACING, MAX_PAGE_SPACING } from './core/geometry';
+import {
+  computeNextNumber,
+  deleteAndRenumberMarkers,
+  renumberMarkersSequential,
+} from './core/renumber';
+import {
+  analyzePdfPageVector,
+  bindMarkersToCandidatesExclusive,
+  buildAutoBalloonMarkers,
+  findNearestDimensionCandidate,
+  type PageVectorAnalysis,
+} from './core/vector-extract';
+import {
+  formatDimensionSummary,
+  formatNumberCompact,
+  lookupTolerance,
+  parseDimensionText,
+  recalculateMarkerDimension,
+  resolveActiveToleranceStandard,
+} from './core/tolerance-rules';
 import {
   clearDrafts,
   draftContent,
@@ -70,8 +103,16 @@ import type { ExportPreferences } from './core/preferences';
 import { Sidebar } from './components/Sidebar';
 import { Inspector } from './components/Inspector';
 import { Viewer } from './components/Viewer';
-import type { ViewerHandle } from './components/Viewer';
+import type { SnapHighlightPreview, ViewerHandle } from './components/Viewer';
 import { ExportDialog } from './components/ExportDialog';
+import { ExcelExportDialog, type ExcelExportOptions } from './components/ExcelExportDialog';
+import { OcrModelDialog } from './components/OcrModelDialog';
+import { ToleranceSettingsPanel } from './components/ToleranceSettingsPanel';
+import {
+  listOcrModels,
+  resolveReadyOcrModel,
+  type OcrModelInfo,
+} from './core/ocr-models';
 import { Dialog, FolioDialogContext } from './components/Dialog';
 import { ExportMenu } from './components/ExportMenu';
 import { Filename } from './components/Filename';
@@ -84,7 +125,28 @@ import './folio.css';
 interface Job {
   label: string;
   progress: number;
-  kind: 'open' | 'export';
+  kind: 'open' | 'export' | 'ocr';
+}
+
+interface RevealState {
+  visibleIds: Set<string>;
+  poppingIds: Set<string>;
+  current: number;
+  total: number;
+  summaryToast: string;
+}
+
+function rectsOverlapRatio(a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }): number {
+  const ix1 = Math.max(a.x, b.x);
+  const iy1 = Math.max(a.y, b.y);
+  const ix2 = Math.min(a.x + a.width, b.x + b.width);
+  const iy2 = Math.min(a.y + a.height, b.y + b.height);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const minArea = Math.max(1, Math.min(a.width * a.height, b.width * b.height));
+  return inter / minArea;
 }
 
 function findLastMatching<T>(items: T[], predicate: (item: T) => boolean): T | undefined {
@@ -94,7 +156,7 @@ function findLastMatching<T>(items: T[], predicate: (item: T) => boolean): T | u
   return undefined;
 }
 
-export function FolioWorkbench({
+export const FolioWorkbench = memo(function FolioWorkbench({
   active,
   hostOverlayOpen,
   theme,
@@ -107,24 +169,48 @@ export function FolioWorkbench({
   const [session, setSession] = useState<PdfSession | null>(null),
     [selected, setSelected] = useState(new Set<string>());
   const history = useHistory(preferences.markerStyle),
-    { items: markers, defaults, commit, commitSnapshot, replace, undo, redo } = history;
+    { items: markers, defaults, commit, commitSnapshot, replace, undo: rawUndo, redo: rawRedo } = history;
   const [nextNumber, setNextNumber] = useState(1),
     [linkedFields, setLinkedFields] = useState<LinkedStyleFields>(preferences.linkedFields);
+
+  const undo = useCallback(() => {
+    const prevSnapshot = history.current.current.past.at(-1);
+    rawUndo();
+    if (prevSnapshot) {
+      setNextNumber(computeNextNumber(prevSnapshot.items));
+    }
+  }, [history.current, rawUndo]);
+
+  const redo = useCallback(() => {
+    const nextSnapshot = history.current.current.future[0];
+    rawRedo();
+    if (nextSnapshot) {
+      setNextNumber(computeNextNumber(nextSnapshot.items));
+    }
+  }, [history.current, rawRedo]);
   const [inspectorPlacement, setInspectorPlacement] = useState(preferences.inspectorPlacement);
   const [sidebarTab, setSidebarTab] = useState(preferences.sidebarTab);
   const [zoomMode, setZoomMode] = useState(preferences.zoomMode);
   const [initialView, setInitialView] = useState<DocumentView>();
 
-  // Annotation is temporary; keep the underlying navigation tool across entry/exit.
-  const [navigationTool, setNavigationTool] = useState<Exclude<Tool, 'marker'>>('select');
-  const [addingMarker, setAddingMarker] = useState(false);
-  const tool: Tool = addingMarker ? 'marker' : navigationTool;
+  // Annotation & region OCR are temporary; keep the underlying navigation tool across entry/exit.
+  const [navigationTool, setNavigationTool] = useState<'select' | 'hand'>('select');
+  const [temporaryTool, setTemporaryTool] = useState<'marker' | 'ocr-region' | null>(null);
+  const [ocrTargetMarkerId, setOcrTargetMarkerId] = useState<string | null>(null);
+  const tool: Tool = temporaryTool ?? navigationTool;
   const setTool = useCallback((next: Tool) => {
-    if (next !== 'marker') setNavigationTool(next);
-    setAddingMarker(next === 'marker');
+    if (next === 'select' || next === 'hand') {
+      setNavigationTool(next);
+      setTemporaryTool(null);
+      setOcrTargetMarkerId(null);
+    } else {
+      setTemporaryTool(next);
+      if (next !== 'ocr-region') setOcrTargetMarkerId(null);
+    }
   }, []);
   const exitMarkerMode = useCallback(() => {
-    setAddingMarker(false);
+    setTemporaryTool(null);
+    setOcrTargetMarkerId(null);
     setSelected(new Set());
   }, []);
 
@@ -135,20 +221,37 @@ export function FolioWorkbench({
     [resizeHovered, setResizeHovered] = useState(false),
     [sidebarOpen, setSidebarOpen] = useState(preferences.sidebarOpen);
 
-  useLayoutEffect(() => {
-    setPreferences((p) => ({
-      ...p,
-      sidebarOpen,
-      sidebarTab,
-      inspectorPlacement,
-      wheelZoom,
-      wheelResize,
-      linked: isLinkActive(linkedFields),
-      linkedFields,
-      zoomMode,
-      zoomScale: scale,
-      markerStyle: defaults,
-    }));
+  useEffect(() => {
+    setPreferences((p) => {
+      const nextLinked = isLinkActive(linkedFields);
+      if (
+        p.sidebarOpen === sidebarOpen &&
+        p.sidebarTab === sidebarTab &&
+        p.inspectorPlacement === inspectorPlacement &&
+        p.wheelZoom === wheelZoom &&
+        p.wheelResize === wheelResize &&
+        p.linked === nextLinked &&
+        p.linkedFields === linkedFields &&
+        p.zoomMode === zoomMode &&
+        p.zoomScale === scale &&
+        p.markerStyle === defaults
+      ) {
+        return p;
+      }
+      return {
+        ...p,
+        sidebarOpen,
+        sidebarTab,
+        inspectorPlacement,
+        wheelZoom,
+        wheelResize,
+        linked: nextLinked,
+        linkedFields,
+        zoomMode,
+        zoomScale: scale,
+        markerStyle: defaults,
+      };
+    });
   }, [
     sidebarOpen,
     sidebarTab,
@@ -173,14 +276,49 @@ export function FolioWorkbench({
   const notificationId = useRef(0);
   const [resourceErrors, setResourceErrors] = useState<string[]>([]),
     [settings, setSettings] = useState(false),
-    [exportDialog, setExportDialog] = useState(false);
-  const [settingsPage, setSettingsPage] = useState<'general' | 'shortcuts' | 'resources'>('general');
+    [exportDialog, setExportDialog] = useState(false),
+    [excelExportDialog, setExcelExportDialog] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<'general' | 'tolerance' | 'shortcuts' | 'resources'>('general');
+  const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
+  const [snapPreview, setSnapPreview] = useState<SnapHighlightPreview | null>(null);
+  const [recognizeMenuOpen, setRecognizeMenuOpen] = useState(false);
+  const [recognizing, setRecognizing] = useState(false);
+  const [revealState, setRevealState] = useState<RevealState | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
+  const revealSummaryRef = useRef<string>('');
+  const [ocrModels, setOcrModels] = useState<OcrModelInfo[]>([]);
+  const [ocrModelDialog, setOcrModelDialog] = useState<{
+    mode: 'prompt' | 'manage';
+    reason?: string;
+  } | null>(null);
+  const pendingOcrActionRef = useRef<
+    | { kind: 'region'; markerId?: string }
+    | { kind: 'auto'; mode: 'auto-current' | 'auto-all' | 'bind-existing' | 'ocr-full-current' }
+    | null
+  >(null);
+  const recognizeMenuRef = useRef<HTMLDivElement>(null);
+  const vectorCacheRef = useRef<Map<string, PageVectorAnalysis>>(new Map());
+  const vectorInFlightRef = useRef<Map<string, Promise<PageVectorAnalysis>>>(new Map());
   const [recentPickerOpen, setRecentPickerOpen] = useState(false);
   const [confirmClearDrafts, setConfirmClearDrafts] = useState(false),
     [clearingDrafts, setClearingDrafts] = useState(false),
     [clearDraftError, setClearDraftError] = useState('');
   const [editing, setEditing] = useState<string | null>(null),
-    [editValue, setEditValue] = useState('');
+    [editValue, setEditValue] = useState(''),
+    [editNominal, setEditNominal] = useState(''),
+    [editTolPlus, setEditTolPlus] = useState(''),
+    [editTolMinus, setEditTolMinus] = useState(''),
+    [editSourceKind, setEditSourceKind] = useState<DimensionSourceKind>('manual'),
+    [editRawText, setEditRawText] = useState('');
+
+  const activeStandard = useMemo(
+    () =>
+      resolveActiveToleranceStandard(
+        preferences.toleranceStandards,
+        preferences.activeToleranceStandardId,
+      ),
+    [preferences.toleranceStandards, preferences.activeToleranceStandardId],
+  );
   const [password, setPassword] = useState<{
       incorrect: boolean;
       resolve: (value: string | null) => void;
@@ -211,6 +349,14 @@ export function FolioWorkbench({
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
+  const sidebarOpenRef = useRef(sidebarOpen);
+  sidebarOpenRef.current = sidebarOpen;
+
+  const displayMarkers = useMemo(
+    () => (revealState ? markers.filter((m) => revealState.visibleIds.has(m.id)) : markers),
+    [markers, revealState],
+  );
+
   const selectedMarkers = useMemo(
     () => markers.filter((a) => selected.has(a.id)),
     [markers, selected],
@@ -236,6 +382,140 @@ export function FolioWorkbench({
     setNotifications((current) =>
       [...current.filter((item) => item.text !== text), notification].slice(-3),
     );
+  }, []);
+
+  const stopRevealAnimation = useCallback(
+    (showSummaryToast = false) => {
+      if (revealTimerRef.current !== null) {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+      const summary = revealSummaryRef.current;
+      revealSummaryRef.current = '';
+      setRevealState(null);
+      if (showSummaryToast && summary) {
+        notify(summary);
+      }
+    },
+    [notify],
+  );
+
+  const focusMarkerCentered = useCallback(
+    (marker: Marker, delayMs = 0, durationMs?: number) => {
+      const target = marker.dimension?.bbox;
+      const fx = target ? (marker.x + target.x + target.width / 2) / 2 : marker.x;
+      const fy = target ? (marker.y + target.y + target.height / 2) / 2 : marker.y;
+      const run = () => {
+        if (!alive.current) return;
+        viewer.current?.focusPoint(marker.page, fx, fy, {
+          center: true,
+          animate: true,
+          durationMs,
+        });
+      };
+      if (delayMs > 0) {
+        window.setTimeout(run, delayMs);
+      } else {
+        run();
+      }
+    },
+    [],
+  );
+
+  const startRevealAnimation = useCallback(
+    (
+      keptIds: string[],
+      orderedNewMarkers: Marker[],
+      summaryToast: string,
+      options: { speedMs: number; followCamera: boolean; sidebarWasClosed: boolean },
+    ) => {
+      stopRevealAnimation(false);
+      if (!orderedNewMarkers.length) {
+        if (summaryToast) notify(summaryToast);
+        return;
+      }
+
+      const speed = clamp(options.speedMs, 20, 400);
+      const baseVisible = new Set<string>(keptIds);
+      const recentPopQueue: string[] = [];
+      revealSummaryRef.current = summaryToast;
+      setRevealState({
+        visibleIds: new Set(baseVisible),
+        poppingIds: new Set(),
+        current: 0,
+        total: orderedNewMarkers.length,
+        summaryToast,
+      });
+
+      let idx = 0;
+      let lastPage = -1;
+
+      const step = () => {
+        if (!alive.current) return;
+        const m = orderedNewMarkers[idx];
+        baseVisible.add(m.id);
+        recentPopQueue.push(m.id);
+        if (recentPopQueue.length > 4) recentPopQueue.shift();
+
+        const isFirst = idx === 0;
+        const isLast = idx === orderedNewMarkers.length - 1;
+        const pageChanged = lastPage !== -1 && m.page !== lastPage;
+        lastPage = m.page;
+
+        setRevealState({
+          visibleIds: new Set(baseVisible),
+          poppingIds: new Set(recentPopQueue),
+          current: idx + 1,
+          total: orderedNewMarkers.length,
+          summaryToast,
+        });
+
+        if (options.followCamera) {
+          const target = m.dimension?.bbox;
+          const fx = target ? (m.x + target.x + target.width / 2) / 2 : m.x;
+          const fy = target ? (m.y + target.y + target.height / 2) / 2 : m.y;
+          const panDuration = clamp(Math.round(speed * 2.4), 140, 320);
+          viewer.current?.focusPoint(m.page, fx, fy, {
+            center: true,
+            animate: true,
+            durationMs: panDuration,
+            onlyIfOutsideMargin: isFirst || isLast || pageChanged ? undefined : 0.22,
+          });
+        }
+
+        idx++;
+        if (idx < orderedNewMarkers.length) {
+          const extraPageDelay = pageChanged ? 140 : 0;
+          revealTimerRef.current = window.setTimeout(step, speed + extraPageDelay);
+        } else {
+          revealTimerRef.current = window.setTimeout(() => {
+            if (!alive.current) return;
+            revealTimerRef.current = null;
+            const msg = revealSummaryRef.current;
+            revealSummaryRef.current = '';
+            setRevealState(null);
+            if (msg) notify(msg);
+          }, 260);
+        }
+      };
+
+      const initialDelay = options.sidebarWasClosed ? 220 : 30;
+      revealTimerRef.current = window.setTimeout(step, initialDelay);
+    },
+    [notify, stopRevealAnimation],
+  );
+
+  useEffect(() => {
+    stopRevealAnimation(false);
+  }, [session?.id, stopRevealAnimation]);
+
+  useEffect(() => {
+    return () => {
+      if (revealTimerRef.current !== null) {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+    };
   }, []);
 
   const dismissNotification = useCallback((id: number) => {
@@ -383,7 +663,7 @@ export function FolioWorkbench({
     };
   }, [flushMetadataNow]);
 
-  // Refresh cache usage stats when opening Folio Settings
+  // Refresh cache usage stats and OCR model status when opening Folio Settings
   useEffect(() => {
     if (!settings) return;
     let cancelled = false;
@@ -392,10 +672,28 @@ export function FolioWorkbench({
         if (!cancelled) setCacheStats(stats);
       })
       .catch(() => {});
+    void listOcrModels()
+      .then((models) => {
+        if (!cancelled) setOcrModels(models);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [settings, libraryRevision]);
+
+  // Pre-fetch local OCR model catalog status once on mount
+  useEffect(() => {
+    let cancelled = false;
+    void listOcrModels()
+      .then((models) => {
+        if (!cancelled) setOcrModels(models);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function openFile(
     file: File,
@@ -754,48 +1052,838 @@ export function FolioWorkbench({
     }
   }
 
+  const ensurePageVectorAnalysis = useCallback(
+    async (
+      targetSession: PdfSession,
+      pageNumber: number,
+      standard = activeStandard,
+      gdtBlank = preferences.gdtBlankMode,
+    ): Promise<PageVectorAnalysis> => {
+      const cacheKey = `${targetSession.id}:${pageNumber}:${standard.id}:${gdtBlank ? '1' : '0'}`;
+      const cached = vectorCacheRef.current.get(cacheKey);
+      if (cached) return cached;
+      const pending = vectorInFlightRef.current.get(cacheKey);
+      if (pending) return pending;
+      const promise = (async () => {
+        const page = await targetSession.doc.getPage(pageNumber);
+        const analysis = await analyzePdfPageVector(page, pageNumber, standard, { gdtBlank });
+        vectorCacheRef.current.set(cacheKey, analysis);
+        return analysis;
+      })();
+      vectorInFlightRef.current.set(cacheKey, promise);
+      try {
+        return await promise;
+      } finally {
+        vectorInFlightRef.current.delete(cacheKey);
+      }
+    },
+    [activeStandard, preferences.gdtBlankMode],
+  );
+
+  // Clear vector analysis cache when switching document or changing tolerance ranges
+  useEffect(() => {
+    vectorCacheRef.current.clear();
+    vectorInFlightRef.current.clear();
+    setSnapPreview(null);
+  }, [session?.id, preferences.toleranceStandards, preferences.gdtBlankMode]);
+
+  // Silently pre-warm vector analysis for the current page so semi-auto clicking is instant
+  useEffect(() => {
+    if (!session) return;
+    void ensurePageVectorAnalysis(session, currentPage).catch(() => {});
+  }, [session, currentPage, ensurePageVectorAnalysis]);
+
+  // Close recognize popover on outside click / Escape
+  useEffect(() => {
+    if (!recognizeMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!recognizeMenuRef.current?.contains(e.target as Node)) setRecognizeMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setRecognizeMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [recognizeMenuOpen]);
+
+  // Clear snap preview when leaving marker mode
+  useEffect(() => {
+    if (tool !== 'marker') setSnapPreview(null);
+  }, [tool]);
+
+  const handleMarkerPointerMove = useCallback(
+    (pos: { page: number; x: number; y: number } | null) => {
+      const current = sessionRef.current;
+      if (!pos || !current || tool !== 'marker') {
+        setSnapPreview((prev) => (prev ? null : prev));
+        return;
+      }
+      const cacheKey = `${current.id}:${pos.page}:${activeStandard.id}:${preferences.gdtBlankMode ? '1' : '0'}`;
+      const analysis = vectorCacheRef.current.get(cacheKey);
+      if (!analysis || !analysis.allCandidates.length) {
+        setSnapPreview((prev) => (prev ? null : prev));
+        return;
+      }
+      const claimed = history.current.current.items
+        .filter((m) => m.page === pos.page && m.dimension?.bbox)
+        .map((m) => m.dimension!.bbox!);
+      const nearest = findNearestDimensionCandidate(
+        analysis.allCandidates,
+        pos.x,
+        pos.y,
+        40,
+        claimed,
+      );
+      if (!nearest) {
+        setSnapPreview((prev) => (prev ? null : prev));
+        return;
+      }
+      const label = formatDimensionSummary(nearest.dimension);
+      setSnapPreview((prev) =>
+        prev &&
+        prev.page === pos.page &&
+        prev.rect.x === nearest.highlightBbox.x &&
+        prev.rect.y === nearest.highlightBbox.y &&
+        prev.label === label
+          ? prev
+          : { page: pos.page, rect: nearest.highlightBbox, label },
+      );
+    },
+    [tool, activeStandard.id, preferences.gdtBlankMode, history.current],
+  );
+
   const addMarker = useCallback(
     (page: number, x: number, y: number) => {
       const id = createId();
-      commit((items) => [...items, { ...defaults, id, page, x, y, number: nextNumber }]);
+      const current = sessionRef.current;
+      let boundDimension: MarkerDimension | undefined;
+      let needsAsyncBind = false;
+      const claimed = history.current.current.items
+        .filter((m) => m.page === page && m.dimension?.bbox)
+        .map((m) => m.dimension!.bbox!);
+      if (current) {
+        const cacheKey = `${current.id}:${page}:${activeStandard.id}:${preferences.gdtBlankMode ? '1' : '0'}`;
+        const analysis = vectorCacheRef.current.get(cacheKey);
+        if (analysis) {
+          const nearest = findNearestDimensionCandidate(
+            analysis.allCandidates,
+            x,
+            y,
+            42,
+            claimed,
+          );
+          if (nearest) boundDimension = { ...nearest.dimension };
+        } else {
+          needsAsyncBind = true;
+        }
+      }
+      commit((items) => [
+        ...items,
+        {
+          ...defaults,
+          id,
+          page,
+          x,
+          y,
+          number: nextNumber,
+          ...(boundDimension ? { dimension: boundDimension } : {}),
+        },
+      ]);
       setSelected(new Set([id]));
       setNextNumber((n) => n + 1);
+      if (preferences.viewMode === 'original') {
+        setPreferences((p) => ({ ...p, viewMode: 'balloon' }));
+      }
+
+      if (needsAsyncBind && current) {
+        void ensurePageVectorAnalysis(current, page)
+          .then((analysis) => {
+            if (!alive.current || sessionRef.current?.id !== current.id) return;
+            const liveClaimed = history.current.current.items
+              .filter((m) => m.page === page && m.id !== id && m.dimension?.bbox)
+              .map((m) => m.dimension!.bbox!);
+            const nearest = findNearestDimensionCandidate(
+              analysis.allCandidates,
+              x,
+              y,
+              42,
+              liveClaimed,
+            );
+            if (!nearest) return;
+            commit((items) =>
+              items.map((m) =>
+                m.id === id && !m.dimension ? { ...m, dimension: { ...nearest.dimension } } : m,
+              ),
+            );
+          })
+          .catch(() => {});
+      }
     },
-    [commit, defaults, nextNumber],
+    [
+      commit,
+      defaults,
+      nextNumber,
+      activeStandard.id,
+      preferences.gdtBlankMode,
+      preferences.viewMode,
+      ensurePageVectorAnalysis,
+      history.current,
+      setPreferences,
+    ],
   );
 
   const deleteMarkers = useCallback(
     (ids: Set<string>) => {
       if (!ids.size) return;
-      commit((items) => items.filter((a) => !ids.has(a.id)));
+      const autoRenumber = preferences.autoRenumberOnDelete;
+      let computedNext = nextNumberRef.current;
+      commit((items) => {
+        const res = deleteAndRenumberMarkers(items, ids, autoRenumber);
+        computedNext = res.nextNumber;
+        return res.items;
+      });
+      setNextNumber(computedNext);
       setSelected(new Set());
-      notify(`已删除 ${ids.size} 个标注，可撤销恢复`);
+      setHoveredMarkerId((prev) => (prev && ids.has(prev) ? null : prev));
+      notify(
+        autoRenumber
+          ? `已删除 ${ids.size} 个标注并顺延重排序号，可撤销恢复`
+          : `已删除 ${ids.size} 个标注，可撤销恢复`,
+      );
     },
-    [commit, notify],
+    [commit, notify, preferences.autoRenumberOnDelete],
   );
 
-  function changeStyle(value: Partial<MarkerStyle>, sourceKey?: LinkedStyleKey) {
-    const apply = (style: MarkerStyle): MarkerStyle => {
-      if (sourceKey && typeof value[sourceKey] === 'number') {
-        return scaleLinkedStyle(style, style, sourceKey, value[sourceKey]!, linkedFields);
-      }
-      return { ...style, ...value };
-    };
-    const equal = (a: MarkerStyle, b: MarkerStyle) =>
-      (Object.keys(DEFAULT_STYLE) as (keyof MarkerStyle)[]).every((key) => a[key] === b[key]);
-    commitSnapshot((state) => {
-      const nextDefaults = apply(state.defaults);
-      const next = state.items.map((a) => {
-        if (!selected.has(a.id)) return a;
-        const style = apply(a);
-        return equal(style, a) ? a : { ...a, ...style };
-      });
-      return {
-        defaults: equal(state.defaults, nextDefaults) ? state.defaults : nextDefaults,
-        items: next.every((a, i) => a === state.items[i]) ? state.items : next,
-      };
+  const renumberAllMarkers = useCallback(() => {
+    const currentItems = history.current.current.items;
+    if (!currentItems.length) return;
+    let computedNext = 1;
+    commit((items) => {
+      const res = renumberMarkersSequential(items, 1);
+      computedNext = res.nextNumber;
+      return res.items;
     });
-  }
+    setNextNumber(computedNext);
+    notify(`已按顺序重排序号为 1–${currentItems.length}`);
+  }, [commit, history.current, notify]);
+
+  const updateMarkerDimension = useCallback(
+    (markerId: string, dimension: MarkerDimension | undefined) => {
+      commit((items) =>
+        items.map((m) => {
+          if (m.id !== markerId) return m;
+          if (!dimension) {
+            const { dimension: _removed, ...rest } = m;
+            return rest;
+          }
+          return { ...m, dimension };
+        }),
+      );
+    },
+    [commit],
+  );
+
+  const applyActiveToleranceStandard = useCallback(
+    (
+      standardId: string,
+      standardsOverride?: typeof preferences.toleranceStandards,
+      options?: { silent?: boolean },
+    ) => {
+      const pool = standardsOverride ?? preferences.toleranceStandards;
+      const std = resolveActiveToleranceStandard(pool, standardId);
+      setPreferences((p) => ({
+        ...p,
+        ...(standardsOverride ? { toleranceStandards: standardsOverride } : {}),
+        activeToleranceStandardId: std.id,
+      }));
+      // Recompute stored 'standard' markers to keep draft & UI synchronized
+      let updatedCount = 0;
+      let totalMarkers = 0;
+      commit((items) => {
+        totalMarkers = items.length;
+        let changed = false;
+        const next = items.map((m) => {
+          if (!m.dimension || m.dimension.sourceKind !== 'standard') return m;
+          const updated = recalculateMarkerDimension(m.dimension, std);
+          if (updated === m.dimension) return m;
+          changed = true;
+          updatedCount++;
+          return { ...m, dimension: updated };
+        });
+        return changed ? next : items;
+      });
+      if (!options?.silent) {
+        if (updatedCount > 0) {
+          notify(`已切换公差约定「${std.name}」并生效，已自动更新 ${updatedCount} 处未注公差`);
+        } else if (totalMarkers > 0) {
+          notify(`已切换公差约定「${std.name}」并生效，当前未注公差已同步`);
+        } else {
+          notify(`已切换公差约定「${std.name}」并生效，后续识别将按此标准计算`);
+        }
+      }
+    },
+    [commit, notify, preferences.toleranceStandards, setPreferences],
+  );
+
+  const ensureReadyOcrModel = useCallback(
+    async (
+      pendingAction:
+        | { kind: 'region'; markerId?: string }
+        | { kind: 'auto'; mode: 'auto-current' | 'auto-all' | 'bind-existing' | 'ocr-full-current' },
+      reason: string,
+    ): Promise<OcrModelInfo | null> => {
+      const models = await listOcrModels();
+      if (!alive.current) return null;
+      setOcrModels(models);
+      const ready = resolveReadyOcrModel(models, preferences.activeOcrModelId);
+      if (ready) {
+        if (ready.id !== preferences.activeOcrModelId) {
+          setPreferences((p) => ({ ...p, activeOcrModelId: ready.id }));
+        }
+        return ready;
+      }
+      pendingOcrActionRef.current = pendingAction;
+      setOcrModelDialog({ mode: 'prompt', reason });
+      return null;
+    },
+    [preferences.activeOcrModelId, setPreferences],
+  );
+
+  const openOcrModelManager = useCallback(async () => {
+    setRecognizeMenuOpen(false);
+    setSettings(false);
+    try {
+      const models = await listOcrModels();
+      if (!alive.current) return;
+      setOcrModels(models);
+      pendingOcrActionRef.current = null;
+      setOcrModelDialog({ mode: 'manage' });
+    } catch (e) {
+      notify(`读取 OCR 模型列表失败：${e instanceof Error ? e.message : String(e)}`, true);
+    }
+  }, [notify]);
+
+  const activateRegionOcrTool = useCallback(
+    (targetMarkerId?: string) => {
+      setOcrTargetMarkerId(targetMarkerId ?? null);
+      setTemporaryTool('ocr-region');
+      if (preferences.viewMode === 'original') {
+        setPreferences((p) => ({ ...p, viewMode: 'balloon' }));
+      }
+      const target = targetMarkerId
+        ? history.current.current.items.find((m) => m.id === targetMarkerId)
+        : undefined;
+      notify(
+        target
+          ? `请在图纸上拖动框选序号 #${target.number} 的尺寸区域（右键或 Esc 退出）`
+          : '请在图纸上拖动框选要 RapidOCR 识别的尺寸区域（右键或 Esc 退出）',
+      );
+    },
+    [preferences.viewMode, setPreferences, history.current, notify],
+  );
+
+  const startRegionOcr = useCallback(
+    async (targetMarkerId?: string) => {
+      if (!sessionRef.current || busy || recognizing) return;
+      setRecognizeMenuOpen(false);
+      try {
+        const ready = await ensureReadyOcrModel(
+          { kind: 'region', markerId: targetMarkerId },
+          '框选 OCR 调用本地离线 RapidOCR 模型，首次使用前请先选择并下载模型（下载后永久离线可用）。',
+        );
+        if (!ready) return;
+        activateRegionOcrTool(targetMarkerId);
+      } catch (e) {
+        notify(`检查 OCR 模型失败：${e instanceof Error ? e.message : String(e)}`, true);
+      }
+    },
+    [busy, recognizing, ensureReadyOcrModel, activateRegionOcrTool, notify],
+  );
+
+  const handleOcrRegionSelect = useCallback(
+    async (pageNumber: number, rect: { x: number; y: number; width: number; height: number }) => {
+      const current = sessionRef.current;
+      if (!current || recognizing || exportController.current) return;
+      stopRevealAnimation(false);
+      const targetId = ocrTargetMarkerId;
+      const readyModel = await ensureReadyOcrModel(
+        { kind: 'region', markerId: targetId ?? undefined },
+        '本地 OCR 模型尚未就绪，请先选择并下载模型。',
+      );
+      if (!readyModel) return;
+
+      const ac = new AbortController();
+      exportController.current = ac;
+      setRecognizing(true);
+      setJob({ label: `正在运行本地 ${readyModel.name} 识别选中区域…`, progress: 35, kind: 'ocr' });
+      try {
+        const { runRapidOcrOnRegion } = await import('./core/rapidocr-client');
+        const res = await runRapidOcrOnRegion(current, pageNumber, rect, activeStandard, {
+          modelId: readyModel.id,
+          gdtBlank: preferences.gdtBlankMode,
+          signal: ac.signal,
+        });
+        ac.signal.throwIfAborted();
+
+        const sidebarWasClosed = !sidebarOpenRef.current;
+
+        if (targetId) {
+          // Single-target re-OCR for a specific existing marker
+          let matchedDim: MarkerDimension | null = null;
+          if (res.candidates.length > 0) {
+            const best = [...res.candidates].sort(
+              (a, b) =>
+                b.highlightBbox.width * b.highlightBbox.height -
+                a.highlightBbox.width * a.highlightBbox.height,
+            )[0];
+            matchedDim = { ...best.dimension };
+          } else if (res.rawCombinedText) {
+            const fallback = parseDimensionText(res.rawCombinedText, activeStandard, {
+              gdtBlank: preferences.gdtBlankMode,
+            });
+            if (fallback) {
+              matchedDim = { ...fallback.dimension, bbox: rect };
+            } else if (/\d/.test(res.rawCombinedText)) {
+              matchedDim = {
+                rawText: res.rawCombinedText,
+                nominal: null,
+                tolPlus: null,
+                tolMinus: null,
+                sourceKind: 'manual',
+                bbox: rect,
+              };
+            }
+          }
+
+          if (!matchedDim) {
+            notify('选中区域未识别到有效尺寸数据，请框选完整的尺寸数字', true);
+            return;
+          }
+
+          let updatedMarker: Marker | null = null;
+          commit((items) =>
+            items.map((m) => {
+              if (m.id !== targetId) return m;
+              const next = { ...m, dimension: matchedDim! };
+              updatedMarker = next;
+              return next;
+            }),
+          );
+          setSelected(new Set([targetId]));
+          setTemporaryTool(null);
+          setOcrTargetMarkerId(null);
+          setSidebarOpen(true);
+          setSidebarTab('markers');
+          if (updatedMarker) {
+            focusMarkerCentered(updatedMarker, sidebarWasClosed ? 240 : 40);
+          }
+          const summary = formatDimensionSummary(matchedDim);
+          notify(
+            summary
+              ? `序号 #${(updatedMarker as Marker | null)?.number ?? ''} RapidOCR 识别成功：${summary}`
+              : `序号 #${(updatedMarker as Marker | null)?.number ?? ''} 识别原文「${matchedDim.rawText}」，可双击微调数值`,
+          );
+          return;
+        }
+
+        // Free marquee OCR: recognize ALL valid dimension candidates inside the dragged box!
+        let validCandidates = res.candidates.filter(
+          (c) => c.dimension.nominal !== null || c.dimension.sourceKind === 'gdt',
+        );
+
+        // Single-dimension combined fallback only when parseDimensionText validates it as a real dimension
+        if (!validCandidates.length && res.rawCombinedText) {
+          const fallback = parseDimensionText(res.rawCombinedText, activeStandard, {
+            gdtBlank: preferences.gdtBlankMode,
+          });
+          if (fallback) {
+            validCandidates = [
+              {
+                id: `ocr-fallback-${Date.now()}`,
+                page: pageNumber,
+                rawText: res.rawCombinedText,
+                dimension: { ...fallback.dimension, bbox: rect },
+                fullBbox: rect,
+                highlightBbox: rect,
+                orientation: rect.height > rect.width * 1.35 ? 270 : 0,
+                excludedFromAuto: false,
+              },
+            ];
+          }
+        }
+
+        if (!validCandidates.length) {
+          notify('选中区域未识别到有效尺寸数据（空白或线条区域已自动过滤）', true);
+          return;
+        }
+
+        // Deduplicate against existing markers on the same page so dragging near an existing
+        // capture box border never creates duplicate ghost markers.
+        const existingOnPage = history.current.current.items.filter((m) => m.page === pageNumber);
+        const freshCandidates = validCandidates.filter((cand) => {
+          const cb = cand.highlightBbox;
+          const cx = cb.x + cb.width / 2;
+          const cy = cb.y + cb.height / 2;
+          return !existingOnPage.some((em) => {
+            const eb = em.dimension?.bbox;
+            if (!eb) return false;
+            if (rectsOverlapRatio(cb, eb) >= 0.4) return true;
+            const insideExisting =
+              cx >= eb.x - 1 && cx <= eb.x + eb.width + 1 && cy >= eb.y - 1 && cy <= eb.y + eb.height + 1;
+            const ex = eb.x + eb.width / 2;
+            const ey = eb.y + eb.height / 2;
+            const existingInsideCand =
+              ex >= cb.x - 1 && ex <= cb.x + cb.width + 1 && ey >= cb.y - 1 && ey <= cb.y + cb.height + 1;
+            return insideExisting || existingInsideCand;
+          });
+        });
+
+        if (!freshCandidates.length) {
+          notify('选中区域内的尺寸均已存在标注，无需重复添加');
+          return;
+        }
+
+        const pageInfo = current.pages[pageNumber - 1];
+        const startNum = nextNumberRef.current;
+        const placed = buildAutoBalloonMarkers(
+          freshCandidates,
+          pageInfo.width,
+          pageInfo.height,
+          defaults,
+          startNum,
+          existingOnPage,
+          createId,
+        );
+
+        if (!placed.length) {
+          notify('选中区域未识别到有效尺寸数据', true);
+          return;
+        }
+
+        const lastMarker = placed[placed.length - 1];
+        commit((items) => [...items, ...placed]);
+        setNextNumber(startNum + placed.length);
+        setSelected(new Set([lastMarker.id]));
+        setPreferences((p) => ({
+          ...p,
+          viewMode: 'balloon',
+          showBalloons: true,
+          showDimensionHighlights: true,
+          showLeaderLines: true,
+        }));
+        setSidebarOpen(true);
+        setSidebarTab('markers');
+
+        // Auto-center viewport on the last generated marker after the sidebar expands
+        focusMarkerCentered(lastMarker, sidebarWasClosed ? 240 : 40);
+
+        if (placed.length === 1) {
+          const summary = formatDimensionSummary(lastMarker.dimension);
+          notify(
+            summary
+              ? `已新建序号 #${lastMarker.number}（RapidOCR：${summary}）`
+              : `已新建序号 #${lastMarker.number}`,
+          );
+        } else {
+          notify(
+            `框选 OCR 识别完成：共新增 ${placed.length} 处尺寸（序号 #${placed[0].number}–#${lastMarker.number}）`,
+          );
+        }
+      } catch (e) {
+        if (!ac.signal.aborted) {
+          notify(`区域 OCR 失败：${e instanceof Error ? e.message : String(e)}`, true);
+        }
+      } finally {
+        exportController.current = null;
+        setRecognizing(false);
+        setJob(null);
+      }
+    },
+    [
+      recognizing,
+      stopRevealAnimation,
+      ocrTargetMarkerId,
+      ensureReadyOcrModel,
+      activeStandard,
+      preferences.gdtBlankMode,
+      commit,
+      defaults,
+      focusMarkerCentered,
+      history.current,
+      notify,
+      setPreferences,
+    ],
+  );
+
+  const runAutoRecognize = useCallback(
+    async (mode: 'auto-current' | 'auto-all' | 'bind-existing' | 'ocr-full-current') => {
+      const current = sessionRef.current;
+      if (!current || recognizing || busy || exportController.current) return;
+      setRecognizeMenuOpen(false);
+
+      let cachedReadyOcrModel: OcrModelInfo | null = null;
+      if (mode === 'ocr-full-current') {
+        try {
+          cachedReadyOcrModel = await ensureReadyOcrModel(
+            { kind: 'auto', mode },
+            '强制整页 OCR 识别需要先下载本地离线 RapidOCR 模型（仅首次下载）。',
+          );
+          if (!cachedReadyOcrModel) return;
+        } catch (e) {
+          notify(`检查 OCR 模型失败：${e instanceof Error ? e.message : String(e)}`, true);
+          return;
+        }
+      }
+
+      const ac = new AbortController();
+      exportController.current = ac;
+      setRecognizing(true);
+      try {
+        if (mode === 'bind-existing') {
+          const existing = history.current.current.items;
+          if (!existing.length) {
+            notify('当前还没有已有序号，可直接选择“全自动打序号并识别”');
+            return;
+          }
+          const pagesToScan = [...new Set(existing.map((m) => m.page))].sort((a, b) => a - b);
+          const analyses = new Map<number, PageVectorAnalysis>();
+          let ocrFallbackCount = 0;
+
+          for (const p of pagesToScan) {
+            ac.signal.throwIfAborted();
+            let a = await ensurePageVectorAnalysis(current, p);
+            if (!a.isVectorPage) {
+              if (!cachedReadyOcrModel) {
+                cachedReadyOcrModel = await ensureReadyOcrModel(
+                  { kind: 'auto', mode },
+                  `检测到第 ${p} 页为扫描/非矢量图纸，需要下载本地 OCR 模型才能完成识别。`,
+                );
+                if (!cachedReadyOcrModel) return;
+              }
+              const { runRapidOcrOnFullPage } = await import('./core/rapidocr-client');
+              a = await runRapidOcrOnFullPage(current, p, activeStandard, {
+                modelId: cachedReadyOcrModel.id,
+                gdtBlank: preferences.gdtBlankMode,
+                signal: ac.signal,
+                onProgress: (progress, label) => setJob({ progress, label, kind: 'ocr' }),
+              });
+              ocrFallbackCount++;
+            }
+            analyses.set(p, a);
+          }
+
+          // Exclusive 1-to-1 optimal assignment per page so two balloons NEVER share one dimension!
+          const bindingByMarkerId = new Map<string, MarkerDimension>();
+          for (const p of pagesToScan) {
+            const analysis = analyses.get(p);
+            if (!analysis) continue;
+            const pageMarkers = existing.filter(
+              (m) =>
+                m.page === p &&
+                !(m.dimension?.sourceKind === 'manual' && m.dimension.nominal !== null),
+            );
+            const matched = bindMarkersToCandidatesExclusive(
+              pageMarkers,
+              analysis.allCandidates,
+              54,
+            );
+            matched.forEach((cand, markerId) => {
+              bindingByMarkerId.set(markerId, { ...cand.dimension });
+            });
+          }
+
+          commit((items) =>
+            items.map((m) => {
+              const bound = bindingByMarkerId.get(m.id);
+              if (bound) return { ...m, dimension: bound };
+              if (m.dimension?.sourceKind === 'manual' && m.dimension.nominal !== null) return m;
+              // Clear stale duplicate bindings on unmatched markers so user clearly sees what needs Region OCR
+              if (m.dimension) {
+                const { dimension: _cleared, ...rest } = m;
+                return rest;
+              }
+              return m;
+            }),
+          );
+          setPreferences((p) => ({
+            ...p,
+            viewMode: 'balloon',
+            showDimensionHighlights: true,
+          }));
+          setSidebarOpen(true);
+          setSidebarTab('markers');
+          const unmatched = existing.length - bindingByMarkerId.size;
+          notify(
+            `一对一识别完成：已绑定 ${bindingByMarkerId.size} / ${existing.length} 个序号` +
+              (ocrFallbackCount ? `（含 ${ocrFallbackCount} 页非矢量 RapidOCR）` : '') +
+              (unmatched > 0 ? `；剩余 ${unmatched} 个可点右侧框选 OCR 补录` : ''),
+          );
+          return;
+        }
+
+        const targetPages =
+          mode === 'auto-all'
+            ? current.pages.map((p) => p.number)
+            : [currentPage];
+        const forceFullOcr = mode === 'ocr-full-current';
+
+        const existingItems = history.current.current.items;
+        const keptOtherPages =
+          mode === 'auto-all'
+            ? []
+            : existingItems.filter((m) => m.page !== currentPage);
+
+        const created: Marker[] = [];
+        let runningNumber =
+          keptOtherPages.length > 0 ? computeNextNumber(keptOtherPages) : 1;
+        let ocrPagesUsed = 0;
+        let gdtCount = 0;
+
+        const autoStyle = scaleLinkedStyle(
+          defaults,
+          defaults,
+          'size',
+          preferences.autoBalloonSize,
+          { size: true, textSize: true, borderWidth: true },
+        );
+
+        for (const pageNum of targetPages) {
+          ac.signal.throwIfAborted();
+          let analysis = forceFullOcr ? null : await ensurePageVectorAnalysis(current, pageNum);
+          if (!analysis || !analysis.isVectorPage) {
+            if (!cachedReadyOcrModel) {
+              cachedReadyOcrModel = await ensureReadyOcrModel(
+                { kind: 'auto', mode },
+                `检测到第 ${pageNum} 页为扫描/非矢量图纸，需要下载本地 OCR 模型才能完成自动识别。`,
+              );
+              if (!cachedReadyOcrModel) return;
+            }
+            const { runRapidOcrOnFullPage } = await import('./core/rapidocr-client');
+            analysis = await runRapidOcrOnFullPage(current, pageNum, activeStandard, {
+              modelId: cachedReadyOcrModel.id,
+              gdtBlank: preferences.gdtBlankMode,
+              signal: ac.signal,
+              onProgress: (progress, label) => setJob({ progress, label, kind: 'ocr' }),
+            });
+            ocrPagesUsed++;
+          }
+          const pageInfo = current.pages[pageNum - 1];
+          const placed = buildAutoBalloonMarkers(
+            analysis.autoCandidates,
+            pageInfo.width,
+            pageInfo.height,
+            autoStyle,
+            runningNumber,
+            [],
+            createId,
+          );
+          gdtCount += placed.filter((m) => m.dimension?.sourceKind === 'gdt').length;
+          created.push(...placed);
+          runningNumber += placed.length;
+        }
+
+        if (!created.length) {
+          notify('未在目标页面识别到有效工程尺寸，可使用「框选区域 OCR」手动补标', true);
+          return;
+        }
+
+        const merged = [...keptOtherPages, ...created];
+        const finalRes = renumberMarkersSequential(merged, 1);
+        const createdIds = new Set(created.map((m) => m.id));
+        const orderedNewlyCreated = finalRes.items.filter((m) => createdIds.has(m.id));
+        const keptIds = finalRes.items.filter((m) => !createdIds.has(m.id)).map((m) => m.id);
+        const sidebarWasClosed = !sidebarOpenRef.current;
+
+        commit(() => finalRes.items);
+        setNextNumber(finalRes.nextNumber);
+        setSelected(new Set());
+        setPreferences((p) => ({
+          ...p,
+          viewMode: 'balloon',
+          showBalloons: true,
+          showDimensionHighlights: true,
+          showLeaderLines: true,
+        }));
+        setSidebarOpen(true);
+        setSidebarTab('markers');
+
+        const summaryMsg =
+          `自动识别完成：共标注 ${created.length} 处尺寸` +
+          (gdtCount ? `（含 ${gdtCount} 处形位公差）` : '') +
+          (ocrPagesUsed ? ` · 已自动启用本地 RapidOCR 处理 ${ocrPagesUsed} 页非矢量图纸` : '');
+
+        if (preferences.revealAnimationEnabled && orderedNewlyCreated.length > 0) {
+          startRevealAnimation(keptIds, orderedNewlyCreated, summaryMsg, {
+            speedMs: preferences.revealAnimationSpeed,
+            followCamera: preferences.revealFollowCamera,
+            sidebarWasClosed,
+          });
+        } else {
+          notify(summaryMsg);
+        }
+      } catch (e) {
+        if (!ac.signal.aborted) {
+          notify(`识别失败：${e instanceof Error ? e.message : String(e)}`, true);
+        }
+      } finally {
+        exportController.current = null;
+        setRecognizing(false);
+        setJob(null);
+      }
+    },
+    [
+      activeStandard,
+      busy,
+      commit,
+      currentPage,
+      defaults,
+      ensurePageVectorAnalysis,
+      ensureReadyOcrModel,
+      history.current,
+      notify,
+      preferences.autoBalloonSize,
+      preferences.gdtBlankMode,
+      preferences.revealAnimationEnabled,
+      preferences.revealAnimationSpeed,
+      preferences.revealFollowCamera,
+      recognizing,
+      setPreferences,
+      startRevealAnimation,
+    ],
+  );
+
+  const changeStyle = useCallback(
+    (value: Partial<MarkerStyle>, sourceKey?: LinkedStyleKey) => {
+      const apply = (style: MarkerStyle): MarkerStyle => {
+        if (sourceKey && typeof value[sourceKey] === 'number') {
+          return scaleLinkedStyle(style, style, sourceKey, value[sourceKey]!, linkedFields);
+        }
+        return { ...style, ...value };
+      };
+      const equal = (a: MarkerStyle, b: MarkerStyle) =>
+        (Object.keys(DEFAULT_STYLE) as (keyof MarkerStyle)[]).every((key) => a[key] === b[key]);
+      commitSnapshot((state) => {
+        const nextDefaults = apply(state.defaults);
+        const next = state.items.map((a) => {
+          if (!selected.has(a.id)) return a;
+          const style = apply(a);
+          return equal(style, a) ? a : { ...a, ...style };
+        });
+        return {
+          defaults: equal(state.defaults, nextDefaults) ? state.defaults : nextDefaults,
+          items: next.every((a, i) => a === state.items[i]) ? state.items : next,
+        };
+      });
+    },
+    [commitSnapshot, linkedFields, selected],
+  );
 
   const resizeContext = useRef<{
     token: object;
@@ -805,59 +1893,71 @@ export function FolioWorkbench({
   } | null>(null);
   const keyboardResize = useRef<{ code: string; token: object } | null>(null);
 
-  function resizeMarkers(delta: number, token: object) {
-    if (
-      !selected.size ||
-      busy ||
-      !session ||
-      hostOverlayOpen ||
-      document.querySelector('.folio-workbench [role="dialog"]')
-    )
-      return;
-    const linkedKey = serializeLinkedFields(linkedFields);
-    let context = resizeContext.current;
-    if (
-      !context ||
-      context.token !== token ||
-      context.selected !== selected ||
-      context.linkedKey !== linkedKey
-    ) {
-      context = { token, selected, linkedKey, group: {} };
-      resizeContext.current = context;
-    }
-    commitSnapshot((state, baseline) => {
-      const original = new Map(baseline.items.map((a) => [a.id, a]));
-      const items = state.items.map((a) =>
-        selected.has(a.id) ? resizeStyle(a, original.get(a.id) ?? a, delta, linkedFields) : a,
-      );
-      if (items.every((a, i) => a === state.items[i])) return state;
-      const activeMarker = findLastMatching(items, (a) => selected.has(a.id));
-      if (!activeMarker) return state;
-      const sizeLinked = linkedFields.size && isLinkActive(linkedFields);
-      return {
-        items,
-        defaults: {
-          ...state.defaults,
-          size: activeMarker.size,
-          textSize: sizeLinked && linkedFields.textSize ? activeMarker.textSize : state.defaults.textSize,
-          borderWidth:
-            sizeLinked && linkedFields.borderWidth
-              ? activeMarker.borderWidth
-              : state.defaults.borderWidth,
-        },
-      };
-    }, context.group);
-  }
+  const resizeMarkers = useCallback(
+    (delta: number, token: object) => {
+      if (
+        !selected.size ||
+        busy ||
+        !session ||
+        hostOverlayOpen ||
+        document.querySelector('.folio-workbench [role="dialog"]')
+      )
+        return;
+      const linkedKey = serializeLinkedFields(linkedFields);
+      let context = resizeContext.current;
+      if (
+        !context ||
+        context.token !== token ||
+        context.selected !== selected ||
+        context.linkedKey !== linkedKey
+      ) {
+        context = { token, selected, linkedKey, group: {} };
+        resizeContext.current = context;
+      }
+      commitSnapshot((state, baseline) => {
+        const original = new Map(baseline.items.map((a) => [a.id, a]));
+        const items = state.items.map((a) =>
+          selected.has(a.id) ? resizeStyle(a, original.get(a.id) ?? a, delta, linkedFields) : a,
+        );
+        if (items.every((a, i) => a === state.items[i])) return state;
+        const activeMarker = findLastMatching(items, (a) => selected.has(a.id));
+        if (!activeMarker) return state;
+        const sizeLinked = linkedFields.size && isLinkActive(linkedFields);
+        return {
+          items,
+          defaults: {
+            ...state.defaults,
+            size: activeMarker.size,
+            textSize:
+              sizeLinked && linkedFields.textSize ? activeMarker.textSize : state.defaults.textSize,
+            borderWidth:
+              sizeLinked && linkedFields.borderWidth
+                ? activeMarker.borderWidth
+                : state.defaults.borderWidth,
+          },
+        };
+      }, context.group);
+    },
+    [busy, commitSnapshot, hostOverlayOpen, linkedFields, selected, session],
+  );
 
   const editMarker = useCallback(
     (id: string) => {
       const a = history.current.current.items.find((a) => a.id === id);
       if (a) {
+        const resolved = a.dimension
+          ? recalculateMarkerDimension(a.dimension, activeStandard)
+          : undefined;
         setEditing(id);
         setEditValue(String(a.number));
+        setEditNominal(formatNumberCompact(resolved?.nominal));
+        setEditTolPlus(formatNumberCompact(resolved?.tolPlus));
+        setEditTolMinus(formatNumberCompact(resolved?.tolMinus));
+        setEditSourceKind(resolved?.sourceKind ?? 'manual');
+        setEditRawText(resolved?.rawText ?? '');
       }
     },
-    [history.current],
+    [history.current, activeStandard],
   );
 
   function confirmNumber() {
@@ -866,9 +1966,99 @@ export function FolioWorkbench({
       notify('请输入 0 至 999999 之间的整数', true);
       return;
     }
-    commit((items) => items.map((a) => (a.id === editing ? { ...a, number: value } : a)));
+    const nomStr = editNominal.trim();
+    const tpStr = editTolPlus.trim();
+    const tmStr = editTolMinus.trim();
+    const nom = nomStr === '' ? null : Number(nomStr);
+    const tp = tpStr === '' ? null : Number(tpStr);
+    const tm = tmStr === '' ? null : Number(tmStr);
+    if (
+      (nomStr !== '' && !Number.isFinite(nom)) ||
+      (tpStr !== '' && !Number.isFinite(tp)) ||
+      (tmStr !== '' && !Number.isFinite(tm))
+    ) {
+      notify('尺寸与公差必须是有效数字或留空', true);
+      return;
+    }
+
+    commit((items) =>
+      items.map((a) => {
+        if (a.id !== editing) return a;
+        const hasAnyDim = nom !== null || tp !== null || tm !== null || editRawText.trim() !== '';
+        if (!hasAnyDim) {
+          const { dimension: _removed, ...rest } = a;
+          return { ...rest, number: value };
+        }
+        const nextDim: MarkerDimension = {
+          ...(a.dimension ?? {}),
+          rawText: editRawText.trim() || a.dimension?.rawText || nomStr,
+          nominal: nom,
+          tolPlus: tp,
+          tolMinus: tm,
+          sourceKind: editSourceKind,
+        };
+        return { ...a, number: value, dimension: nextDim };
+      }),
+    );
     setEditing(null);
-    notify(`序号已修改为 ${value}`);
+    notify(`序号 ${value} 已保存`);
+  }
+
+  async function runExcelExport(options: ExcelExportOptions) {
+    const current = session;
+    if (!current || job || exportController.current) return false;
+    const next = new AbortController();
+    exportController.current = next;
+    setExcelExportDialog(false);
+    setJob({ label: '正在生成三坐标数据表…', progress: 15, kind: 'export' });
+    try {
+      const [{ download, renderAnnotatedPageForExcel }, { buildCmmExcelBlob }] = await Promise.all([
+        import('./core/export'),
+        import('./core/cmm-excel'),
+      ]);
+      const std = resolveActiveToleranceStandard(preferences.toleranceStandards, options.standardId);
+      const embeddedImages = [];
+      if (options.embedImage && options.embedPages.length) {
+        for (let i = 0; i < options.embedPages.length; i++) {
+          next.signal.throwIfAborted();
+          const pageNum = options.embedPages[i];
+          setJob({
+            label: `正在渲染第 ${pageNum} 页标注图用于嵌入表格…`,
+            progress: 20 + Math.round(((i + 0.5) / options.embedPages.length) * 55),
+            kind: 'export',
+          });
+          embeddedImages.push(
+            await renderAnnotatedPageForExcel(current, markers, pageNum, next.signal),
+          );
+        }
+      }
+      setJob({ label: '正在写入三坐标模板…', progress: 85, kind: 'export' });
+      const blob = await buildCmmExcelBlob({
+        markers,
+        standard: std,
+        embeddedImages,
+      });
+      next.signal.throwIfAborted();
+      const saved = await download(blob, `${current.name}_三坐标数据.xlsx`);
+      if (saved.status === 'cancelled') return false;
+      setPreferences((p) => ({
+        ...p,
+        imageExport: { ...p.imageExport, embedImageInExcel: options.embedImage },
+      }));
+      notify(
+        options.embedImage
+          ? `已导出三坐标数据表（含 ${markers.length} 条数据与右侧标注图）`
+          : `已导出三坐标数据表（含 ${markers.length} 条数据）`,
+      );
+      return true;
+    } catch (e) {
+      if (!next.signal.aborted)
+        notify(`导出 Excel 失败：${e instanceof Error ? e.message : String(e)}`, true);
+      return false;
+    } finally {
+      exportController.current = null;
+      setJob(null);
+    }
   }
 
   async function runExport(options?: ImageOptions) {
@@ -887,7 +2077,9 @@ export function FolioWorkbench({
       kind: 'export',
     });
     try {
-      const { download, exportPdf, exportImages } = await import('./core/export');
+      const { download, exportPdf, exportImages, renderAnnotatedPageForExcel } = await import(
+        './core/export'
+      );
       if (options) {
         const result = await exportImages(
           current,
@@ -898,10 +2090,38 @@ export function FolioWorkbench({
         );
         const saved = await download(result.blob, result.name);
         if (saved.status === 'cancelled') return false;
+
+        let excelSaved = false;
+        if (options.exportExcel) {
+          setJob({ label: '正在同步生成三坐标数据表…', progress: 92, kind: 'export' });
+          const { buildCmmExcelBlob } = await import('./core/cmm-excel');
+          const std = resolveActiveToleranceStandard(
+            preferences.toleranceStandards,
+            options.toleranceStandardId ?? preferences.activeToleranceStandardId,
+          );
+          const embeddedImages = [];
+          if (options.embedImageInExcel) {
+            for (const pageNum of options.pages) {
+              next.signal.throwIfAborted();
+              embeddedImages.push(
+                await renderAnnotatedPageForExcel(current, markers, pageNum, next.signal),
+              );
+            }
+          }
+          const excelBlob = await buildCmmExcelBlob({
+            markers,
+            standard: std,
+            embeddedImages,
+          });
+          next.signal.throwIfAborted();
+          const resExcel = await download(excelBlob, `${current.name}_三坐标数据.xlsx`);
+          excelSaved = resExcel.status !== 'cancelled';
+        }
+
         notify(
           result.capped
-            ? '导出完成。部分大页面已降低分辨率以控制内存。'
-            : `已导出 ${options.pages.length} 页图片`,
+            ? `导出完成${excelSaved ? '（含三坐标数据表）' : ''}。部分大页面已降低分辨率以控制内存。`
+            : `已导出 ${options.pages.length} 页图片${excelSaved ? '及三坐标数据表 (.xlsx)' : ''}`,
         );
       } else {
         const editable = preferences.editablePdf;
@@ -911,7 +2131,7 @@ export function FolioWorkbench({
         if (saved.status === 'cancelled') return false;
         notify(
           editable
-            ? 'PDF 已保存，再次导入可继续编辑序号'
+            ? 'PDF 已保存，再次导入可继续编辑序号与尺寸数据'
             : '普通 PDF 已导出，序号已固定在页面中',
         );
       }
@@ -1005,6 +2225,7 @@ export function FolioWorkbench({
         viewer.current?.fit();
       } else if (e.key === 'Escape') {
         e.preventDefault();
+        stopRevealAnimation(true);
         exitMarkerMode();
         viewer.current?.focus();
       } else if (!command && ['n', 'v', 'h'].includes(k)) {
@@ -1066,7 +2287,7 @@ export function FolioWorkbench({
       document.removeEventListener('keyup', endResize);
       window.removeEventListener('blur', endResize);
     };
-  }, [commit, setTool, exitMarkerMode]);
+  }, [commit, setTool, exitMarkerMode, stopRevealAnimation]);
 
   function cancelJob() {
     controller.current?.abort();
@@ -1141,16 +2362,109 @@ export function FolioWorkbench({
     }
   }
 
+  const resizeAllMarkersToSize = useCallback(
+    (targetSize: number) => {
+      const clamped = clamp(Math.round(targetSize * 10) / 10, 6, 64);
+      setPreferences((p) => ({ ...p, autoBalloonSize: clamped }));
+      commitSnapshot((state) => {
+        const nextDefaults = scaleLinkedStyle(state.defaults, state.defaults, 'size', clamped, {
+          size: true,
+          textSize: true,
+          borderWidth: true,
+        });
+        const nextItems = state.items.map((a) => ({
+          ...a,
+          ...scaleLinkedStyle(a, a, 'size', clamped, {
+            size: true,
+            textSize: true,
+            borderWidth: true,
+          }),
+        }));
+        return { defaults: nextDefaults, items: nextItems };
+      });
+    },
+    [commitSnapshot, setPreferences],
+  );
+
+  const applyCurrentStyleToAll = useCallback(() => {
+    const base = activeStyle;
+    commitSnapshot((state) => ({
+      defaults: { ...base },
+      items: state.items.map((a) => ({
+        ...a,
+        size: base.size,
+        textSize: base.textSize,
+        borderWidth: base.borderWidth,
+        borderColor: base.borderColor,
+        fillColor: base.fillColor,
+        textColor: base.textColor,
+      })),
+    }));
+    setPreferences((p) => ({ ...p, autoBalloonSize: base.size }));
+    notify(`已将当前样式（圆圈 ${base.size} pt）应用到全部 ${markers.length} 个标注`);
+  }, [activeStyle, commitSnapshot, markers.length, notify, setPreferences]);
+
+  const handleSimplifiedPaletteChange = useCallback(
+    (simplifiedPalette: boolean) =>
+      setPreferences((current) => ({ ...current, simplifiedPalette })),
+    [setPreferences],
+  );
+
+  const handleInspectorNumber = useCallback(
+    (number: number) =>
+      commit((items) => items.map((a) => (selected.has(a.id) ? { ...a, number } : a))),
+    [commit, selected],
+  );
+
+  const handleInspectorReset = useCallback(() => {
+    commitSnapshot((state) => ({
+      defaults: DEFAULT_STYLE,
+      items: selected.size
+        ? state.items.map((a) => (selected.has(a.id) ? { ...a, ...DEFAULT_STYLE } : a))
+        : state.items,
+    }));
+  }, [commitSnapshot, selected]);
+
+  const handleSidebarStartRegionOcr = useCallback(
+    (markerId: string) => {
+      void startRegionOcr(markerId);
+    },
+    [startRegionOcr],
+  );
+
+  const handleSidebarJump = useCallback((page: number) => {
+    viewer.current?.jump(page);
+  }, []);
+
+  const handleSidebarFocusMarker = useCallback((marker: Marker) => {
+    const target = marker.dimension?.bbox;
+    const fx = target ? (marker.x + target.x + target.width / 2) / 2 : marker.x;
+    const fy = target ? (marker.y + target.y + target.height / 2) / 2 : marker.y;
+    viewer.current?.focusPoint(marker.page, fx, fy, { center: true, animate: true });
+  }, []);
+
+  const handleSidebarRecognizeExisting = useCallback(() => {
+    void runAutoRecognize('bind-existing');
+  }, [runAutoRecognize]);
+
+  const handleViewerOcrRegionSelect = useCallback(
+    (page: number, rect: Rect) => {
+      void handleOcrRegionSelect(page, rect);
+    },
+    [handleOcrRegionSelect],
+  );
+
+  const dialogContextValue = useMemo(
+    () => ({ active, hostOverlayOpen }),
+    [active, hostOverlayOpen],
+  );
+
   const inspector = (
     <Inspector
       simplifiedPalette={preferences.simplifiedPalette}
-      onSimplifiedPaletteChange={(simplifiedPalette) =>
-        setPreferences((current) => ({ ...current, simplifiedPalette }))
-      }
+      onSimplifiedPaletteChange={handleSimplifiedPaletteChange}
       placement={inspectorPlacement}
-      onPlacementChange={(placement) => {
-        setInspectorPlacement(placement);
-      }}
+      onPlacementChange={setInspectorPlacement}
       style={activeStyle}
       selected={selectedMarkers}
       next={nextNumber}
@@ -1158,17 +2472,10 @@ export function FolioWorkbench({
       onLinkedFieldsChange={setLinkedFields}
       onNext={setNextNumber}
       onChange={changeStyle}
-      onNumber={(number) =>
-        commit((items) => items.map((a) => (selected.has(a.id) ? { ...a, number } : a)))
-      }
-      onReset={() => {
-        commitSnapshot((state) => ({
-          defaults: DEFAULT_STYLE,
-          items: selected.size
-            ? state.items.map((a) => (selected.has(a.id) ? { ...a, ...DEFAULT_STYLE } : a))
-            : state.items,
-        }));
-      }}
+      onNumber={handleInspectorNumber}
+      onReset={handleInspectorReset}
+      totalMarkersCount={markers.length}
+      onApplyStyleToAll={applyCurrentStyleToAll}
       disabled={!session || busy}
     />
   );
@@ -1181,7 +2488,7 @@ export function FolioWorkbench({
         : '已自动保存至本机草稿';
 
   return (
-    <FolioDialogContext.Provider value={{ active, hostOverlayOpen }}>
+    <FolioDialogContext.Provider value={dialogContextValue}>
     <div
       ref={rootRef}
       data-folio-theme={theme}
@@ -1225,6 +2532,7 @@ export function FolioWorkbench({
         }}
       />
       <nav className="command-bar" aria-label="标注工具" hidden={!session}>
+        <div className="command-primary-row">
         <div className="command-left">
           <button
             className="icon-btn sidebar-toggle"
@@ -1279,13 +2587,239 @@ export function FolioWorkbench({
           >
             <Redo2 size={17} />
           </button>
-          <span className="selection-summary">
-            {selected.size
-              ? `已选 ${selected.size} 个`
-              : session
-                ? '选择、标注，或拖动图纸'
-                : '准备好开始一份新图纸'}
-          </span>
+          <span className="toolbar-divider" />
+          <div className="recognize-menu" ref={recognizeMenuRef}>
+            <button
+              type="button"
+              className={`toolbar-action-btn ${recognizing ? 'is-busy' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={recognizeMenuOpen}
+              disabled={!session || busy || recognizing}
+              title="本地矢量解析与 RapidOCR (PP-OCRv4) 识别"
+              onClick={() => setRecognizeMenuOpen((v) => !v)}
+            >
+              <Sparkles size={15} />
+              <span>{recognizing ? '识别中…' : '自动识别'}</span>
+              <ChevronDown size={11} />
+            </button>
+            {recognizeMenuOpen && (
+              <div className="recognize-popover" role="menu" aria-label="尺寸识别模式">
+                <div className="recognize-size-bar">
+                  <span className="recognize-size-label">自动打标圆圈</span>
+                  <div className="recognize-size-stepper">
+                    <button
+                      type="button"
+                      aria-label="减小自动打标圆圈大小"
+                      onClick={() =>
+                        setPreferences((p) => ({
+                          ...p,
+                          autoBalloonSize: clamp(Math.round((p.autoBalloonSize - 1) * 10) / 10, 6, 64),
+                        }))
+                      }
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      min="6"
+                      max="64"
+                      step="1"
+                      aria-label="自动打标圆圈大小"
+                      value={preferences.autoBalloonSize}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 6 && v <= 64) {
+                          setPreferences((p) => ({ ...p, autoBalloonSize: Math.round(v * 10) / 10 }));
+                        }
+                      }}
+                    />
+                    <span className="recognize-size-unit">pt</span>
+                    <button
+                      type="button"
+                      aria-label="增大自动打标圆圈大小"
+                      onClick={() =>
+                        setPreferences((p) => ({
+                          ...p,
+                          autoBalloonSize: clamp(Math.round((p.autoBalloonSize + 1) * 10) / 10, 6, 64),
+                        }))
+                      }
+                    >
+                      +
+                    </button>
+                  </div>
+                  {markers.length > 0 && (
+                    <button
+                      type="button"
+                      className="recognize-size-apply"
+                      title="立刻将此圆圈大小等比应用到当前全部标注"
+                      onClick={() => {
+                        resizeAllMarkersToSize(preferences.autoBalloonSize);
+                        notify(`已将全部 ${markers.length} 个标注圆圈调整为 ${preferences.autoBalloonSize} pt`);
+                      }}
+                    >
+                      调全部
+                    </button>
+                  )}
+                </div>
+                <div className="recognize-popover-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void runAutoRecognize('auto-current')}
+                >
+                  <strong>全自动打序号并识别（当前页）</strong>
+                  <small>矢量优先，非矢量第 {currentPage} 页自动切换本地 RapidOCR</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void runAutoRecognize('auto-all')}
+                >
+                  <strong>全自动打序号并识别（全部 {session?.pages.length ?? 0} 页）</strong>
+                  <small>扫描整份图纸所有页，无重叠布点并展示捕获框与引导线</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void runAutoRecognize('bind-existing')}
+                >
+                  <strong>为已有序号识别尺寸（一对一补识）</strong>
+                  <small>保留现有序号位置，严格一对一绑定图纸尺寸，杜绝共用</small>
+                </button>
+                <div className="recognize-popover-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void startRegionOcr()}
+                >
+                  <strong>框选区域 RapidOCR 识别</strong>
+                  <small>手动拉框截取局部，本地 ONNX 模型精准补录特殊/漏识尺寸</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void runAutoRecognize('ocr-full-current')}
+                >
+                  <strong>强制整页 RapidOCR 识别（当前页）</strong>
+                  <small>针对扫描图、纯图片或文字转曲图纸执行高 DPI 分块 OCR</small>
+                </button>
+                <div className="recognize-popover-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void openOcrModelManager()}
+                >
+                  <strong>
+                    管理 / 下载 OCR 模型
+                    {resolveReadyOcrModel(ocrModels, preferences.activeOcrModelId)
+                      ? '（已就绪）'
+                      : '（未下载）'}
+                  </strong>
+                  <small>查看可用离线模型、按需下载或清理本机模型缓存</small>
+                </button>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className={`toolbar-action-btn ${tool === 'ocr-region' ? 'active' : ''}`}
+            aria-pressed={tool === 'ocr-region'}
+            disabled={!session || busy || recognizing}
+            title="框选图纸局部区域进行本地 RapidOCR 识别（未下载模型时将提示选择下载）"
+            onClick={() => {
+              if (tool === 'ocr-region') exitMarkerMode();
+              else void startRegionOcr();
+            }}
+          >
+            <ScanSearch size={15} />
+            <span>框选 OCR</span>
+          </button>
+          <span className="toolbar-divider" />
+          <div className="view-mode-switch" role="group" aria-label="视图切换">
+            <button
+              type="button"
+              className={preferences.viewMode === 'original' ? 'active' : ''}
+              aria-pressed={preferences.viewMode === 'original'}
+              disabled={!session}
+              onClick={() => setPreferences((p) => ({ ...p, viewMode: 'original' }))}
+            >
+              原图
+            </button>
+            <button
+              type="button"
+              className={preferences.viewMode === 'balloon' ? 'active' : ''}
+              aria-pressed={preferences.viewMode === 'balloon'}
+              disabled={!session}
+              onClick={() => setPreferences((p) => ({ ...p, viewMode: 'balloon' }))}
+            >
+              气泡图
+            </button>
+          </div>
+          {preferences.viewMode === 'balloon' && (
+            <>
+              <div className="layer-toggle-group" role="group" aria-label="叠加图层开关">
+                <label className={`layer-toggle-pill ${preferences.showBalloons ? 'checked' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={preferences.showBalloons}
+                    onChange={(e) =>
+                      setPreferences((p) => ({ ...p, showBalloons: e.target.checked }))
+                    }
+                  />
+                  <span>气泡</span>
+                </label>
+                <label
+                  className={`layer-toggle-pill ${preferences.showDimensionLabels ? 'checked' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={preferences.showDimensionLabels}
+                    onChange={(e) =>
+                      setPreferences((p) => ({ ...p, showDimensionLabels: e.target.checked }))
+                    }
+                  />
+                  <span>尺寸</span>
+                </label>
+                <label
+                  className={`layer-toggle-pill ${preferences.showDimensionHighlights ? 'checked' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={preferences.showDimensionHighlights}
+                    onChange={(e) =>
+                      setPreferences((p) => ({ ...p, showDimensionHighlights: e.target.checked }))
+                    }
+                  />
+                  <span>捕获框</span>
+                </label>
+              </div>
+              <div className="leader-line-switch" role="group" aria-label="引导线显示切换">
+                <button
+                  type="button"
+                  className={preferences.showLeaderLines ? 'active' : ''}
+                  aria-pressed={preferences.showLeaderLines}
+                  title="显示引导线（连接气泡与标注）"
+                  aria-label="显示引导线"
+                  onClick={() => setPreferences((p) => ({ ...p, showLeaderLines: true }))}
+                >
+                  <Link2 size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={!preferences.showLeaderLines ? 'active' : ''}
+                  aria-pressed={!preferences.showLeaderLines}
+                  title="隐藏引导线"
+                  aria-label="隐藏引导线"
+                  onClick={() => setPreferences((p) => ({ ...p, showLeaderLines: false }))}
+                >
+                  <Ban size={13} />
+                </button>
+              </div>
+            </>
+          )}
+          {selected.size > 0 && (
+            <span className="selection-summary">{`已选 ${selected.size} 个`}</span>
+          )}
         </div>
         <div className="command-right">
           <button
@@ -1326,6 +2860,7 @@ export function FolioWorkbench({
             editablePdf={preferences.editablePdf}
             onEditablePdfChange={(editablePdf) => setPreferences((p) => ({ ...p, editablePdf }))}
             onImages={() => setExportDialog(true)}
+            onExcel={() => setExcelExportDialog(true)}
           />
           <button
             className="icon-btn"
@@ -1338,6 +2873,7 @@ export function FolioWorkbench({
           >
             <Settings size={17} />
           </button>
+        </div>
         </div>
         <span
           className={`draft-state workspace-save-state ${saveState === 'unavailable' ? 'has-warning' : ''}`}
@@ -1382,19 +2918,32 @@ export function FolioWorkbench({
           <div
             ref={navShellRef}
             id="folio-page-navigation"
-            className="page-navigation-shell"
+            className={`page-navigation-shell ${sidebarTab === 'markers' ? 'is-markers-shell' : ''}`}
             aria-hidden={!sidebarOpen}
           >
             <Sidebar
               open={sidebarOpen}
               session={session}
-              markers={markers}
+              markers={displayMarkers}
               selected={selected}
               onSelect={setSelected}
+              hoveredMarkerId={hoveredMarkerId}
+              onHoverMarker={setHoveredMarkerId}
+              poppingMarkerIds={revealState?.poppingIds}
+              onEditMarker={editMarker}
+              onStartRegionOcr={handleSidebarStartRegionOcr}
+              ocrTargetMarkerId={ocrTargetMarkerId}
               tab={sidebarTab}
               onTab={setSidebarTab}
               currentPage={currentPage}
-              onJump={(page) => viewer.current?.jump(page)}
+              onJump={handleSidebarJump}
+              onFocusMarker={handleSidebarFocusMarker}
+              standards={preferences.toleranceStandards}
+              activeStandard={activeStandard}
+              onSelectStandard={applyActiveToleranceStandard}
+              onRenumberAll={renumberAllMarkers}
+              onRecognizeExisting={handleSidebarRecognizeExisting}
+              recognizing={recognizing}
             />
           </div>
         )}
@@ -1417,8 +2966,20 @@ export function FolioWorkbench({
               hostOverlayOpen={hostOverlayOpen}
               disabled={busy}
               session={session}
-              markers={markers}
+              markers={displayMarkers}
               selected={selected}
+              hoveredMarkerId={hoveredMarkerId}
+              onHoverMarker={setHoveredMarkerId}
+              viewMode={preferences.viewMode}
+              showBalloons={preferences.showBalloons}
+              showDimensionLabels={preferences.showDimensionLabels}
+              showCaptureBoxes={preferences.showDimensionHighlights}
+              showLeaderLines={preferences.showLeaderLines}
+              poppingMarkerIds={revealState?.poppingIds}
+              activeStandard={activeStandard}
+              snapPreview={snapPreview}
+              onMarkerPointerMove={handleMarkerPointerMove}
+              onOcrRegionSelect={handleViewerOcrRegionSelect}
               tool={tool}
               style={defaults}
               nextNumber={nextNumber}
@@ -1615,7 +3176,31 @@ export function FolioWorkbench({
               </button>
             </div>
           )}
-          {job?.kind === 'export' && (
+          {revealState && session && (
+            <div className="reveal-progress-banner" role="status">
+              <Sparkles size={14} />
+              <span>
+                正在依次呈现标注 {revealState.current} / {revealState.total}
+              </span>
+              <button type="button" onClick={() => stopRevealAnimation(true)}>
+                立即显示全部
+              </button>
+            </div>
+          )}
+          {tool === 'ocr-region' && session && !revealState && (
+            <div className="ocr-mode-banner" role="status">
+              <ScanSearch size={14} />
+              <span>
+                {ocrTargetMarkerId
+                  ? `框选 RapidOCR 模式：拖动框选序号 #${markers.find((m) => m.id === ocrTargetMarkerId)?.number ?? ''} 对应的尺寸区域`
+                  : '框选 RapidOCR 模式：拖动框选图纸上的尺寸区域（右键或 Esc 退出）'}
+              </span>
+              <button type="button" onClick={exitMarkerMode}>
+                退出
+              </button>
+            </div>
+          )}
+          {(job?.kind === 'export' || job?.kind === 'ocr') && (
             <div className="job-banner" role="status">
               <span className="spinner" />
               <div>
@@ -1727,28 +3312,181 @@ export function FolioWorkbench({
           markers={markers}
           session={session}
           currentPage={currentPage}
+          standards={preferences.toleranceStandards}
+          activeStandardId={activeStandard.id}
           onClose={() => setExportDialog(false)}
           initialPreferences={preferences.imageExport}
           onPreferencesChange={changeExportPreferences}
           onExport={(options) => void runExport(options)}
         />
       )}
+      {excelExportDialog && session && (
+        <ExcelExportDialog
+          session={session}
+          markers={markers}
+          standards={preferences.toleranceStandards}
+          activeStandardId={activeStandard.id}
+          defaultEmbedImage={preferences.imageExport.embedImageInExcel}
+          onUpdateMarkerDimension={updateMarkerDimension}
+          onExport={(options) => void runExcelExport(options)}
+          onClose={() => setExcelExportDialog(false)}
+        />
+      )}
       {editing && (
-        <Dialog title="编辑序号" onClose={() => setEditing(null)}>
-          <label className="dialog-label" htmlFor="edit-number">
-            序号
-          </label>
-          <input
-            id="edit-number"
-            type="number"
-            min="0"
-            max="999999"
-            value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') confirmNumber();
-            }}
-          />
+        <Dialog title="编辑序号与尺寸公差" className="edit-marker-dialog" onClose={() => setEditing(null)}>
+          <div className="edit-marker-grid">
+            <div className="edit-marker-field">
+              <label className="dialog-label" htmlFor="edit-number">
+                气泡序号
+              </label>
+              <input
+                id="edit-number"
+                type="number"
+                min="0"
+                max="999999"
+                value={editValue}
+                onChange={(e) => setEditValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') confirmNumber();
+                }}
+              />
+            </div>
+            <div className="edit-marker-field">
+              <label className="dialog-label" htmlFor="edit-source-kind">
+                公差规则
+              </label>
+              <select
+                id="edit-source-kind"
+                value={editSourceKind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as DimensionSourceKind;
+                  setEditSourceKind(nextKind);
+                  const nom = Number(editNominal);
+                  if (nextKind === 'gdt' && editNominal.trim() !== '' && Number.isFinite(nom)) {
+                    setEditTolPlus('0');
+                    setEditTolMinus(String(Math.abs(nom)));
+                  } else if (nextKind === 'standard' && editNominal.trim() !== '' && Number.isFinite(nom)) {
+                    const looked = lookupTolerance(nom, activeStandard);
+                    if (looked) {
+                      setEditTolPlus(String(looked.tolPlus));
+                      setEditTolMinus(String(looked.tolMinus));
+                    }
+                  }
+                }}
+              >
+                <option value="standard">按未注公差约定</option>
+                <option value="explicit">自带公差（不走规则）</option>
+                <option value="gdt">形位公差（+0 / -本身）</option>
+                <option value="manual">手动覆写</option>
+              </select>
+            </div>
+          </div>
+          <div className="edit-marker-grid edit-marker-grid-3">
+            <div className="edit-marker-field">
+              <label className="dialog-label" htmlFor="edit-nominal">
+                DIMENSION 尺寸
+              </label>
+              <input
+                id="edit-nominal"
+                type="number"
+                step="any"
+                placeholder="例如 14.35"
+                value={editNominal}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setEditNominal(raw);
+                  const v = Number(raw);
+                  if (raw.trim() !== '' && Number.isFinite(v)) {
+                    if (editSourceKind === 'gdt') {
+                      setEditTolPlus('0');
+                      setEditTolMinus(String(Math.abs(v)));
+                    } else if (editSourceKind === 'standard') {
+                      const looked = lookupTolerance(v, activeStandard);
+                      if (looked) {
+                        setEditTolPlus(String(looked.tolPlus));
+                        setEditTolMinus(String(looked.tolMinus));
+                      }
+                    }
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') confirmNumber();
+                }}
+              />
+            </div>
+            <div className="edit-marker-field">
+              <label className="dialog-label" htmlFor="edit-tol-plus">
+                +Tol（上公差）
+              </label>
+              <input
+                id="edit-tol-plus"
+                type="number"
+                step="any"
+                placeholder="例如 0.2"
+                value={editTolPlus}
+                onChange={(e) => {
+                  setEditTolPlus(e.target.value);
+                  setEditSourceKind('manual');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') confirmNumber();
+                }}
+              />
+            </div>
+            <div className="edit-marker-field">
+              <label className="dialog-label" htmlFor="edit-tol-minus">
+                -Tol（下公差正值）
+              </label>
+              <input
+                id="edit-tol-minus"
+                type="number"
+                step="any"
+                placeholder="例如 0.2"
+                value={editTolMinus}
+                onChange={(e) => {
+                  setEditTolMinus(e.target.value);
+                  setEditSourceKind('manual');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') confirmNumber();
+                }}
+              />
+            </div>
+          </div>
+          {editRawText && (
+            <p className="edit-marker-raw">
+              识别原文：<code>{editRawText}</code>
+            </p>
+          )}
+          <div className="edit-marker-quick">
+            <button
+              type="button"
+              className="settings-text-button"
+              onClick={() => {
+                const v = Number(editNominal);
+                setEditSourceKind('gdt');
+                if (editNominal.trim() !== '' && Number.isFinite(v)) {
+                  setEditTolPlus('0');
+                  setEditTolMinus(String(Math.abs(v)));
+                }
+              }}
+            >
+              设为形位公差 (0 / -本身)
+            </button>
+            <button
+              type="button"
+              className="settings-text-button"
+              onClick={() => {
+                setEditNominal('');
+                setEditTolPlus('');
+                setEditTolMinus('');
+                setEditRawText('');
+                setEditSourceKind('manual');
+              }}
+            >
+              清空尺寸数据
+            </button>
+          </div>
           <div className="dialog-actions">
             <button onClick={() => setEditing(null)}>取消</button>
             <button className="primary-button" onClick={confirmNumber}>
@@ -1859,6 +3597,7 @@ export function FolioWorkbench({
                   {(
                     [
                       ['general', '通用设置'],
+                      ['tolerance', '公差约定'],
                       ['shortcuts', '快捷键'],
                       ['resources', '隐私与资源'],
                     ] as const
@@ -1890,16 +3629,20 @@ export function FolioWorkbench({
                   <h3>
                     {settingsPage === 'general'
                       ? '通用设置'
-                      : settingsPage === 'shortcuts'
-                        ? '快捷键'
-                        : '隐私与资源'}
+                      : settingsPage === 'tolerance'
+                        ? '公差约定与识别规则'
+                        : settingsPage === 'shortcuts'
+                          ? '快捷键'
+                          : '隐私与资源'}
                   </h3>
                   <p>
                     {settingsPage === 'general'
                       ? '调整操作习惯，管理工作台与本机数据。'
-                      : settingsPage === 'shortcuts'
-                        ? '让标注、导航和导出更顺手。'
-                        : '了解文档的保存方式，管理本机配套资源。'}
+                      : settingsPage === 'tolerance'
+                        ? '管理默认与自定义未注公差约定，配置删除重排与形位公差规则。'
+                        : settingsPage === 'shortcuts'
+                          ? '让标注、导航和导出更顺手。'
+                          : '了解文档的保存方式，管理本机配套资源。'}
                   </p>
                 </header>
                 {settingsPage === 'general' && (
@@ -1950,6 +3693,95 @@ export function FolioWorkbench({
                                 ? '打开 PDF 后可用，适用于字体或显示异常'
                                 : '显示异常时尝试；保留标注重新加载，速度可能降低'}
                             </small>
+                          </span>
+                          <span className="toggle-switch" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </section>
+                    <section className="settings-group" aria-labelledby="settings-reveal-animation">
+                      <h4 id="settings-reveal-animation">识别动画与视角跟随</h4>
+                      <div className="settings-card">
+                        <button
+                          type="button"
+                          className={`settings-row settings-toggle ${preferences.revealAnimationEnabled ? 'active' : ''}`}
+                          role="switch"
+                          aria-checked={preferences.revealAnimationEnabled}
+                          onClick={() =>
+                            setPreferences((p) => ({
+                              ...p,
+                              revealAnimationEnabled: !p.revealAnimationEnabled,
+                            }))
+                          }
+                        >
+                          <span className="settings-row-copy">
+                            <strong>全自动 / 整页 OCR 逐个弹出动画</strong>
+                            <small>识别完成后，气泡序号、捕获框与引导线按顺序快速依次弹出（默认开启）</small>
+                          </span>
+                          <span className="toggle-switch" aria-hidden="true" />
+                        </button>
+                        <div
+                          className={`settings-row settings-reveal-speed-row ${!preferences.revealAnimationEnabled ? 'is-disabled' : ''}`}
+                        >
+                          <div className="settings-row-copy">
+                            <strong>弹出动画速度</strong>
+                            <small>单个标注间隔 {preferences.revealAnimationSpeed} ms（数值越小越快）</small>
+                          </div>
+                          <div className="settings-speed-controls">
+                            <div className="settings-speed-presets" role="group" aria-label="动画速度档位">
+                              {(
+                                [
+                                  ['极速', 35],
+                                  ['快速', 75],
+                                  ['适中', 140],
+                                  ['舒缓', 240],
+                                ] as const
+                              ).map(([label, ms]) => (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  disabled={!preferences.revealAnimationEnabled}
+                                  className={`settings-speed-chip ${preferences.revealAnimationSpeed === ms ? 'active' : ''}`}
+                                  onClick={() =>
+                                    setPreferences((p) => ({ ...p, revealAnimationSpeed: ms }))
+                                  }
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                            <input
+                              type="range"
+                              aria-label="弹出动画间隔毫秒"
+                              min={25}
+                              max={300}
+                              step={5}
+                              disabled={!preferences.revealAnimationEnabled}
+                              value={preferences.revealAnimationSpeed}
+                              onChange={(e) => {
+                                const v = Number(e.currentTarget.value);
+                                if (Number.isFinite(v)) {
+                                  setPreferences((p) => ({ ...p, revealAnimationSpeed: v }));
+                                }
+                              }}
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className={`settings-row settings-toggle ${preferences.revealFollowCamera ? 'active' : ''}`}
+                          role="switch"
+                          disabled={!preferences.revealAnimationEnabled}
+                          aria-checked={preferences.revealFollowCamera}
+                          onClick={() =>
+                            setPreferences((p) => ({
+                              ...p,
+                              revealFollowCamera: !p.revealFollowCamera,
+                            }))
+                          }
+                        >
+                          <span className="settings-row-copy">
+                            <strong>动画过程视角自动跟随切换</strong>
+                            <small>标注逐个弹出时，画布视角自动平滑移动跟随当前项并支持跨页切换</small>
                           </span>
                           <span className="toggle-switch" aria-hidden="true" />
                         </button>
@@ -2075,6 +3907,26 @@ export function FolioWorkbench({
                     </section>
                   </>
                 )}
+                {settingsPage === 'tolerance' && (
+                  <ToleranceSettingsPanel
+                    standards={preferences.toleranceStandards}
+                    activeStandardId={activeStandard.id}
+                    autoRenumberOnDelete={preferences.autoRenumberOnDelete}
+                    gdtBlankMode={preferences.gdtBlankMode}
+                    onChangeStandards={(nextStandards, nextActiveId) => {
+                      const targetId = nextActiveId ?? activeStandard.id;
+                      const switched = nextActiveId !== undefined && nextActiveId !== activeStandard.id;
+                      applyActiveToleranceStandard(targetId, nextStandards, { silent: !switched });
+                    }}
+                    onSelectActive={(id) => applyActiveToleranceStandard(id)}
+                    onAutoRenumberChange={(autoRenumberOnDelete) =>
+                      setPreferences((p) => ({ ...p, autoRenumberOnDelete }))
+                    }
+                    onGdtBlankModeChange={(gdtBlankMode) =>
+                      setPreferences((p) => ({ ...p, gdtBlankMode }))
+                    }
+                  />
+                )}
                 {settingsPage === 'shortcuts' && (
                   <section className="settings-group" aria-label="工作台快捷键">
                     <h4>操作快捷键</h4>
@@ -2128,41 +3980,105 @@ export function FolioWorkbench({
                   </section>
                 )}
                 {settingsPage === 'resources' && (
-                  <section className="settings-group" aria-label="隐私与资源说明">
-                    <h4>本机处理与离线资源</h4>
-                    <div className="settings-help">
-                      <p>
-                        PDF 仅在桌面应用本机内存中解析、标注与导出，绝不上传至任何远程服务器。如需跨电脑继续编辑，请在导出菜单开启“允许二次编辑”后保存 PDF。
-                      </p>
-                      <p>
-                        中文字体映射（CMaps）、标准字体、ICC 与图像解码器均随桌面程序内置，无需联网或额外安装系统字体。原 PDF 未嵌入的专用字体仍可能存在替代差异。
-                      </p>
-                      <p>
-                        资源加载失败会自动重试，也可手动重新加载。软件版本更新由桌面端内置自动更新统一管理。
-                      </p>
-                      <button
-                        className="reload-resources"
-                        onClick={retryResources}
-                        disabled={!session || busy}
-                      >
-                        <RotateCw size={14} />
-                        重新加载资源与图纸
-                      </button>
-                    </div>
-                    {resourceErrors.length > 0 && (
-                      <div className="diagnostic-errors" role="alert">
-                        {resourceErrors.map((error) => (
-                          <p key={error}>{error}</p>
-                        ))}
-                        <p>重新加载后若仍失败，请检查应用资源包是否完整。重试会保留已有标注。</p>
+                  <>
+                    <section className="settings-group" aria-label="本地 OCR 离线模型">
+                      <h4>本地 OCR 离线模型</h4>
+                      <div className="settings-card">
+                        <div className="settings-row">
+                          <span className="settings-row-copy">
+                            <strong>RapidOCR 识别模型（按需下载）</strong>
+                            <small>
+                              {(() => {
+                                const ready = resolveReadyOcrModel(
+                                  ocrModels,
+                                  preferences.activeOcrModelId,
+                                );
+                                if (ready) {
+                                  return `已就绪：${ready.name}（占用 ${formatFileSize(ready.installedBytes)}，本地离线运行）`;
+                                }
+                                return '尚未下载本地 OCR 模型；首次使用框选 OCR 或扫描图识别时将自动提示选择下载';
+                              })()}
+                            </small>
+                          </span>
+                          <button
+                            type="button"
+                            className="settings-text-button"
+                            onClick={() => void openOcrModelManager()}
+                          >
+                            选择 / 管理模型
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </section>
+                    </section>
+                    <section className="settings-group" aria-label="隐私与资源说明">
+                      <h4>本机处理与离线资源</h4>
+                      <div className="settings-help">
+                        <p>
+                          PDF 仅在桌面应用本机内存中解析、标注与导出，绝不上传至任何远程服务器。如需跨电脑继续编辑，请在导出菜单开启“允许二次编辑”后保存 PDF。
+                        </p>
+                        <p>
+                          中文字体映射（CMaps）、标准字体、ICC 与图像解码器均随桌面程序内置，无需联网或额外安装系统字体。原 PDF 未嵌入的专用字体仍可能存在替代差异。
+                        </p>
+                        <p>
+                          资源加载失败会自动重试，也可手动重新加载。软件版本更新由桌面端内置自动更新统一管理。
+                        </p>
+                        <button
+                          className="reload-resources"
+                          onClick={retryResources}
+                          disabled={!session || busy}
+                        >
+                          <RotateCw size={14} />
+                          重新加载资源与图纸
+                        </button>
+                      </div>
+                      {resourceErrors.length > 0 && (
+                        <div className="diagnostic-errors" role="alert">
+                          {resourceErrors.map((error) => (
+                            <p key={error}>{error}</p>
+                          ))}
+                          <p>重新加载后若仍失败，请检查应用资源包是否完整。重试会保留已有标注。</p>
+                        </div>
+                      )}
+                    </section>
+                  </>
                 )}
               </div>
             </div>
           )}
         </Dialog>
+      )}
+      {ocrModelDialog && (
+        <OcrModelDialog
+          models={ocrModels}
+          activeModelId={preferences.activeOcrModelId}
+          mode={ocrModelDialog.mode}
+          reason={ocrModelDialog.reason}
+          onModelsUpdated={setOcrModels}
+          onSelectActiveModel={(modelId) =>
+            setPreferences((p) => ({ ...p, activeOcrModelId: modelId }))
+          }
+          onReady={(model) => {
+            setOcrModelDialog(null);
+            setPreferences((p) => ({ ...p, activeOcrModelId: model.id }));
+            const pendingAction = pendingOcrActionRef.current;
+            pendingOcrActionRef.current = null;
+            if (!pendingAction) {
+              notify(`已启用本地 OCR 模型：${model.name}`);
+              return;
+            }
+            if (pendingAction.kind === 'region') {
+              activateRegionOcrTool(pendingAction.markerId);
+            } else if (pendingAction.kind === 'auto') {
+              setTimeout(() => {
+                void runAutoRecognize(pendingAction.mode);
+              }, 0);
+            }
+          }}
+          onClose={() => {
+            pendingOcrActionRef.current = null;
+            setOcrModelDialog(null);
+          }}
+        />
       )}
       {draggingFile && (
         <div className="file-drop-overlay">
@@ -2176,4 +4092,4 @@ export function FolioWorkbench({
     </div>
     </FolioDialogContext.Provider>
   );
-}
+});

@@ -401,6 +401,33 @@ export interface WorkbenchCachePruneResult {
   limitBytes: number;
 }
 
+export interface OcrModelInfo {
+  id: string;
+  name: string;
+  version: string;
+  engine: string;
+  description: string;
+  downloadBytes: number;
+  installedBytes: number;
+  installed: boolean;
+  recommended: boolean;
+  languages: string[];
+  detFile: string;
+  recFile: string;
+  dictFile: string;
+  localDir: string;
+}
+
+export interface OcrModelDownloadProgress {
+  modelId: string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  phase: "connecting" | "downloading" | "extracting" | "verifying" | "done" | "error" | "cancelled" | string;
+  mirrorLabel: string;
+  message: string;
+}
+
 export type SyncProviderPreset = "r2" | "oss" | "cos" | "aws" | "minio" | "custom";
 
 export type SyncState =

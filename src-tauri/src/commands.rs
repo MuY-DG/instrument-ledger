@@ -34,6 +34,10 @@ use crate::models::{
     SyncProgressEvent, SyncStatusResult, SyncTestResult, TestSyncConfigInput, TotpRecoveryCodesResult,
     TotpSetupInfo, UpdateCheckResult,
 };
+use crate::ocr_models::{
+    cancel_ocr_model_download, delete_ocr_model, download_ocr_model, list_ocr_models,
+    read_ocr_model_file, OcrModelInfo,
+};
 use crate::remote_lock::{self, RemoteLockStatus};
 use crate::totp;
 use crate::storage::{
@@ -3010,6 +3014,52 @@ pub fn workbench_pdf_prune_cache(
             protected_id.as_deref(),
         )
     }
+}
+
+// ---------------- QI/QC Workbench On-Demand OCR Model Store ----------------
+
+#[tauri::command]
+pub fn workbench_ocr_list_models(state: State<'_, AppState>) -> Result<Vec<OcrModelInfo>, String> {
+    check_unlocked(&state)?;
+    Ok(list_ocr_models(&state.data_dir))
+}
+
+#[tauri::command]
+pub async fn workbench_ocr_download_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<OcrModelInfo, String> {
+    check_unlocked(&state)?;
+    let data_dir = state.data_dir.clone();
+    download_ocr_model(&app, &data_dir, &model_id).await
+}
+
+#[tauri::command]
+pub fn workbench_ocr_cancel_download(state: State<'_, AppState>) -> Result<(), String> {
+    check_unlocked(&state)?;
+    cancel_ocr_model_download();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn workbench_ocr_delete_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<OcrModelInfo, String> {
+    check_unlocked(&state)?;
+    delete_ocr_model(&state.data_dir, &model_id)
+}
+
+#[tauri::command]
+pub fn workbench_ocr_read_model_file_raw(
+    state: State<'_, AppState>,
+    model_id: String,
+    file_name: String,
+) -> Result<tauri::ipc::Response, String> {
+    check_unlocked(&state)?;
+    let bytes = read_ocr_model_file(&state.data_dir, &model_id, &file_name)?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 // ---------------- Settings, Logo, Data Dir, Backup & Restore ----------------

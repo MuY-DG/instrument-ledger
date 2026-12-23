@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -9,19 +10,54 @@ import {
   useState,
 } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import type { DocumentView, Marker, MarkerStyle, PdfSession, Rect, Tool } from '../types';
+import type {
+  DocumentView,
+  Marker,
+  MarkerStyle,
+  PdfSession,
+  Rect,
+  ToleranceStandard,
+  Tool,
+  ViewDisplayMode,
+} from '../types';
 import { clamp, nearestPage, pageLayout, visiblePages } from '../core/geometry';
 import type { PageSpacing } from '../core/geometry';
 import { markerBoxSize } from '../core/marker-size';
+import {
+  formatDimensionParts,
+  recalculateMarkerDimension,
+} from '../core/tolerance-rules';
+import {
+  computeLeaderLineSegment,
+  segmentIntersectsRect,
+  type LeaderLineSegment,
+} from '../core/vector-extract';
 import { PageCanvas } from './PageCanvas';
 import { MarkerGlyph } from './MarkerGlyph';
 
 export interface ViewerHandle {
   focus: () => void;
   jump: (number: number) => void;
+  focusPoint: (
+    page: number,
+    x: number,
+    y: number,
+    options?: {
+      center?: boolean;
+      animate?: boolean;
+      durationMs?: number;
+      onlyIfOutsideMargin?: number;
+    },
+  ) => void;
   fit: () => void;
   zoom: (factor: number) => void;
   setZoom: (scale: number) => void;
+}
+
+export interface SnapHighlightPreview {
+  page: number;
+  rect: Rect;
+  label?: string;
 }
 
 interface Props {
@@ -30,6 +66,18 @@ interface Props {
   session: PdfSession;
   markers: Marker[];
   selected: Set<string>;
+  hoveredMarkerId: string | null;
+  onHoverMarker: (id: string | null) => void;
+  viewMode: ViewDisplayMode;
+  showBalloons: boolean;
+  showDimensionLabels: boolean;
+  showCaptureBoxes: boolean;
+  showLeaderLines: boolean;
+  poppingMarkerIds?: Set<string>;
+  activeStandard: ToleranceStandard;
+  snapPreview?: SnapHighlightPreview | null;
+  onMarkerPointerMove?: (pos: { page: number; x: number; y: number } | null) => void;
+  onOcrRegionSelect?: (page: number, rect: Rect) => void;
   tool: Tool;
   style: MarkerStyle;
   nextNumber: number;
@@ -57,7 +105,7 @@ interface Props {
 
 interface Gesture {
   pointerId: number;
-  kind: 'pan' | 'select' | 'drag' | 'place';
+  kind: 'pan' | 'select' | 'drag' | 'place' | 'ocr-region';
   x: number;
   y: number;
   moved: boolean;
@@ -69,6 +117,8 @@ interface Gesture {
   offsetX?: number;
   offsetY?: number;
   additive?: boolean;
+  ocrPage?: number;
+  ocrPageBounds?: DOMRect;
 }
 
 interface WheelGesture {
@@ -79,13 +129,203 @@ interface WheelGesture {
   remainder: number;
 }
 
-export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref) {
+interface DimensionTagLayout {
+  markerId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontPt: number;
+  padXPt: number;
+  text: string;
+  sourceKind: string;
+}
+
+function rectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+function pointToRectDist(px: number, py: number, r: Rect): number {
+  const dx = Math.max(r.x - px, 0, px - (r.x + r.width));
+  const dy = Math.max(r.y - py, 0, py - (r.y + r.height));
+  return Math.hypot(dx, dy);
+}
+
+function computePageDimensionTags(
+  pageMarkers: Marker[],
+  pageWidth: number,
+  pageHeight: number,
+  activeStandard: ToleranceStandard,
+): Map<string, DimensionTagLayout> {
+  const result = new Map<string, DimensionTagLayout>();
+  if (!pageMarkers.length) return result;
+
+  const balloonInfos = pageMarkers.map((m) => {
+    const b = markerBoxSize(m, m.number);
+    const r = Math.max(0, m.size / 2);
+    return {
+      id: m.id,
+      x: m.x,
+      y: m.y,
+      rect: { x: m.x - b / 2 - 1, y: m.y - b / 2 - 1, width: b + 2, height: b + 2 },
+      leader: m.dimension?.bbox ? computeLeaderLineSegment(m.x, m.y, r, m.dimension.bbox) : null,
+    };
+  });
+  const captureBoxes: Rect[] = pageMarkers
+    .map((m) => m.dimension?.bbox)
+    .filter((b): b is Rect => Boolean(b));
+  const leaders: Array<{ id: string; seg: LeaderLineSegment }> = balloonInfos
+    .filter((b): b is typeof b & { leader: LeaderLineSegment } => b.leader !== null)
+    .map((b) => ({ id: b.id, seg: b.leader }));
+
+  const placedTags: Rect[] = [];
+
+  // Process markers in stable top-to-bottom, left-to-right order
+  const ordered = [...pageMarkers].sort((a, b) => a.y - b.y || a.x - b.x || a.number - b.number);
+
+  for (const m of ordered) {
+    const resolvedDim = m.dimension
+      ? recalculateMarkerDimension(m.dimension, activeStandard)
+      : undefined;
+    const parts = formatDimensionParts(resolvedDim);
+    const text = parts.tolText ? `${parts.nominalText} ${parts.tolText}` : parts.nominalText;
+    if (!text) continue;
+
+    // Scale tag directly proportional to this balloon's circle diameter
+    const circlePt = Math.max(6, m.size > 0 ? m.size : m.textSize * 1.85);
+    const box = markerBoxSize(m, m.number);
+    const fontPt = Math.max(4.2, circlePt * 0.48);
+    const height = Math.max(6.5, circlePt * 0.88);
+    const padXPt = Math.max(1.8, circlePt * 0.22);
+    let estUnits = 0;
+    for (const ch of text) {
+      if (ch === ' ') estUnits += 0.34;
+      else if (ch === '.' || ch === '/') estUnits += 0.36;
+      else if (ch === '+' || ch === '-' || ch === '±') estUnits += 0.62;
+      else if (ch.charCodeAt(0) > 127) estUnits += 0.95;
+      else estUnits += 0.58;
+    }
+    const width = estUnits * fontPt + padXPt * 2 + 1.5;
+    const gap = Math.max(1.8, circlePt * 0.16);
+    const halfStepY = height * 0.62;
+
+    // Orient preferred tag placement outward away from this marker's own capture box
+    // so flow reads cleanly: [Box] --- (N) [Tag]  or  [Tag] (N) --- [Box]
+    const rightPos: [number, number] = [m.x + box / 2 + gap, m.y - height / 2];
+    const leftPos: [number, number] = [m.x - box / 2 - gap - width, m.y - height / 2];
+    const topPos: [number, number] = [m.x - width / 2, m.y - box / 2 - gap - height];
+    const botPos: [number, number] = [m.x - width / 2, m.y + box / 2 + gap];
+    const rightUp: [number, number] = [m.x + box / 2 + gap, m.y - height / 2 - halfStepY];
+    const rightDn: [number, number] = [m.x + box / 2 + gap, m.y - height / 2 + halfStepY];
+    const leftUp: [number, number] = [m.x - box / 2 - gap - width, m.y - height / 2 - halfStepY];
+    const leftDn: [number, number] = [m.x - box / 2 - gap - width, m.y - height / 2 + halfStepY];
+    const topRight: [number, number] = [m.x + box * 0.15, m.y - box / 2 - gap - height];
+    const topLeft: [number, number] = [m.x - box * 0.15 - width, m.y - box / 2 - gap - height];
+    const botRight: [number, number] = [m.x + box * 0.15, m.y + box / 2 + gap];
+    const botLeft: [number, number] = [m.x - box * 0.15 - width, m.y + box / 2 + gap];
+
+    const ownBbox = m.dimension?.bbox;
+    let probes: Array<[number, number]>;
+    if (ownBbox) {
+      const bcx = ownBbox.x + ownBbox.width / 2;
+      const bcy = ownBbox.y + ownBbox.height / 2;
+      const dx = m.x - bcx;
+      const dy = m.y - bcy;
+      if (Math.abs(dx) >= ownBbox.width * 0.35 && dx > 0) {
+        // Balloon is to the RIGHT of box -> prefer Right, then Right-nudge, Top/Bot, Left
+        probes = [rightPos, rightUp, rightDn, topRight, botRight, topPos, botPos, leftPos, leftUp, leftDn];
+      } else if (Math.abs(dx) >= ownBbox.width * 0.35 && dx < 0) {
+        // Balloon is to the LEFT of box -> prefer Left, then Left-nudge, Top/Bot, Right
+        probes = [leftPos, leftUp, leftDn, topLeft, botLeft, topPos, botPos, rightPos, rightUp, rightDn];
+      } else if (dy < 0) {
+        // Balloon is ABOVE box -> prefer Right, Left, Top (avoid Bottom over box)
+        probes = [rightPos, leftPos, topPos, topRight, topLeft, rightUp, leftUp, botPos];
+      } else {
+        // Balloon is BELOW box -> prefer Right, Left, Bottom (avoid Top over box)
+        probes = [rightPos, leftPos, botPos, botRight, botLeft, rightDn, leftDn, topPos];
+      }
+    } else {
+      probes = [rightPos, leftPos, topPos, botPos, rightUp, rightDn, leftUp, leftDn];
+    }
+
+    let bestX = clamp(probes[0][0], 2, Math.max(2, pageWidth - width - 2));
+    let bestY = clamp(probes[0][1], 2, Math.max(2, pageHeight - height - 2));
+    let bestScore = Infinity;
+
+    for (let pi = 0; pi < probes.length; pi++) {
+      const px = clamp(probes[pi][0], 2, Math.max(2, pageWidth - width - 2));
+      const py = clamp(probes[pi][1], 2, Math.max(2, pageHeight - height - 2));
+      const rect: Rect = { x: px, y: py, width, height };
+      const paddedRect: Rect = { x: px - 1, y: py - 1, width: width + 2, height: height + 2 };
+
+      const ownEdgeDist = pointToRectDist(m.x, m.y, rect);
+      let score = pi * 2.2 + ownEdgeDist * 0.8;
+
+      for (const other of placedTags) {
+        if (rectsOverlap(paddedRect, other)) score += 520;
+      }
+      for (const b of balloonInfos) {
+        if (rectsOverlap(rect, b.rect)) score += 340;
+        // Strongly prevent marker A's tag from sitting closer to sibling balloon B than to A!
+        if (b.id !== m.id) {
+          const otherDist = pointToRectDist(b.x, b.y, rect);
+          if (otherDist < ownEdgeDist + 3.5) {
+            score += 240 + (ownEdgeDist + 3.5 - otherDist) * 20;
+          }
+        }
+      }
+      for (const c of captureBoxes) {
+        if (rectsOverlap(rect, c)) score += 160;
+      }
+      for (const ld of leaders) {
+        if (segmentIntersectsRect(ld.seg.x1, ld.seg.y1, ld.seg.x2, ld.seg.y2, rect)) {
+          score += ld.id === m.id ? 200 : 130;
+        }
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestX = px;
+        bestY = py;
+      }
+      if (bestScore < 10) break;
+    }
+
+    placedTags.push({ x: bestX, y: bestY, width, height });
+    result.set(m.id, {
+      markerId: m.id,
+      x: bestX,
+      y: bestY,
+      width,
+      height,
+      fontPt,
+      padXPt,
+      text,
+      sourceKind: resolvedDim?.sourceKind ?? 'manual',
+    });
+  }
+
+  return result;
+}
+
+export const Viewer = memo(
+  forwardRef<ViewerHandle, Props>(function Viewer(props, ref) {
   const {
     active = true,
     hostOverlayOpen = false,
     session,
     markers,
     selected,
+    hoveredMarkerId,
+    onHoverMarker,
+    viewMode,
+    showBalloons,
+    showDimensionLabels,
+    showCaptureBoxes,
+    showLeaderLines,
+    poppingMarkerIds,
+    activeStandard,
+    snapPreview,
     tool,
     style,
     nextNumber,
@@ -107,11 +347,13 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
   const restoring = restoredSessionId !== session.id;
   const [view, setView] = useState({ top: 0, left: 0, width: 1000, height: 700 });
   const [selectionBox, setSelectionBox] = useState<Rect | null>(null),
+    [ocrBox, setOcrBox] = useState<Rect | null>(null),
     [preview, setPreview] = useState<Marker[] | null>(null),
     [panning, setPanning] = useState(false);
   const previewRef = useRef<Marker[] | null>(null),
     frame = useRef(0),
     navigationFrame = useRef(0),
+    scrollAnimFrame = useRef(0),
     moveFrame = useRef(0);
   const latest = useRef(props);
   latest.current = props;
@@ -179,6 +421,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
       root.current.releasePointerCapture(activeGesture.pointerId);
     setPanning(false);
     setSelectionBox(null);
+    setOcrBox(null);
     setPreview(null);
     previewRef.current = null;
     if (ghost.current) ghost.current.style.display = 'none';
@@ -207,7 +450,16 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
     [session, scale, pageSpacing],
   );
   const innerWidth = Math.max(view.width, layout.width);
-  const indices = visiblePages(layout.offsets, session.pages, scale, view.top, view.height, 450);
+  const pageOverscan =
+    scale <= 2 ? Math.max(900, Math.round(view.height * 1.25)) : Math.max(400, Math.round(view.height * 0.5));
+  const indices = visiblePages(
+    layout.offsets,
+    session.pages,
+    scale,
+    view.top,
+    view.height,
+    pageOverscan,
+  );
 
   const byPage = useMemo(() => {
     const map = new Map<number, Marker[]>();
@@ -219,15 +471,30 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
     return map;
   }, [markers, preview]);
 
+  const tagLayoutsByPage = useMemo(() => {
+    const map = new Map<number, Map<string, DimensionTagLayout>>();
+    if (viewMode !== 'balloon' || !showDimensionLabels) return map;
+    for (const p of session.pages) {
+      const list = byPage.get(p.number);
+      if (list?.length) {
+        map.set(p.number, computePageDimensionTags(list, p.width, p.height, activeStandard));
+      }
+    }
+    return map;
+  }, [byPage, session.pages, viewMode, showDimensionLabels, activeStandard]);
+
   const updateView = useCallback(() => {
     const el = root.current;
     if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
-    setView({
-      top: el.scrollTop,
-      left: el.scrollLeft,
-      width: el.clientWidth,
-      height: el.clientHeight,
-    });
+    const top = el.scrollTop;
+    const left = el.scrollLeft;
+    const width = el.clientWidth;
+    const height = el.clientHeight;
+    setView((prev) =>
+      prev.top === top && prev.left === left && prev.width === width && prev.height === height
+        ? prev
+        : { top, left, width, height },
+    );
   }, []);
 
   const previousLayout = useRef({ sessionId: session.id, layout, scale, spacing: pageSpacing });
@@ -284,13 +551,21 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const observer = new ResizeObserver(updateView);
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      // Debounce container resizes (e.g. main sidebar / PDF sidebar slide animations) so
+      // transitions stay locked at 60 FPS without per-frame React/PDF re-renders.
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(updateView, 180);
+    });
     observer.observe(el);
     updateView();
     return () => {
+      clearTimeout(resizeTimer);
       observer.disconnect();
       cancelAnimationFrame(frame.current);
       cancelAnimationFrame(navigationFrame.current);
+      cancelAnimationFrame(scrollAnimFrame.current);
       cancelAnimationFrame(moveFrame.current);
     };
   }, [updateView]);
@@ -362,16 +637,92 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
     [updateView],
   );
 
+  const focusPoint = useCallback(
+    (
+      pageNumber: number,
+      x: number,
+      y: number,
+      options: {
+        center?: boolean;
+        animate?: boolean;
+        durationMs?: number;
+        onlyIfOutsideMargin?: number;
+      } = { center: true, animate: true },
+    ) => {
+      const el = root.current;
+      if (!el) return;
+      cancelAnimationFrame(navigationFrame.current);
+      cancelAnimationFrame(scrollAnimFrame.current);
+      navigationFrame.current = requestAnimationFrame(() => {
+        const p = latest.current;
+        const index = clamp(pageNumber - 1, 0, p.session.pages.length - 1);
+        const page = p.session.pages[index];
+        const nextLayout = pageLayout(p.session.pages, p.scale, p.pageSpacing);
+        const targetInnerW = Math.max(el.clientWidth, nextLayout.width);
+        const pageLeft = (targetInnerW - page.width * p.scale) / 2;
+        const targetY = nextLayout.offsets[index] + y * p.scale;
+        const targetX = pageLeft + x * p.scale;
+
+        if (options.onlyIfOutsideMargin && options.onlyIfOutsideMargin > 0) {
+          const mx = el.clientWidth * options.onlyIfOutsideMargin;
+          const my = el.clientHeight * options.onlyIfOutsideMargin;
+          const visLeft = el.scrollLeft + mx;
+          const visRight = el.scrollLeft + el.clientWidth - mx;
+          const visTop = el.scrollTop + my;
+          const visBottom = el.scrollTop + el.clientHeight - my;
+          if (targetX >= visLeft && targetX <= visRight && targetY >= visTop && targetY <= visBottom) {
+            return;
+          }
+        }
+
+        const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+        const maxLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+        const destTop = clamp(targetY - el.clientHeight / 2, 0, maxTop);
+        const destLeft = clamp(targetX - el.clientWidth / 2, 0, maxLeft);
+
+        const startTop = el.scrollTop;
+        const startLeft = el.scrollLeft;
+        const dist = Math.hypot(destLeft - startLeft, destTop - startTop);
+
+        if (options.animate === false || dist < 2) {
+          el.scrollLeft = destLeft;
+          el.scrollTop = destTop;
+          updateView();
+          return;
+        }
+
+        // Smooth cubic ease-out scroll animation to center the target cleanly in view
+        const duration = options.durationMs ?? clamp(dist * 0.28, 180, 360);
+        const startTime = performance.now();
+        const animateStep = (now: number) => {
+          const rawT = Math.min(1, (now - startTime) / duration);
+          const eased = 1 - Math.pow(1 - rawT, 3);
+          el.scrollLeft = startLeft + (destLeft - startLeft) * eased;
+          el.scrollTop = startTop + (destTop - startTop) * eased;
+          if (rawT < 1) {
+            scrollAnimFrame.current = requestAnimationFrame(animateStep);
+          } else {
+            scrollAnimFrame.current = 0;
+            updateView();
+          }
+        };
+        scrollAnimFrame.current = requestAnimationFrame(animateStep);
+      });
+    },
+    [updateView],
+  );
+
   useImperativeHandle(
     ref,
     () => ({
       focus: () => root.current?.focus({ preventScroll: true }),
       jump,
+      focusPoint,
       fit,
       zoom: (factor) => zoomAt(latest.current.scale * factor),
       setZoom: (value) => zoomAt(value),
     }),
-    [jump, fit, zoomAt],
+    [jump, focusPoint, fit, zoomAt],
   );
 
   useLayoutEffect(() => {
@@ -464,6 +815,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
     const wheel = (event: WheelEvent) => {
       const p = latest.current;
       if (!event.deltaY && !event.deltaX) return;
+      cancelAnimationFrame(scrollAnimFrame.current);
       pointer.current = { x: event.clientX, y: event.clientY };
       if (
         p.disabled ||
@@ -615,6 +967,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
   }
 
   function pointerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    cancelAnimationFrame(scrollAnimFrame.current);
     pointer.current = { x: e.clientX, y: e.clientY };
     resetWheel();
     latest.current.onResizeHover(false);
@@ -627,14 +980,33 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
       onDelete(new Set([deleteId]));
       return;
     }
+
+    // Clicking a capture box or dimension callout tag selects its linked marker cleanly
+    const linkedId = (e.target as Element).closest<HTMLElement>('[data-linked-marker]')?.dataset
+      .linkedMarker;
+    if (linkedId && tool === 'select' && e.button === 0 && !space.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      onSelect(new Set([linkedId]));
+      return;
+    }
+
     const id = (e.target as Element).closest<HTMLElement>('[data-marker]')?.dataset.marker;
     let kind: Gesture['kind'] = 'select',
       ids = selected,
       primary: Marker | undefined,
       offsetX = 0,
-      offsetY = 0;
+      offsetY = 0,
+      ocrPage: number | undefined,
+      ocrPageBounds: DOMRect | undefined;
     if (e.button === 1 || space.current || tool === 'hand') kind = 'pan';
-    else if (id) {
+    else if (tool === 'ocr-region') {
+      const pageHit = hitPage(e.clientX, e.clientY);
+      if (!pageHit) return;
+      kind = 'ocr-region';
+      ocrPage = pageHit.number;
+      ocrPageBounds = pageHit.bounds;
+    } else if (id && viewMode === 'balloon') {
       if (e.shiftKey) {
         e.preventDefault();
         const next = new Set(selected);
@@ -668,6 +1040,8 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
       offsetX,
       offsetY,
       additive: e.shiftKey,
+      ocrPage,
+      ocrPageBounds,
     };
     if (kind === 'pan') setPanning(true);
   }
@@ -681,15 +1055,21 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
     const cx = e.clientX,
       cy = e.clientY;
     if (!g) {
+      const pageHit = tool === 'marker' && !space.current ? hitPage(cx, cy) : null;
+      const valid = Boolean(pageHit && !(e.target as Element).closest('[data-marker]'));
       if (ghost.current) {
-        const valid =
-          tool === 'marker' &&
-          !space.current &&
-          hitPage(cx, cy) &&
-          !(e.target as Element).closest('[data-marker]');
         ghost.current.style.display = valid ? 'block' : 'none';
         ghost.current.style.left = cx + 'px';
         ghost.current.style.top = cy + 'px';
+      }
+      if (valid && pageHit) {
+        latest.current.onMarkerPointerMove?.({
+          page: pageHit.number,
+          x: (cx - pageHit.bounds.left) / scale,
+          y: (cy - pageHit.bounds.top) / scale,
+        });
+      } else {
+        latest.current.onMarkerPointerMove?.(null);
       }
       return;
     }
@@ -704,6 +1084,15 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
     }
     if (g.kind === 'select') {
       setSelectionBox({
+        x: Math.min(cx, g.x),
+        y: Math.min(cy, g.y),
+        width: Math.abs(cx - g.x),
+        height: Math.abs(cy - g.y),
+      });
+      return;
+    }
+    if (g.kind === 'ocr-region') {
+      setOcrBox({
         x: Math.min(cx, g.x),
         y: Math.min(cy, g.y),
         width: Math.abs(cx - g.x),
@@ -785,8 +1174,25 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
       }
       onSelect(ids);
     }
+    if (g.kind === 'ocr-region' && g.moved && g.ocrPage && g.ocrPageBounds) {
+      const b = g.ocrPageBounds;
+      const info = session.pages[g.ocrPage - 1];
+      const rx1 = clamp((Math.min(g.x, e.clientX) - b.left) / scale, 0, info.width);
+      const ry1 = clamp((Math.min(g.y, e.clientY) - b.top) / scale, 0, info.height);
+      const rx2 = clamp((Math.max(g.x, e.clientX) - b.left) / scale, 0, info.width);
+      const ry2 = clamp((Math.max(g.y, e.clientY) - b.top) / scale, 0, info.height);
+      if (rx2 - rx1 >= 4 && ry2 - ry1 >= 4) {
+        latest.current.onOcrRegionSelect?.(g.ocrPage, {
+          x: rx1,
+          y: ry1,
+          width: rx2 - rx1,
+          height: ry2 - ry1,
+        });
+      }
+    }
     setPanning(false);
     setSelectionBox(null);
+    setOcrBox(null);
     setPreview(null);
     previewRef.current = null;
     updateResizeHover();
@@ -809,7 +1215,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
       onPointerUp={pointerUp}
       onPointerCancel={cancelGesture}
       onContextMenu={(e) => {
-        if (tool !== 'marker' || props.disabled) return;
+        if ((tool !== 'marker' && tool !== 'ocr-region') || props.disabled) return;
         e.preventDefault();
         cancelGesture();
         resetWheel();
@@ -820,18 +1226,89 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
         pointer.current = null;
         updateResizeHover();
         if (ghost.current) ghost.current.style.display = 'none';
+        latest.current.onMarkerPointerMove?.(null);
       }}
     >
       <div className="pages-space" style={{ width: innerWidth, height: layout.height }}>
         {indices.map((index) => {
           const page = session.pages[index],
-            left = (innerWidth - page.width * scale) / 2;
+            pageW = page.width * scale,
+            pageH = page.height * scale,
+            left = (innerWidth - pageW) / 2;
           const visible: Rect = {
             x: Math.max(0, (view.left - left) / scale),
             y: Math.max(0, (view.top - layout.offsets[index]) / scale),
             width: view.width / scale,
             height: view.height / scale,
           };
+          const pageInView =
+            layout.offsets[index] + pageH > view.top &&
+            layout.offsets[index] < view.top + view.height;
+
+          // Unclamped page-local viewport rectangle for accurate SVG cropping & off-screen marker culling
+          const rawVisX = (view.left - left) / scale;
+          const rawVisY = (view.top - layout.offsets[index]) / scale;
+          const rawVisX2 = (view.left + view.width - left) / scale;
+          const rawVisY2 = (view.top + view.height - layout.offsets[index]) / scale;
+          const svgPad = 240;
+          const svgX = Math.max(0, Math.floor(rawVisX * scale - svgPad));
+          const svgY = Math.max(0, Math.floor(rawVisY * scale - svgPad));
+          const svgX2 = Math.min(Math.ceil(pageW), Math.ceil(rawVisX2 * scale + svgPad));
+          const svgY2 = Math.min(Math.ceil(pageH), Math.ceil(rawVisY2 * scale + svgPad));
+          const svgW = Math.max(0, svgX2 - svgX);
+          const svgH = Math.max(0, svgY2 - svgY);
+
+          const pageMarkers = byPage.get(page.number) ?? [];
+          const pageTags = showDimensionLabels ? tagLayoutsByPage.get(page.number) : undefined;
+          const cullPadPt = Math.max(24, svgPad / scale);
+          const visMinX = rawVisX - cullPadPt;
+          const visMinY = rawVisY - cullPadPt;
+          const visMaxX = rawVisX2 + cullPadPt;
+          const visMaxY = rawVisY2 + cullPadPt;
+
+          const visiblePageMarkers =
+            viewMode !== 'balloon' || pageMarkers.length === 0
+              ? []
+              : pageMarkers.filter((a) => {
+                  if (
+                    hoveredMarkerId === a.id ||
+                    selected.has(a.id) ||
+                    (poppingMarkerIds?.has(a.id) ?? false)
+                  ) {
+                    return true;
+                  }
+                  const r = markerBoxSize(a, a.number) / 2;
+                  if (
+                    a.x + r >= visMinX &&
+                    a.x - r <= visMaxX &&
+                    a.y + r >= visMinY &&
+                    a.y - r <= visMaxY
+                  ) {
+                    return true;
+                  }
+                  const bbox = a.dimension?.bbox;
+                  if (
+                    bbox &&
+                    bbox.x + bbox.width >= visMinX &&
+                    bbox.x <= visMaxX &&
+                    bbox.y + bbox.height >= visMinY &&
+                    bbox.y <= visMaxY
+                  ) {
+                    return true;
+                  }
+                  const tag = pageTags?.get(a.id);
+                  if (
+                    tag &&
+                    tag.x + tag.width >= visMinX &&
+                    tag.x <= visMaxX &&
+                    tag.y + tag.height >= visMinY &&
+                    tag.y <= visMaxY
+                  ) {
+                    return true;
+                  }
+                  return false;
+                });
+
           return (
             <div
               className="pdf-page"
@@ -840,8 +1317,8 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
               style={{
                 top: layout.offsets[index],
                 left,
-                width: page.width * scale,
-                height: page.height * scale,
+                width: pageW,
+                height: pageH,
               }}
             >
               <PageCanvas
@@ -849,58 +1326,206 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
                 index={index}
                 scale={scale}
                 viewport={visible}
-                onReady={
-                  layout.offsets[index] + page.height * scale > view.top &&
-                  layout.offsets[index] < view.top + view.height
-                    ? props.onFirstPaint
-                    : undefined
-                }
+                inViewport={pageInView}
+                onReady={pageInView ? props.onFirstPaint : undefined}
               />
-              <div className="marker-layer">
-                {(byPage.get(page.number) ?? []).map((a) => {
-                  const box = markerBoxSize(a, a.number);
-                  return (
-                    <div
-                      key={a.id}
-                      data-marker={a.id}
-                      data-no-circle={a.size <= 0 ? 'true' : undefined}
-                      data-testid={`marker-${a.number}`}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`序号 ${a.number}，第 ${a.page} 页`}
-                      aria-pressed={selected.has(a.id)}
-                      title={
-                        selected.has(a.id) && props.wheelResize && tool !== 'hand'
-                          ? '滚轮调整大小（步长 0.1pt，Shift 步长 1pt）；[ 缩小，] 放大；Ctrl＋滚轮缩放文档'
-                          : undefined
-                      }
-                      className={`marker ${selected.has(a.id) ? 'is-selected' : ''}`}
-                      style={{
-                        left: a.x * scale,
-                        top: a.y * scale,
-                        width: box * scale,
-                        height: box * scale,
-                      }}
-                      onFocus={() => onSelect(new Set([a.id]))}
-                      onDoubleClick={() => onEdit(a.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') onEdit(a.id);
-                      }}
+              {viewMode === 'balloon' && (
+                <>
+                  {/* Layer 1: Capture boxes around recognized dimensions */}
+                  <div
+                    className={`dimension-highlight-layer ${tool === 'select' ? 'is-interactive' : ''}`}
+                  >
+                    {visiblePageMarkers.map((a) => {
+                      const bbox = a.dimension?.bbox;
+                      if (!bbox) return null;
+                      const isActive = hoveredMarkerId === a.id || selected.has(a.id);
+                      const isPop = poppingMarkerIds?.has(a.id) ?? false;
+                      if (!showCaptureBoxes && !isActive) return null;
+                      return (
+                        <div
+                          key={`hl-${a.id}`}
+                          data-highlight={a.id}
+                          data-linked-marker={a.id}
+                          className={`dimension-highlight-box ${isActive ? 'is-active' : ''} ${a.dimension?.sourceKind === 'gdt' ? 'is-gdt' : ''} ${isPop ? 'is-pop-enter' : ''}`}
+                          style={{
+                            left: bbox.x * scale,
+                            top: bbox.y * scale,
+                            width: bbox.width * scale,
+                            height: bbox.height * scale,
+                          }}
+                          onPointerEnter={() => onHoverMarker(a.id)}
+                          onPointerLeave={() => {
+                            if (hoveredMarkerId === a.id) onHoverMarker(null);
+                          }}
+                        />
+                      );
+                    })}
+                    {snapPreview && snapPreview.page === page.number && (
+                      <div
+                        className="dimension-highlight-box is-snap-preview"
+                        style={{
+                          left: snapPreview.rect.x * scale,
+                          top: snapPreview.rect.y * scale,
+                          width: snapPreview.rect.width * scale,
+                          height: snapPreview.rect.height * scale,
+                        }}
+                      >
+                        {snapPreview.label && (
+                          <span className="dimension-snap-tag">{snapPreview.label}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Layer 2: Viewport-cropped dashed leader lines (prevents multi-hundred-megapixel SVG backing stores at high zoom) */}
+                  {showLeaderLines && showBalloons && svgW > 0 && svgH > 0 && visiblePageMarkers.length > 0 && (
+                    <svg
+                      className="leader-line-layer"
+                      style={{ left: svgX, top: svgY, width: svgW, height: svgH }}
+                      width={svgW}
+                      height={svgH}
+                      viewBox={`${svgX} ${svgY} ${svgW} ${svgH}`}
+                      aria-hidden="true"
                     >
-                      <MarkerGlyph style={a} number={a.number} />
-                      {selected.has(a.id) && (
-                        <button
-                          className="marker-delete"
-                          data-delete={a.id}
-                          aria-label={`删除序号 ${a.number}`}
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                      {visiblePageMarkers.map((a) => {
+                        const bbox = a.dimension?.bbox;
+                        if (!bbox) return null;
+                        const seg = computeLeaderLineSegment(
+                          a.x * scale,
+                          a.y * scale,
+                          Math.max(0, (a.size / 2) * scale),
+                          {
+                            x: bbox.x * scale,
+                            y: bbox.y * scale,
+                            width: bbox.width * scale,
+                            height: bbox.height * scale,
+                          },
+                          showCaptureBoxes ? 0 : 1.5,
+                        );
+                        if (!seg) return null;
+                        const isActive = hoveredMarkerId === a.id || selected.has(a.id);
+                        const isPop = poppingMarkerIds?.has(a.id) ?? false;
+                        return (
+                          <g
+                            key={`ld-${a.id}`}
+                            className={`leader-line-group ${isActive ? 'is-active' : ''} ${isPop ? 'is-pop-enter' : ''}`}
+                          >
+                            <line
+                              x1={seg.x1}
+                              y1={seg.y1}
+                              x2={seg.x2}
+                              y2={seg.y2}
+                              stroke={isActive ? '#2563eb' : (a.borderColor ?? '#dc4c3e')}
+                              strokeWidth={isActive ? 1.9 : 1.25}
+                              strokeDasharray="3.5 2.5"
+                              strokeLinecap="round"
+                            />
+                            <circle
+                              cx={seg.x2}
+                              cy={seg.y2}
+                              r={isActive ? 2.5 : 1.75}
+                              fill={isActive ? '#2563eb' : '#16a34a'}
+                              stroke="#ffffff"
+                              strokeWidth={0.9}
+                            />
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  )}
+
+                  {/* Layer 3: Balloons + Proportional Non-Overlapping Dimension Tags */}
+                  <div className="marker-layer">
+                    {visiblePageMarkers.map((a) => {
+                      const box = markerBoxSize(a, a.number);
+                      const isHovered = hoveredMarkerId === a.id;
+                      const isSelected = selected.has(a.id);
+                      const isActive = isHovered || isSelected;
+                      const isPop = poppingMarkerIds?.has(a.id) ?? false;
+                      const tagLayout = pageTags?.get(a.id);
+
+                      return (
+                        <div key={a.id} className="marker-node-wrap">
+                          {showBalloons && (
+                            <div
+                              data-marker={a.id}
+                              data-no-circle={a.size <= 0 ? 'true' : undefined}
+                              data-testid={`marker-${a.number}`}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`序号 ${a.number}，第 ${a.page} 页`}
+                              aria-pressed={isSelected}
+                              title={
+                                isSelected && props.wheelResize && tool !== 'hand'
+                                  ? '滚轮调整大小（步长 0.1pt，Shift 步长 1pt）；[ 缩小，] 放大；Ctrl＋滚轮缩放文档'
+                                  : a.dimension?.rawText
+                                    ? `识别文本：${a.dimension.rawText}`
+                                    : undefined
+                              }
+                              className={`marker ${isSelected ? 'is-selected' : ''} ${isHovered ? 'is-hovered' : ''} ${isPop ? 'is-pop-enter' : ''}`}
+                              style={{
+                                left: a.x * scale,
+                                top: a.y * scale,
+                                width: box * scale,
+                                height: box * scale,
+                              }}
+                              onPointerEnter={() => onHoverMarker(a.id)}
+                              onPointerLeave={() => {
+                                if (hoveredMarkerId === a.id) onHoverMarker(null);
+                              }}
+                              onFocus={() => onSelect(new Set([a.id]))}
+                              onDoubleClick={() => onEdit(a.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') onEdit(a.id);
+                              }}
+                            >
+                              <MarkerGlyph style={a} number={a.number} />
+                              {isSelected && (
+                                <button
+                                  className="marker-delete"
+                                  data-delete={a.id}
+                                  aria-label={`删除序号 ${a.number}`}
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {tagLayout && (
+                            <div
+                              data-linked-marker={a.id}
+                              className={`dimension-callout-tag ${isActive ? 'is-active' : ''} kind-${tagLayout.sourceKind} ${isPop ? 'is-pop-enter' : ''}`}
+                              style={{
+                                left: tagLayout.x * scale,
+                                top: tagLayout.y * scale,
+                                height: tagLayout.height * scale,
+                                paddingLeft: tagLayout.padXPt * scale,
+                                paddingRight: tagLayout.padXPt * scale,
+                                fontSize: tagLayout.fontPt * scale,
+                              }}
+                              onPointerEnter={() => onHoverMarker(a.id)}
+                              onPointerLeave={() => {
+                                if (hoveredMarkerId === a.id) onHoverMarker(null);
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                onEdit(a.id);
+                              }}
+                              title={
+                                a.dimension?.rawText
+                                  ? `序号 #${a.number} · 原文：${a.dimension.rawText}`
+                                  : `序号 #${a.number}`
+                              }
+                            >
+                              <span className="dimension-callout-val">{tagLayout.text}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
               {(index === session.pages.length - 1 ? pageSpacing.paddingY : pageSpacing.gap) >=
                 22 && <span className="page-label">{String(page.number).padStart(2, '0')}</span>}
             </div>
@@ -929,6 +1554,18 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer(props, ref
           }}
         />
       )}
+      {ocrBox && (
+        <div
+          className="ocr-region-box"
+          style={{
+            left: ocrBox.x,
+            top: ocrBox.y,
+            width: ocrBox.width,
+            height: ocrBox.height,
+          }}
+        />
+      )}
     </div>
   );
-});
+  }),
+);

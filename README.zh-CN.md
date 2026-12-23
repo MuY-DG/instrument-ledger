@@ -82,6 +82,21 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 需要在本地编译桌面可执行文件时，可运行 `pnpm tauri build --no-bundle`。桌面端基于 Tauri 2、Rust、React、TypeScript 与 SQLite。
 
+### 编译缓存与打包产物清理
+
+项目已接入自动缓存管理（[`scripts/tauri-cli.mjs`](scripts/tauri-cli.mjs)、[`scripts/tauri-cache.mjs`](scripts/tauri-cache.mjs)）并在 [`src-tauri/Cargo.toml`](src-tauri/Cargo.toml) 中针对桌面端精简了开发调试符号与目标类型，避免 `src-tauri/target/` 随版本迭代持续膨胀：
+
+- **自动覆盖与跨版本清理**：执行 `pnpm tauri build` 前会自动清空上一次生成的 `bundle/` 安装包目录（仅保留最新一次产物）；当 `src-tauri/Cargo.toml` 版本号变更后首次运行 `pnpm tauri dev` 或 `pnpm tauri build` 时，会自动清理旧版本的 `instrument-ledger` 编译产物并保留第三方依赖缓存。如需临时跳过自动清理，可设置 `TAURI_SKIP_AUTO_CLEAN=1`。
+- **手动清理命令**：
+
+```bash
+# 秒级清理：只删除本项目历史编译产物与安装包，保留第三方 Rust 依赖缓存（下次编译仅需数秒）
+pnpm clean:rust
+
+# 彻底清理：删除整个 src-tauri/target/ 目录（最大程度释放磁盘空间，下次编译会重编全部依赖）
+pnpm clean:rust:all
+```
+
 ## ⭐ 星标趋势
 
 <a href="https://www.star-history.com/?repos=MuY-DG%2Finstrument-ledger&type=date&legend=top-left">

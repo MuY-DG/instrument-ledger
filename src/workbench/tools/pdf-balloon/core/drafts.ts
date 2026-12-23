@@ -5,6 +5,7 @@ import type { DocumentView, Marker, PdfSession } from '../types';
 import { DEFAULT_STYLE } from '../types';
 import { fingerprint } from './file-identity';
 import { MIN_TEXT_SIZE, roundPt } from './marker-size';
+import { normalizeMarkerDimension } from './tolerance-rules';
 
 export const DEFAULT_CACHE_LIMIT_MB = 1024; // 1 GB
 const IDB_MIGRATION_FLAG = 'folio:native-storage-migrated:v1';
@@ -90,6 +91,7 @@ function normalizeMarker(value: unknown): Marker | null {
     typeof value.fillColor === 'string' || value.fillColor === null
       ? value.fillColor
       : DEFAULT_STYLE.fillColor;
+  const dimension = normalizeMarkerDimension(value.dimension);
   return {
     id,
     page: page as number,
@@ -108,6 +110,7 @@ function normalizeMarker(value: unknown): Marker | null {
     borderColor,
     fillColor,
     textColor: typeof value.textColor === 'string' ? value.textColor : DEFAULT_STYLE.textColor,
+    ...(dimension ? { dimension } : {}),
   };
 }
 
@@ -177,6 +180,7 @@ export function draftContent(markers: Marker[], nextNumber?: number) {
       m.borderColor,
       m.fillColor,
       m.textColor,
+      m.dimension ?? null,
     ]),
   ]);
 }

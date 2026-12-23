@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Download, FileText, Images } from 'lucide-react';
+import { ChevronDown, Download, FileSpreadsheet, FileText, Images } from 'lucide-react';
 
 export function ExportMenu({
   disabled,
@@ -7,12 +7,14 @@ export function ExportMenu({
   editablePdf,
   onEditablePdfChange,
   onImages,
+  onExcel,
 }: {
   disabled: boolean;
   onPdf: () => void;
   editablePdf: boolean;
   onEditablePdfChange: (editable: boolean) => void;
   onImages: () => void;
+  onExcel: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null),
@@ -138,7 +140,13 @@ export function ExportMenu({
           <button type="button" role="menuitem" aria-label="导出图片" onClick={() => choose(onImages)}>
             <Images size={18} />
             <span>
-              图片<small>JPEG、PNG 或 WebP</small>
+              图片<small>JPEG、PNG 或 WebP，可同步导出三坐标数据表</small>
+            </span>
+          </button>
+          <button type="button" role="menuitem" aria-label="导出三坐标数据表" onClick={() => choose(onExcel)}>
+            <FileSpreadsheet size={18} />
+            <span>
+              三坐标数据表 (.xlsx)<small>按固定模板填充尺寸公差，可选右侧嵌入图纸</small>
             </span>
           </button>
         </div>

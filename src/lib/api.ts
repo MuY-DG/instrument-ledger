@@ -16,6 +16,7 @@ import type {
   ImportResult,
   Instrument,
   InstrumentInput,
+  OcrModelInfo,
   ReleaseHistoryItem,
   RemoteLockStatus,
   ResetAppResult,
@@ -326,6 +327,26 @@ export const api = {
       limitMb: limitMb ?? null,
       protectedId: protectedId ?? null,
     }),
+
+  // QI/QC Workbench On-Demand OCR Models
+  workbenchOcrListModels: () =>
+    invoke<OcrModelInfo[]>("workbench_ocr_list_models"),
+  workbenchOcrDownloadModel: (modelId: string) =>
+    invoke<OcrModelInfo>("workbench_ocr_download_model", { modelId }),
+  workbenchOcrCancelDownload: () =>
+    invoke<void>("workbench_ocr_cancel_download"),
+  workbenchOcrDeleteModel: (modelId: string) =>
+    invoke<OcrModelInfo>("workbench_ocr_delete_model", { modelId }),
+  workbenchOcrReadModelFileRaw: async (
+    modelId: string,
+    fileName: string
+  ): Promise<Uint8Array> => {
+    const buffer = await invoke<ArrayBuffer>("workbench_ocr_read_model_file_raw", {
+      modelId,
+      fileName,
+    });
+    return new Uint8Array(buffer);
+  },
 
   async getStoredImageDataUrl(relPath: string): Promise<string> {
     if (!relPath) return "";

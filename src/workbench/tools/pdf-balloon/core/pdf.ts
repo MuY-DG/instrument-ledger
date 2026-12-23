@@ -213,6 +213,7 @@ export async function openPdf(file: File, options: LoadOptions): Promise<PdfSess
             size: a.size * ratio,
             textSize: a.textSize * ratio,
             borderWidth: a.borderWidth * ratio,
+            ...(a.dimension ? { dimension: a.dimension } : {}),
           });
         }
         return { ...clean, importedMarkers, importedNextNumber: recovered.nextNumber };

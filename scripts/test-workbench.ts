@@ -23,7 +23,39 @@ import { IMAGE_BUDGETS } from "../src/workbench/tools/pdf-balloon/core/image-bud
 import { imageDpiLimit, imagePlan } from "../src/workbench/tools/pdf-balloon/core/image-plan";
 import { PNGStreamEncoder } from "../src/workbench/tools/pdf-balloon/core/codecs/png-stream";
 import { DEFAULT_CACHE_LIMIT_MB } from "../src/workbench/tools/pdf-balloon/core/drafts";
-import { DEFAULT_STYLE } from "../src/workbench/tools/pdf-balloon/types";
+import {
+  BUILTIN_TOLERANCE_STANDARDS,
+  DEFAULT_STANDARD_ID,
+  LEGACY_STANDARD_ID,
+  formatDimensionSummary,
+  lookupTolerance,
+  parseDimensionText,
+  recalculateMarkerDimension,
+  resolveActiveToleranceStandard,
+} from "../src/workbench/tools/pdf-balloon/core/tolerance-rules";
+import {
+  deleteAndRenumberMarkers,
+  renumberMarkersSequential,
+} from "../src/workbench/tools/pdf-balloon/core/renumber";
+import {
+  bindMarkersToCandidatesExclusive,
+  buildAutoBalloonMarkers,
+  buildVectorDimensionCandidates,
+  computeLeaderLineSegment,
+  computeWeightedSpanFractions,
+  findNearestDimensionCandidate,
+  ocrBoxesToTextSpans,
+  segmentIntersectsRect,
+  type VectorTextSpan,
+} from "../src/workbench/tools/pdf-balloon/core/vector-extract";
+import { resolveReadyOcrModel } from "../src/workbench/tools/pdf-balloon/core/ocr-models";
+import {
+  deduplicateOcrBoxes,
+  hasMeaningfulDarkInk,
+  stripLightCadLines,
+} from "../src/workbench/tools/pdf-balloon/core/rapidocr-core";
+import { buildCmmExcelBytes } from "../src/workbench/tools/pdf-balloon/core/cmm-excel";
+import { DEFAULT_STYLE, type Marker } from "../src/workbench/tools/pdf-balloon/types";
 import {
   PRIMARY_CODE_LETTERS,
   STANDARD_AQL_VALUES,
@@ -829,6 +861,492 @@ async function main() {
   ]);
   assert.ok(histXlsxBlob.size > 3000, "Generated tolerance history Excel should be non-empty");
   console.log("✅ ISO 2768 & ISO 286 Tolerance / Fits (2768-1/2, 286-1/2 Δ-rule equivalence, IT matrix, presets & Excel export) passed");
+
+  // 8. PDF Balloon Phase 1: Tolerance rules, dimension parsing, vector clustering, renumbering, metadata roundtrip & CMM Excel export
+  const newStd = resolveActiveToleranceStandard(BUILTIN_TOLERANCE_STANDARDS, DEFAULT_STANDARD_ID);
+  const oldStd = resolveActiveToleranceStandard(BUILTIN_TOLERANCE_STANDARDS, LEGACY_STANDARD_ID);
+
+  // Default table boundaries (Image 1)
+  assert.deepEqual(lookupTolerance(0.7, newStd), { tolPlus: 0.1, tolMinus: 0.1 });
+  assert.deepEqual(lookupTolerance(6, newStd), { tolPlus: 0.2, tolMinus: 0.2 });
+  assert.deepEqual(lookupTolerance(34.5, newStd), { tolPlus: 0.25, tolMinus: 0.25 });
+  assert.deepEqual(lookupTolerance(158, newStd), { tolPlus: 0.3, tolMinus: 0.3 });
+  assert.deepEqual(lookupTolerance(426.5, newStd), { tolPlus: 0.5, tolMinus: 0.5 });
+  assert.deepEqual(lookupTolerance(1190.1, newStd), { tolPlus: 0.8, tolMinus: 0.8 });
+  assert.deepEqual(lookupTolerance(34.5, oldStd), { tolPlus: 0.3, tolMinus: 0.3 });
+  assert.deepEqual(lookupTolerance(158, oldStd), { tolPlus: 0.5, tolMinus: 0.5 });
+
+  // Dimension parser rules
+  const p1 = parseDimensionText("[3]1190.1±1.5", newStd);
+  assert.ok(p1 && p1.dimension.nominal === 1190.1 && p1.dimension.tolPlus === 1.5 && p1.dimension.tolMinus === 1.5 && p1.dimension.sourceKind === "explicit");
+  assert.equal(p1.dimension.prefixTag, "[3]");
+  assert.equal(p1.bodyStartIndex, 3); // [3] excluded from highlight box!
+
+  const p2 = parseDimensionText("[3]1122.2±0.85满足尺寸/检具/对手件互配均可", newStd);
+  assert.ok(p2 && p2.dimension.nominal === 1122.2 && p2.dimension.tolPlus === 0.85 && p2.dimension.tolMinus === 0.85 && p2.dimension.sourceKind === "explicit");
+
+  const p3 = parseDimensionText("[3]0.7 +0.3 -0", newStd);
+  assert.ok(p3 && p3.dimension.nominal === 0.7 && p3.dimension.tolPlus === 0.3 && p3.dimension.tolMinus === 0 && p3.dimension.sourceKind === "explicit");
+
+  const p4 = parseDimensionText("▽426.50 +1 -2.5", newStd);
+  assert.ok(p4 && p4.dimension.nominal === 426.5 && p4.dimension.tolPlus === 1 && p4.dimension.tolMinus === 2.5 && p4.dimension.sourceKind === "explicit");
+
+  const p5 = parseDimensionText("⏥ 3.5", newStd);
+  assert.ok(p5 && p5.dimension.nominal === 3.5 && p5.dimension.tolPlus === 0 && p5.dimension.tolMinus === 3.5 && p5.dimension.sourceKind === "gdt");
+
+  const p6 = parseDimensionText("16*Ø26", newStd);
+  assert.ok(p6 && p6.dimension.nominal === 26 && p6.dimension.tolPlus === 0.2 && p6.dimension.tolMinus === 0.2 && p6.dimension.sourceKind === "standard");
+
+  const p7 = parseDimensionText("a 2*4-6.65", newStd);
+  assert.ok(p7 && p7.dimension.nominal === 6.65 && p7.dimension.tolPlus === 0.2 && p7.dimension.tolMinus === 0.2);
+
+  const p8 = parseDimensionText("2*34-5.65", newStd);
+  assert.ok(p8 && p8.dimension.nominal === 5.65 && p8.dimension.tolPlus === 0.1 && p8.dimension.tolMinus === 0.1);
+
+  const p9 = parseDimensionText("直径3", newStd);
+  assert.ok(p9 && p9.dimension.nominal === 3 && p9.dimension.tolPlus === 0.1 && p9.dimension.tolMinus === 0.1);
+
+  // Non-dimensions must be rejected
+  assert.equal(parseDimensionText("2026/02/01", newStd), null);
+  assert.equal(parseDimensionText("840013201-00", newStd), null);
+  assert.equal(parseDimensionText("1:1", newStd), null);
+  assert.equal(parseDimensionText("0≤d<6mm", newStd), null);
+  assert.equal(parseDimensionText("2700V DC", newStd), null);
+
+  // Recalculation only touches 'standard' items
+  const stdDim = { ...p6.dimension };
+  const stdRecalc = recalculateMarkerDimension(
+    { ...parseDimensionText("50", newStd)!.dimension },
+    oldStd,
+  );
+  assert.equal(stdRecalc.tolPlus, 0.3);
+  assert.equal(recalculateMarkerDimension({ ...p1.dimension }, oldStd).tolPlus, 1.5);
+  assert.equal(recalculateMarkerDimension({ ...p5.dimension }, oldStd).tolPlus, 0);
+  assert.ok(formatDimensionSummary(p3.dimension).includes("0.7 +0.3/-0"));
+  assert.ok(formatDimensionSummary(p5.dimension).includes("3.5 (0/-3.5)"));
+  assert.ok(stdDim.nominal === 26);
+
+  // Vector clustering: vertical [3]0.7 + stacked +0.3 / -0 & vector GD&T box around 3.5 & clipped [3]1190.1±1.5
+  const mockSpans: VectorTextSpan[] = [
+    // Horizontal "[3]1190.1±1.5"
+    {
+      str: "[3]1190.1±1.5",
+      ox: 300, oy: 100, ux: 1, uy: 0, vx: 0, vy: -1,
+      orientation: 0, advance: 80, fontHeight: 10,
+      bbox: { x: 300, y: 90, width: 80, height: 11 },
+    },
+    // Vertical (270 deg, bottom-to-top) "[3]0.7" + stacked "+0.3" & "-0" (Image 2!)
+    {
+      str: "[3]0.7",
+      ox: 100, oy: 200, ux: 0, uy: -1, vx: -1, vy: 0,
+      orientation: 270, advance: 30, fontHeight: 10,
+      bbox: { x: 90, y: 170, width: 11, height: 30 },
+    },
+    {
+      str: "+0.3",
+      ox: 94, oy: 168, ux: 0, uy: -1, vx: -1, vy: 0,
+      orientation: 270, advance: 16, fontHeight: 6,
+      bbox: { x: 88, y: 152, width: 7, height: 16 },
+    },
+    {
+      str: "-0",
+      ox: 102, oy: 168, ux: 0, uy: -1, vx: -1, vy: 0,
+      orientation: 270, advance: 10, fontHeight: 6,
+      bbox: { x: 96, y: 158, width: 7, height: 10 },
+    },
+    // Vector GD&T frame containing "3.5" (symbol drawn as vector strokes)
+    {
+      str: "3.5",
+      ox: 520, oy: 400, ux: 1, uy: 0, vx: 0, vy: -1,
+      orientation: 0, advance: 16, fontHeight: 9,
+      bbox: { x: 520, y: 391, width: 16, height: 10 },
+    },
+  ];
+  const mockFrames = [{ x: 500, y: 387, width: 42, height: 18 }];
+  const vecCands = buildVectorDimensionCandidates(1, 1000, 700, mockSpans, mockFrames, newStd);
+  assert.equal(vecCands.length, 3, "Should extract all 3 vector candidates cleanly");
+  const cand1190 = vecCands.find((c) => c.dimension.nominal === 1190.1)!;
+  assert.ok(cand1190.highlightBbox.x > 312, "Highlight bbox should clip leading [3] prefix");
+  const cand07 = vecCands.find((c) => c.dimension.nominal === 0.7)!;
+  assert.ok(cand07 && cand07.dimension.tolPlus === 0.3 && cand07.dimension.tolMinus === 0 && cand07.dimension.sourceKind === "explicit");
+  const cand35 = vecCands.find((c) => c.dimension.nominal === 3.5)!;
+  assert.ok(cand35 && cand35.dimension.sourceKind === "gdt" && cand35.dimension.tolPlus === 0 && cand35.dimension.tolMinus === 3.5);
+  assert.equal(findNearestDimensionCandidate(vecCands, 390, 95)?.dimension.nominal, 1190.1);
+
+  const autoPlaced = buildAutoBalloonMarkers(vecCands, 1000, 700, DEFAULT_STYLE, 1, [], () => `auto-${Math.random()}`);
+  assert.equal(autoPlaced.length, 3);
+  assert.deepEqual(autoPlaced.map((m) => m.number), [1, 2, 3]);
+
+  // Delete & auto-renumber checks
+  const seqMarkers: Marker[] = [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+    ...DEFAULT_STYLE,
+    id: `m-${n}`,
+    page: 1,
+    x: n * 30,
+    y: 100,
+    number: n,
+  }));
+  const afterDel5 = deleteAndRenumberMarkers(seqMarkers, new Set(["m-5"]), true);
+  assert.deepEqual(afterDel5.items.map((m) => m.number), [1, 2, 3, 4, 5, 6]);
+  assert.equal(afterDel5.nextNumber, 7);
+
+  const afterDel2And5 = deleteAndRenumberMarkers(seqMarkers, new Set(["m-2", "m-5"]), true);
+  assert.deepEqual(afterDel2And5.items.map((m) => m.number), [1, 2, 3, 4, 5]);
+  assert.equal(afterDel2And5.nextNumber, 6);
+
+  const afterNoRenumber = deleteAndRenumberMarkers(seqMarkers, new Set(["m-5"]), false);
+  assert.deepEqual(afterNoRenumber.items.map((m) => m.number), [1, 2, 3, 4, 6, 7]);
+  const reordered = renumberMarkersSequential(afterNoRenumber.items, 1);
+  assert.deepEqual(reordered.items.map((m) => m.number), [1, 2, 3, 4, 5, 6]);
+
+  // Editable PDF roundtrip WITH MarkerDimension metadata
+  const dimPdfBytes = await writePdf(
+    baseBytes,
+    [
+      {
+        ...DEFAULT_STYLE,
+        id: "dim-m-1",
+        page: 1,
+        x: 150,
+        y: 200,
+        number: 1,
+        pdfX: 150,
+        pdfY: 642,
+        pdfScale: 1,
+        rotation: 0,
+        dimension: { ...p1.dimension, bbox: { x: 100, y: 190, width: 45, height: 12 } },
+      },
+    ],
+    { editable: true, nextNumber: 2 },
+  );
+  const dimPdfRead = await readEditablePdf(dimPdfBytes);
+  assert.equal(dimPdfRead.markers?.[0].dimension?.nominal, 1190.1);
+  assert.equal(dimPdfRead.markers?.[0].dimension?.tolPlus, 1.5);
+  assert.equal(dimPdfRead.markers?.[0].dimension?.bbox?.width, 45);
+
+  // Verbatim CMM Excel export check (25 rows > 16 rows + 100% original K formula + embedded image)
+  const excelTestMarkers: Marker[] = Array.from({ length: 25 }, (_, i) => ({
+    ...DEFAULT_STYLE,
+    id: `ex-${i + 1}`,
+    page: 1,
+    x: 50 + i * 10,
+    y: 100,
+    number: i + 1,
+    dimension:
+      i === 0
+        ? { ...p3.dimension } // 0.7 +0.3/-0
+        : i === 1
+          ? { ...p5.dimension } // ⏥ 3.5 -> 3.5 / 0 / 3.5
+          : { ...parseDimensionText(String(10 + i * 15), newStd)!.dimension },
+  }));
+  const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+  const cmmBytes = await buildCmmExcelBytes({
+    markers: excelTestMarkers,
+    standard: newStd,
+    embeddedImages: [{ bytes: fakeJpeg, ext: "jpeg", width: 1200, height: 850, name: "demo_p1" }],
+  });
+  const { default: JSZip } = await import("jszip");
+  const cmmZip = await JSZip.loadAsync(cmmBytes);
+  const sheetXml = await cmmZip.file("xl/worksheets/sheet1.xml")!.async("string");
+  const ctXml = await cmmZip.file("[Content_Types].xml")!.async("string");
+  // Verify exact row values for row 3 (0.7 +0.3 / 0) and row 4 (GD&T 3.5 / 0 / 3.5)
+  assert.ok(sheetXml.includes('<c r="B3" s="22"><v>0.7</v></c><c r="C3" s="22"><v>0.3</v></c><c r="D3" s="22"><v>0</v></c>'));
+  assert.ok(sheetXml.includes('<c r="B4" s="22"><v>3.5</v></c><c r="C4" s="22"><v>0</v></c><c r="D4" s="22"><v>3.5</v></c>'));
+  // Verify 100% original K-column formula preserved verbatim on expanded row 27 (25th marker)
+  assert.ok(sheetXml.includes('ISBLANK(F27),ISBLANK(#REF!),ISBLANK(G27),ISBLANK(#REF!)'), "Original K formula must be preserved verbatim on expanded rows");
+  // Verify footer shifted cleanly below row 27 (to row 28..32)
+  assert.ok(sheetXml.includes('<row r="28" s="2" customFormat="1" ht="17.25"><c r="A28" s="2" t="s"><v>26</v></c></row>'));
+  assert.ok(sheetXml.includes('<row r="32" s="2" customFormat="1" ht="17.25"><c r="A32" s="2" t="s"><v>29</v></c></row>'));
+  // Verify embedded drawing image wiring
+  assert.ok(cmmZip.file("xl/media/image1.jpeg"), "Embedded JPEG should exist in xl/media");
+  assert.ok(cmmZip.file("xl/drawings/drawing1.xml"), "Drawing XML should exist");
+  assert.ok(sheetXml.includes('<drawing r:id="rId1"/>'), "Worksheet should reference drawing rId1");
+  assert.ok(ctXml.includes('Extension="jpeg"') && ctXml.includes("/xl/drawings/drawing1.xml"));
+
+  // 9. Regression tests for Images 1-3 + Phase 2 RapidOCR clustering & dedup
+  // 9a. Exclusive 1-to-1 binding: #40 & #41 next to stacked 83.71 / 30 / 13.39 must NEVER share 83.71
+  const stackedSpans: VectorTextSpan[] = [
+    { str: "83.71", ox: 400, oy: 200, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 28, fontHeight: 9, bbox: { x: 400, y: 191, width: 28, height: 10 } },
+    { str: "30", ox: 404, oy: 212, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 14, fontHeight: 9, bbox: { x: 404, y: 203, width: 14, height: 10 } },
+    { str: "13.39", ox: 400, oy: 224, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 28, fontHeight: 9, bbox: { x: 400, y: 215, width: 28, height: 10 } },
+  ];
+  const stackedCands = buildVectorDimensionCandidates(1, 1000, 700, stackedSpans, [], newStd);
+  assert.equal(stackedCands.length, 3);
+  const existing4041: Marker[] = [
+    { ...DEFAULT_STYLE, id: "m40", page: 1, x: 434, y: 196, number: 40, size: 11, textSize: 5.5, borderWidth: 1 },
+    { ...DEFAULT_STYLE, id: "m41", page: 1, x: 425, y: 207, number: 41, size: 11, textSize: 5.5, borderWidth: 1 },
+    { ...DEFAULT_STYLE, id: "m42", page: 1, x: 435, y: 219, number: 42, size: 11, textSize: 5.5, borderWidth: 1 },
+  ];
+  const exclusiveMap = bindMarkersToCandidatesExclusive(existing4041, stackedCands, 54);
+  assert.equal(exclusiveMap.get("m40")?.dimension.nominal, 83.71);
+  assert.equal(exclusiveMap.get("m41")?.dimension.nominal, 30, "#41 must bind exclusively to 30, not steal 83.71");
+  assert.equal(exclusiveMap.get("m42")?.dimension.nominal, 13.39);
+
+  // 9b. Page 2 technical note mentioning "未注尺寸/未注公差" on the LEFT must NOT swallow bottom-middle dimensions
+  const p2Spans: VectorTextSpan[] = [
+    { str: "注塑隔离板技术要求：", ox: 40, oy: 360, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 90, fontHeight: 9, bbox: { x: 40, y: 351, width: 90, height: 10 } },
+    { str: "10.未注尺寸参考3D数模；未标注公差参考2D图纸中未注公差表；", ox: 40, oy: 490, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 240, fontHeight: 9, bbox: { x: 40, y: 481, width: 240, height: 10 } },
+    { str: "11.产品表面需要标明材质、料号及日期章，位置需书面确认；", ox: 40, oy: 510, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 230, fontHeight: 9, bbox: { x: 40, y: 501, width: 230, height: 10 } },
+    { str: "12. “▽”或[3]表示产品重要特性，“▼”或[1]表示产品关键特性。", ox: 40, oy: 530, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 240, fontHeight: 9, bbox: { x: 40, y: 521, width: 240, height: 10 } },
+    // Actual bottom-right title block headers
+    { str: "未注尺寸", ox: 580, oy: 650, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 36, fontHeight: 9, bbox: { x: 580, y: 641, width: 36, height: 10 } },
+    { str: "未注公差", ox: 660, oy: 650, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 36, fontHeight: 9, bbox: { x: 660, y: 641, width: 36, height: 10 } },
+    { str: "零件名称/NAME", ox: 900, oy: 650, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 60, fontHeight: 9, bbox: { x: 900, y: 641, width: 60, height: 10 } },
+    // Bottom-middle drawing dimensions (Image 3 red ? area!)
+    { str: "114.56", ox: 440, oy: 520, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 28, fontHeight: 8, bbox: { x: 440, y: 512, width: 28, height: 9 } },
+    { str: "596.72", ox: 560, oy: 565, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 28, fontHeight: 8, bbox: { x: 560, y: 557, width: 28, height: 9 } },
+    { str: "1087.05", ox: 690, oy: 628, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 32, fontHeight: 8, bbox: { x: 690, y: 620, width: 32, height: 9 } },
+  ];
+  const p2Cands = buildVectorDimensionCandidates(2, 1190, 842, p2Spans, [], newStd);
+  const p2AutoVals = p2Cands.filter((c) => !c.excludedFromAuto).map((c) => c.dimension.nominal);
+  assert.ok(p2AutoVals.includes(114.56) && p2AutoVals.includes(596.72) && p2AutoVals.includes(1087.05), "Bottom-middle Page 2 dimensions must not be masked out by left-side technical notes");
+
+  // 9c. Dense auto-balloon layout separation
+  const denseCands = buildVectorDimensionCandidates(
+    2,
+    1190,
+    842,
+    [460.6, 517.54, 534.04, 559.3, 692.25, 823.85].map((val, i) => ({
+      str: String(val),
+      ox: 500 + i * 16,
+      oy: 260 + i * 11,
+      ux: 1, uy: 0, vx: 0, vy: -1,
+      orientation: 0 as const,
+      advance: 28,
+      fontHeight: 8,
+      bbox: { x: 500 + i * 16, y: 252 + i * 11, width: 28, height: 9 },
+    })),
+    [],
+    newStd,
+  );
+  const densePlaced = buildAutoBalloonMarkers(denseCands, 1190, 842, DEFAULT_STYLE, 1, [], () => `d-${Math.random()}`);
+  for (let i = 0; i < densePlaced.length; i++) {
+    for (let j = i + 1; j < densePlaced.length; j++) {
+      const dist = Math.hypot(densePlaced[i].x - densePlaced[j].x, densePlaced[i].y - densePlaced[j].y);
+      assert.ok(dist >= densePlaced[i].size * 0.9, `Auto-placed balloons should not crowd/overlap (got dist=${dist.toFixed(1)}, size=${densePlaced[i].size})`);
+    }
+  }
+
+  // 9d. Phase 2 OCR box dedup + half-attached vertical tolerance clustering
+  const deduped = deduplicateOcrBoxes([
+    { text: "460.45", bbox: { x: 100, y: 100, width: 40, height: 12 }, confidence: 0.98 },
+    { text: "460.45", bbox: { x: 101, y: 100, width: 39, height: 12 }, confidence: 0.85 },
+    { text: "311.96", bbox: { x: 200, y: 100, width: 40, height: 12 }, confidence: 0.96 },
+  ]);
+  assert.equal(deduped.length, 2);
+  const ocrVertSpans = ocrBoxesToTextSpans([
+    { text: "[3]0.7-0", bbox: { x: 20, y: 60, width: 16, height: 48 }, angleDeg: 270 },
+    { text: "+0.3", bbox: { x: 10, y: 40, width: 10, height: 24 }, angleDeg: 270 },
+  ]);
+  const ocrVertCands = buildVectorDimensionCandidates(1, 200, 200, ocrVertSpans, [], newStd);
+  assert.equal(ocrVertCands.length, 1);
+  assert.equal(ocrVertCands[0].dimension.nominal, 0.7);
+  assert.equal(ocrVertCands[0].dimension.tolPlus, 0.3);
+  assert.equal(ocrVertCands[0].dimension.tolMinus, 0);
+
+  // 9e. Mixed half-width ASCII + full-width CJK capture box clipping (Image 1 regression: 29 chars!)
+  const mixedText = "[3]1122.2±0.85满足尺寸/检具/对手件互配均可";
+  const [mStart, mEnd] = computeWeightedSpanFractions(mixedText, 3, 14);
+  assert.ok(mStart > 0.045 && mStart < 0.065, `Weighted startFrac should sit between ']' (4.5%) and '1' (6.1%), got ${mStart}`);
+  assert.ok(mEnd > 0.32 && mEnd < 0.355, `Weighted endFrac should sit right after '0.85' (~33.5%, not 48.3%), got ${mEnd}`);
+  const mixedSpan: VectorTextSpan = {
+    str: mixedText,
+    ox: 100, oy: 200, ux: 1, uy: 0, vx: 0, vy: -1,
+    orientation: 0, advance: 290, fontHeight: 10,
+    bbox: { x: 100, y: 190, width: 290, height: 11 },
+  };
+  const mixedCands = buildVectorDimensionCandidates(1, 1000, 700, [mixedSpan], [], newStd);
+  assert.equal(mixedCands.length, 1);
+  assert.equal(mixedCands[0].dimension.nominal, 1122.2);
+  assert.equal(mixedCands[0].dimension.tolPlus, 0.85);
+  // Left edge must NOT chop off the first "1" (old uniform 3/29*290 = 30 -> x=130; true [3] ends ~x=116.5)
+  assert.ok(mixedCands[0].highlightBbox.x < 118, `Capture box left edge should wrap leading '1', got x=${mixedCands[0].highlightBbox.x}`);
+  // Right edge must NOT swallow "满足尺" (old uniform 14/29*290 = 140 -> x2=240; true 0.85 ends ~x=197)
+  const mixedRight = mixedCands[0].highlightBbox.x + mixedCands[0].highlightBbox.width;
+  assert.ok(mixedRight < 204 && mixedRight > 192, `Capture box right edge should stop right after '0.85', got x2=${mixedRight}`);
+
+  // 9f. Non-occluding leader line endpoints stop strictly on the outer edge of bbox
+  const box = { x: 200, y: 150, width: 80, height: 14 };
+  const segAbove = computeLeaderLineSegment(240, 110, 10, box);
+  assert.ok(segAbove && segAbove.x2 === 240 && segAbove.y2 === 150, "Balloon above should attach to top border (never inside box)");
+  const segBelow = computeLeaderLineSegment(240, 200, 10, box);
+  assert.ok(segBelow && segBelow.x2 === 240 && segBelow.y2 === 164, "Balloon below should attach to bottom border (never inside box)");
+  const segDiag = computeLeaderLineSegment(310, 120, 10, box);
+  assert.ok(segDiag && segDiag.x2 === 280 && segDiag.y2 === 150, "Diagonal balloon should attach to nearest corner");
+  assert.equal(computeLeaderLineSegment(240, 157, 10, box), null, "Balloon inside box should produce no leader line");
+
+  // 9g. On-demand OCR model resolution & preference normalization
+  assert.equal(normalizePreferences({}).activeOcrModelId, "ppocr-v4-zh");
+  assert.equal(normalizePreferences({ activeOcrModelId: "custom-model" }).activeOcrModelId, "custom-model");
+  assert.equal(
+    resolveReadyOcrModel(
+      [
+        {
+          id: "ppocr-v4-zh", name: "PP-OCRv4", version: "1.4.2", engine: "rapidocr-onnx",
+          description: "", downloadBytes: 100, installedBytes: 0, installed: false,
+          recommended: true, languages: [], detFile: "a", recFile: "b", dictFile: "c", localDir: "",
+        },
+      ],
+      "ppocr-v4-zh",
+    ),
+    null,
+  );
+  assert.equal(
+    resolveReadyOcrModel(
+      [
+        {
+          id: "m1", name: "M1", version: "1", engine: "rapidocr-onnx",
+          description: "", downloadBytes: 100, installedBytes: 100, installed: true,
+          recommended: true, languages: [], detFile: "a", recFile: "b", dictFile: "c", localDir: "",
+        },
+        {
+          id: "m2", name: "M2", version: "1", engine: "rapidocr-onnx",
+          description: "", downloadBytes: 100, installedBytes: 100, installed: true,
+          recommended: false, languages: [], detFile: "a", recFile: "b", dictFile: "c", localDir: "",
+        },
+      ],
+      "m2",
+    )?.id,
+    "m2",
+  );
+
+  // 9h. Dense 14-row CAD staircase (空白.png / 全自动1.png): ZERO capture-box overlaps & ZERO leader-through-box crossings!
+  const stairRows = [
+    ["131.6", 120, 100],
+    ["254.34", 155, 109.5],
+    ["270.84", 162, 119],
+    ["329", 185, 128.5],
+    ["460.6", 222, 138],
+    ["517.54", 236, 147.5],
+    ["534.04", 242, 157],
+    ["559.3", 252, 166.5],
+    ["692.25", 295, 176],
+    ["823.85", 336, 185.5],
+    ["880.94", 354, 195],
+    ["897.44", 360, 204.5],
+    ["955.45", 378, 214],
+    ["1087.05", 418, 223.5],
+  ] as const;
+  const stairSpans: VectorTextSpan[] = stairRows.map(([str, ox, oy]) => ({
+    str,
+    ox,
+    oy,
+    ux: 1,
+    uy: 0,
+    vx: 0,
+    vy: -1,
+    orientation: 0 as const,
+    advance: str.length * 4.9,
+    fontHeight: 8.5,
+    bbox: { x: ox, y: oy - 7.14, width: str.length * 4.9, height: 8.0 },
+  }));
+  const stairCands = buildVectorDimensionCandidates(2, 842, 595, stairSpans, [], newStd);
+  assert.equal(stairCands.length, stairRows.length);
+  for (let i = 0; i < stairCands.length; i++) {
+    for (let j = i + 1; j < stairCands.length; j++) {
+      const a = stairCands[i].highlightBbox;
+      const b = stairCands[j].highlightBbox;
+      const overlaps =
+        a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+      assert.equal(
+        overlaps,
+        false,
+        `Dense capture boxes #${i} (${stairCands[i].rawText}) and #${j} (${stairCands[j].rawText}) must NEVER overlap`,
+      );
+    }
+  }
+  const stairPlaced = buildAutoBalloonMarkers(
+    stairCands,
+    842,
+    595,
+    { ...DEFAULT_STYLE, size: 10, textSize: 5, borderWidth: 0.6 },
+    1,
+    [],
+    () => `stair-${Math.random()}`,
+  );
+  assert.equal(stairPlaced.length, stairRows.length);
+  for (let i = 0; i < stairPlaced.length; i++) {
+    const m = stairPlaced[i];
+    const ownBox = m.dimension?.bbox;
+    assert.ok(ownBox);
+    const seg = computeLeaderLineSegment(m.x, m.y, m.size / 2, ownBox);
+    if (seg) {
+      const isOrthogonal = Math.abs(seg.x1 - seg.x2) < 0.15 || Math.abs(seg.y1 - seg.y2) < 0.15;
+      assert.equal(
+        isOrthogonal,
+        true,
+        `Leader line for #${m.number} (${m.dimension?.rawText}) must be strictly orthogonal (horizontal/vertical), got (${seg.x1},${seg.y1})->(${seg.x2},${seg.y2})`,
+      );
+      const leaderLen = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+      assert.ok(
+        leaderLen <= m.size * 2.6,
+        `Leader line for #${m.number} (${m.dimension?.rawText}) should stay close to its box (got len=${leaderLen.toFixed(1)}, size=${m.size})`,
+      );
+      for (let j = 0; j < stairPlaced.length; j++) {
+        if (i === j) continue;
+        const otherBox = stairPlaced[j].dimension!.bbox!;
+        assert.equal(
+          segmentIntersectsRect(seg.x1, seg.y1, seg.x2, seg.y2, otherBox),
+          false,
+          `Leader line for #${m.number} (${m.dimension?.rawText}) must NOT cross sibling capture box #${stairPlaced[j].number} (${stairPlaced[j].dimension?.rawText})`,
+        );
+      }
+    }
+  }
+
+  // 9i. CAD cyan-line stripper & blank-area ink guard (OCR框选3.png regression: never hallucinate "二")
+  const mkRgba = (w: number, h: number) => {
+    const data = new Uint8Array(w * h * 4).fill(255);
+    return { data, width: w, height: h };
+  };
+  const setPx = (img: { data: Uint8Array; width: number }, x: number, y: number, r: number, g: number, b: number) => {
+    const idx = (y * img.width + x) * 4;
+    img.data[idx] = r;
+    img.data[idx + 1] = g;
+    img.data[idx + 2] = b;
+    img.data[idx + 3] = 255;
+  };
+  // Blank white + 2 bright cyan horizontal CAD dimension lines
+  const cyanBlank = mkRgba(60, 30);
+  for (let x = 0; x < 60; x++) {
+    setPx(cyanBlank, x, 8, 0, 240, 245);
+    setPx(cyanBlank, x, 20, 0, 240, 245);
+  }
+  assert.equal(
+    hasMeaningfulDarkInk(stripLightCadLines(cyanBlank)),
+    false,
+    "Cyan-only CAD dimension lines must be stripped so blank marquee never triggers phantom OCR",
+  );
+  // Single 1px black border line must also be rejected
+  const borderLineOnly = mkRgba(60, 30);
+  for (let x = 0; x < 60; x++) setPx(borderLineOnly, x, 2, 0, 0, 0);
+  assert.equal(hasMeaningfulDarkInk(stripLightCadLines(borderLineOnly)), false, "Single 1px border line must not pass ink check");
+  // Real black digit strokes over cyan lines must pass cleanly
+  const blackDigits = mkRgba(60, 30);
+  for (let x = 0; x < 60; x++) setPx(blackDigits, x, 24, 0, 245, 250);
+  for (let y = 6; y <= 20; y++) {
+    setPx(blackDigits, 12, y, 10, 10, 10);
+    setPx(blackDigits, 13, y, 10, 10, 10);
+    setPx(blackDigits, 24, y, 10, 10, 10);
+    setPx(blackDigits, 36, y, 10, 10, 10);
+  }
+  assert.equal(hasMeaningfulDarkInk(stripLightCadLines(blackDigits)), true, "Real black digits over cyan line must be preserved");
+
+  // 9j. Reveal animation & camera follow preferences
+  const defaultAnimPrefs = normalizePreferences({});
+  assert.equal(defaultAnimPrefs.revealAnimationEnabled, true);
+  assert.equal(defaultAnimPrefs.revealAnimationSpeed, 75);
+  assert.equal(defaultAnimPrefs.revealFollowCamera, true);
+  const clampedAnimPrefs = normalizePreferences({
+    revealAnimationEnabled: false,
+    revealAnimationSpeed: 999,
+    revealFollowCamera: false,
+  });
+  assert.equal(clampedAnimPrefs.revealAnimationEnabled, false);
+  assert.equal(clampedAnimPrefs.revealAnimationSpeed, 400);
+  assert.equal(clampedAnimPrefs.revealFollowCamera, false);
+
+  console.log("✅ PDF Balloon Phase 1 & Phase 2 (tolerance rules, exclusive 1-to-1 binding, Page 2 zone filter, non-overlapping layout, RapidOCR dedup/clustering, renumber & verbatim CMM Excel export) passed");
 }
 
 main().catch((err) => {

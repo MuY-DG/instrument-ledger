@@ -506,14 +506,16 @@
 }
 .folio-workbench .pages-space {
   position: relative;
+  contain: layout style;
 }
 .folio-workbench .pdf-page {
   position: absolute;
   background: #fff;
   box-shadow:
-    0 2px 4px #1e293b0b,
-    0 12px 28px #1e293b10;
+    0 1px 3px #1e293b12,
+    0 4px 12px #1e293b0d;
   isolation: isolate;
+  contain: layout style;
 }
 .folio-workbench .page-label {
   position: absolute;
@@ -529,6 +531,7 @@
   inset: 0;
   overflow: hidden;
   pointer-events: none;
+  contain: strict;
 }
 .folio-workbench .canvas-host canvas {
   position: absolute;
@@ -582,6 +585,8 @@
   inset: 0;
   overflow: hidden;
   pointer-events: none;
+  z-index: 5;
+  contain: strict;
 }
 .folio-workbench .marker {
   position: absolute;
@@ -657,13 +662,12 @@
   bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
-  background: #ffffffef;
+  background: rgba(255, 255, 255, 0.96);
   border: 1px solid #dce1e6;
-  box-shadow: 0 4px 16px #2739490e;
+  box-shadow: 0 4px 14px #27394912;
   border-radius: 10px;
   padding: 6px 8px;
   z-index: 2;
-  backdrop-filter: blur(12px);
   white-space: nowrap;
 }
 .folio-workbench .canvas-controls .icon-btn {
@@ -3449,18 +3453,40 @@
   --toolbar-height: 80px;
 }
 .folio-workbench.app .command-bar {
-  height: var(--toolbar-height);
+  height: auto;
   min-height: var(--toolbar-height);
   padding: 4px 12px;
   flex-wrap: wrap;
   align-content: flex-start;
   row-gap: 4px;
 }
+.folio-workbench.app .command-primary-row {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+  flex-wrap: nowrap;
+  container-type: inline-size;
+  container-name: command-primary;
+}
 .folio-workbench.app .command-left, .folio-workbench.app .command-right {
   height: 32px;
+  flex-wrap: nowrap;
+}
+.folio-workbench.app .command-left {
+  flex: 0 1 auto;
 }
 .folio-workbench.app .command-right {
   margin-left: auto;
+  flex: 0 0 auto;
+}
+.folio-workbench.app .command-bar .toolbar-divider {
+  margin: 0 6px;
 }
 .folio-workbench.app .inspector-header-actions > select {
   font-size: 10px;
@@ -4632,10 +4658,10 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 8px;
-  width: 160px;
+  gap: 7px;
+  width: 148px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 8px;
   border: 1px solid #dde4e9;
   border-radius: 5px;
   background: #fff;
@@ -4648,15 +4674,80 @@
   background: #fff;
 }
 .folio-workbench.app .workspace-recent-search > svg { flex: none; }
-.folio-workbench.app .workspace-recent-search > span { display: inline; flex: 1; white-space: nowrap; text-align: left; }
+.folio-workbench.app .workspace-recent-search > span { display: inline; flex: 1; white-space: nowrap; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .folio-workbench.app .workspace-recent-search > kbd { flex: none; border: 0; background: transparent; color: #a0acb5; font-size: 9px; padding: 0; }
+@container command-primary (max-width: 1180px) {
+  .folio-workbench.app .command-right > .workspace-recent-search {
+    width: 112px;
+    gap: 5px;
+    padding: 0 7px;
+  }
+  .folio-workbench.app .workspace-recent-search > kbd {
+    display: none;
+  }
+  .folio-workbench.app .command-bar .toolbar-divider {
+    margin: 0 4px;
+  }
+  .folio-workbench.app .selection-summary {
+    display: none;
+  }
+}
+@container command-primary (max-width: 1080px) {
+  .folio-workbench.app .command-right > .workspace-recent-search {
+    width: 28px;
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: transparent;
+  }
+  .folio-workbench.app .workspace-recent-search > span,
+  .folio-workbench.app .workspace-recent-search > kbd {
+    display: none;
+  }
+}
+@container command-primary (max-width: 980px) {
+  .folio-workbench.app .command-left {
+    gap: 3px;
+  }
+  .folio-workbench.app .command-right {
+    gap: 3px;
+  }
+  .folio-workbench.app .sidebar-toggle {
+    margin-right: 3px;
+  }
+  .folio-workbench.app .toolbar-action-btn {
+    padding: 0 7px;
+    gap: 4px;
+  }
+  .folio-workbench.app .view-mode-switch > button {
+    padding: 0 7px;
+  }
+  .folio-workbench.app .layer-toggle-pill {
+    padding: 0 6px;
+    gap: 3px;
+  }
+}
+@container command-primary (max-width: 860px) {
+  .folio-workbench.app .export-trigger > span {
+    display: none;
+  }
+  .folio-workbench.app .command-bar .toolbar-divider {
+    display: none;
+  }
+  .folio-workbench.app .toolbar-action-btn {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+}
 @media (max-width: 900px) {
-  .folio-workbench.app .command-right > .workspace-recent-search { width: 26px; padding: 4px; gap: 0; border-color: transparent; background: #fff; }
+  .folio-workbench.app .command-right > .workspace-recent-search { width: 26px; padding: 4px; gap: 0; border-color: transparent; background: transparent; }
   .folio-workbench.app .workspace-recent-search > span, .folio-workbench.app .workspace-recent-search > kbd { display: none; }
 }
 @media (max-width: 480px) {
   .folio-workbench.app { --toolbar-height: 73px; }
   .folio-workbench.app.properties-toolbar { --toolbar-height: 112px; }
+  .folio-workbench.app .command-primary-row { flex-wrap: wrap; row-gap: 4px; }
   .folio-workbench.app .command-left { flex: 0 0 100%; }
   .folio-workbench.app .command-right { flex: 0 0 100%; justify-content: flex-end; margin-left: 0; }
   .folio-workbench.app .command-right > .workspace-recent-search {
@@ -4778,11 +4869,11 @@
   font-size: 11px;
 }
 
-/* Match DeepSeek's sidebar motion while retaining navigation and scroll state. */
+/* Snappy sidebar motion while retaining navigation and scroll state. */
 .folio-workbench.app {
   --navigation-width: 176px;
-  --navigation-duration: 300ms;
-  --navigation-easing: cubic-bezier(0.4, 0, 0.2, 1);
+  --navigation-duration: 200ms;
+  --navigation-easing: cubic-bezier(0.22, 1, 0.36, 1);
 }
 .folio-workbench.app .command-bar {
   position: relative;
@@ -4825,6 +4916,7 @@
   min-width: 0;
   overflow: hidden;
   visibility: visible;
+  contain: layout style;
   transition: max-width var(--navigation-duration) var(--navigation-easing), visibility 0s;
 }
 .folio-workbench.app .page-navigation-shell .sidebar {
@@ -4834,6 +4926,8 @@
   width: var(--navigation-width);
   height: 100%;
   box-shadow: none;
+  contain: layout style;
+  will-change: transform, opacity;
   transform: translateX(0);
   opacity: 1;
   transition: transform var(--navigation-duration) var(--navigation-easing), opacity var(--navigation-duration) var(--navigation-easing);
@@ -5381,15 +5475,15 @@
 .dark .folio-workbench .pdf-page,
 .folio-workbench[data-folio-theme="dark"] .pdf-page {
   background: #ffffff;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38), 0 18px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34), 0 8px 20px rgba(0, 0, 0, 0.36);
 }
 
 /* Floating Canvas Controls Pill */
 .dark .folio-workbench .canvas-controls,
 .folio-workbench[data-folio-theme="dark"] .canvas-controls {
-  background: rgba(22, 22, 28, 0.92);
+  background: rgba(22, 22, 28, 0.95);
   border-color: rgba(255, 255, 255, 0.12);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   color: #e4e4e7;
 }
 
@@ -5855,4 +5949,2297 @@
   background: #16161d;
   border-color: rgba(129, 140, 248, 0.45);
   color: #f4f4f5;
+}
+
+
+/* ============================================================================
+ * Phase 1: Vector Recognition, Highlight Layer, Tolerance Rules & CMM Excel UI
+ * ========================================================================== */
+
+.folio-workbench .recognize-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.folio-workbench .toolbar-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #dce3ea;
+  background: #ffffff;
+  color: #364756;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.folio-workbench .toolbar-action-btn:hover:not(:disabled) {
+  background: #f2f6fa;
+  border-color: #c2d1df;
+  color: #1c2b38;
+}
+
+.folio-workbench .toolbar-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.folio-workbench .toolbar-action-btn.highlight-toggle-btn.active {
+  background: #eaf3fc;
+  border-color: #7da6cc;
+  color: #215387;
+}
+
+.folio-workbench .recognize-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 268px;
+  padding: 6px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #dbe3eb;
+  box-shadow: 0 12px 30px rgba(22, 34, 48, 0.14);
+  display: grid;
+  gap: 3px;
+}
+
+.folio-workbench .recognize-popover > button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: #233342;
+}
+
+.folio-workbench .recognize-popover > button:hover {
+  background: #eef4fa;
+}
+
+.folio-workbench .recognize-popover > button strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.folio-workbench .recognize-popover > button small {
+  font-size: 10.5px;
+  color: #6b7c8c;
+  line-height: 1.45;
+}
+
+/* Sidebar Markers Toolbar & Dimension Data Display (Image 3) */
+.folio-workbench .sidebar-markers-toolbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 11px 6px;
+  border-bottom: 1px solid #edf1f5;
+}
+
+.folio-workbench .sidebar-standard-row {
+  display: flex;
+  align-items: center;
+}
+
+.folio-workbench .sidebar-standard-select {
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid #dde4ec;
+  background: #f8fafc;
+  color: #364756;
+  font-size: 11px;
+  font-weight: 500;
+  outline: none;
+}
+
+.folio-workbench .sidebar-standard-select:focus {
+  border-color: #4a78a8;
+}
+
+.folio-workbench .sidebar-quick-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.folio-workbench .sidebar-rec-stat {
+  font-size: 10.5px;
+  color: #6b7d8e;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .sidebar-quick-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folio-workbench .sidebar-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid #dfe6ee;
+  background: #ffffff;
+  color: #4b5d6d;
+  cursor: pointer;
+}
+
+.folio-workbench .sidebar-mini-btn:hover:not(:disabled) {
+  background: #eef4fa;
+  color: #214f7d;
+  border-color: #b7cde2;
+}
+
+.folio-workbench .sidebar-mini-btn.active {
+  background: #e8f2fc;
+  border-color: #6f9ec9;
+  color: #1f558b;
+}
+
+.folio-workbench .sidebar-mini-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.folio-workbench.app .marker-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px 18px;
+  gap: 2px;
+}
+
+.folio-workbench .marker-list-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  transition: background 120ms ease;
+}
+
+.folio-workbench .marker-list-row:hover,
+.folio-workbench .marker-list-row.is-hovered {
+  background: #eef4fa;
+}
+
+.folio-workbench .marker-list-row.selected {
+  background: #e6f0f9;
+  box-shadow: inset 2.5px 0 #4a78a8;
+}
+
+.folio-workbench .marker-list-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 4px 28px 4px 8px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.folio-workbench .marker-row-dim {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #1f3347;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .marker-row-dim.kind-explicit {
+  color: #1a528a;
+}
+
+.folio-workbench .marker-row-dim.kind-gdt {
+  color: #7c3aed;
+}
+
+.folio-workbench .marker-row-dim.kind-manual {
+  color: #0f766e;
+}
+
+.folio-workbench .marker-row-dim.is-empty {
+  color: #9aa7b4;
+  font-weight: 400;
+  font-size: 10.5px;
+}
+
+.folio-workbench .marker-row-edit {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #6b7d8e;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+
+.folio-workbench .marker-list-row:hover .marker-row-edit,
+.folio-workbench .marker-list-row.selected .marker-row-edit,
+.folio-workbench .marker-row-edit:focus-visible {
+  opacity: 1;
+}
+
+.folio-workbench .marker-row-edit:hover {
+  background: rgba(74, 120, 168, 0.14);
+  color: #1f4f82;
+}
+
+/* Canvas Dimension Highlight Overlay (Image 4: Crisp Slate-Blue Box) */
+.folio-workbench .dimension-highlight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  contain: strict;
+}
+
+.folio-workbench .dimension-highlight-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid rgba(74, 120, 168, 0.85);
+  background: rgba(74, 120, 168, 0.11);
+  border-radius: 1.5px;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.folio-workbench .dimension-highlight-box.is-gdt {
+  border-color: rgba(124, 58, 237, 0.85);
+  background: rgba(124, 58, 237, 0.1);
+}
+
+.folio-workbench .dimension-highlight-box.is-active {
+  border: 2px solid #2563eb;
+  background: rgba(37, 99, 235, 0.2);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
+  z-index: 3;
+}
+
+.folio-workbench .dimension-highlight-box.is-snap-preview {
+  border: 1.5px dashed #2563eb;
+  background: rgba(59, 130, 246, 0.12);
+  z-index: 4;
+}
+
+.folio-workbench .dimension-snap-tag {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(23, 37, 56, 0.92);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
+}
+
+.folio-workbench .marker.is-hovered {
+  filter: drop-shadow(0 0 4px rgba(37, 99, 235, 0.55));
+}
+
+/* Tolerance Settings Panel */
+.folio-workbench .tolerance-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.folio-workbench .tolerance-group-header h4 {
+  margin: 0;
+}
+
+.folio-workbench .tolerance-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folio-workbench .tolerance-header-actions .settings-text-button,
+.folio-workbench .tolerance-table-footer .settings-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folio-workbench .tolerance-standard-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.folio-workbench .tolerance-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid #dce3eb;
+  background: #ffffff;
+  color: #3b4c5c;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.folio-workbench .tolerance-chip.is-editing {
+  border-color: #4a78a8;
+  background: #edf4fb;
+  color: #1b4b7a;
+  font-weight: 600;
+}
+
+.folio-workbench .tolerance-chip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.folio-workbench .tolerance-editor-card {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.folio-workbench .tolerance-editor-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.folio-workbench .tolerance-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #d5dfe8;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1f2f3f;
+  background: #ffffff;
+}
+
+.folio-workbench .tolerance-editor-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folio-workbench .tolerance-activate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.folio-workbench .tolerance-delete-btn:hover {
+  color: #dc2626;
+}
+
+.folio-workbench .tolerance-table-wrap {
+  overflow-x: auto;
+}
+
+.folio-workbench .tolerance-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.folio-workbench .tolerance-table th {
+  text-align: left;
+  padding: 5px 6px;
+  color: #6b7c8c;
+  font-weight: 500;
+  border-bottom: 1px solid #e6ecf2;
+}
+
+.folio-workbench .tolerance-table td {
+  padding: 4px 4px;
+  border-bottom: 1px solid #f1f4f8;
+}
+
+.folio-workbench .tolerance-table input {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid #dce3eb;
+  background: #fbfcfd;
+  color: #1f2f3f;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .tolerance-table-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.folio-workbench .tolerance-table-footer small {
+  color: #778796;
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+/* Synced Excel option inside ExportDialog */
+.folio-workbench .export-excel-sync-box {
+  margin-top: 8px;
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid #e3eaf1;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.folio-workbench .export-excel-sync-options {
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Standalone Excel Export Dialog */
+.folio-workbench .dialog.excel-export-dialog {
+  width: min(740px, calc(100vw - 32px));
+  max-height: min(84vh, 720px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.folio-workbench .excel-export-dialog > .dialog-heading {
+  padding: 16px 22px;
+  border-bottom: 1px solid #eceff3;
+  margin: 0;
+}
+
+.folio-workbench .excel-export-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 22px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e8eef4;
+}
+
+.folio-workbench .excel-export-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #364756;
+}
+
+.folio-workbench .excel-export-field select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #d5dfe8;
+  background: #ffffff;
+  color: #1f2f3f;
+  font-size: 12px;
+}
+
+.folio-workbench .excel-embed-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  color: #364756;
+}
+
+.folio-workbench .excel-export-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 22px;
+  font-size: 11px;
+  color: #66788a;
+  border-bottom: 1px solid #eef2f6;
+}
+
+.folio-workbench .excel-export-summary > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.folio-workbench .excel-preview-table-wrap {
+  flex: 1;
+  min-height: 220px;
+  overflow: auto;
+  padding: 0 22px 12px;
+}
+
+.folio-workbench .excel-preview-empty {
+  padding: 40px 16px;
+  text-align: center;
+  color: #7d8d9c;
+  font-size: 12.5px;
+}
+
+.folio-workbench .excel-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.folio-workbench .excel-preview-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #ffffff;
+  text-align: left;
+  padding: 9px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5b6e80;
+  border-bottom: 1px solid #e2e9f0;
+}
+
+.folio-workbench .excel-preview-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid #f1f4f8;
+}
+
+.folio-workbench .excel-preview-table tr.is-missing {
+  background: #fffaf0;
+}
+
+.folio-workbench .excel-preview-table input {
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid #dce3eb;
+  background: #ffffff;
+  color: #1f2f3f;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .excel-col-serial {
+  font-weight: 600;
+  color: #dc4c3e;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .excel-col-page {
+  color: #7c8c9c;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .dim-source-pill {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.folio-workbench .dim-source-pill.kind-explicit {
+  background: #e8f1fc;
+  color: #1d5ca0;
+}
+
+.folio-workbench .dim-source-pill.kind-standard {
+  background: #edf5f1;
+  color: #216e4e;
+}
+
+.folio-workbench .dim-source-pill.kind-gdt {
+  background: #f3ecff;
+  color: #6d28d9;
+}
+
+.folio-workbench .dim-source-pill.kind-manual {
+  background: #e6f6f4;
+  color: #0f766e;
+}
+
+.folio-workbench .dim-source-pill.kind-none {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+/* Edit Marker + Dimension Modal */
+.folio-workbench .dialog.edit-marker-dialog {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.folio-workbench .edit-marker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.folio-workbench .edit-marker-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.folio-workbench .edit-marker-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.folio-workbench .edit-marker-field select {
+  height: 36px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #d5dfe8;
+  background: #ffffff;
+  color: #1f2f3f;
+  font-size: 13px;
+}
+
+.folio-workbench .edit-marker-raw {
+  margin: 2px 0 8px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.folio-workbench .edit-marker-raw code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #1e293b;
+}
+
+.folio-workbench .edit-marker-quick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+/* Dark Theme Overrides */
+.dark .folio-workbench .toolbar-action-btn,
+.folio-workbench[data-folio-theme="dark"] .toolbar-action-btn {
+  background: #1b1d24;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #d4d4d8;
+}
+
+.dark .folio-workbench .toolbar-action-btn:hover:not(:disabled),
+.folio-workbench[data-folio-theme="dark"] .toolbar-action-btn:hover:not(:disabled) {
+  background: #252833;
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f4f4f5;
+}
+
+.dark .folio-workbench .toolbar-action-btn.highlight-toggle-btn.active,
+.folio-workbench[data-folio-theme="dark"] .toolbar-action-btn.highlight-toggle-btn.active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .recognize-popover,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover {
+  background: #181a22;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+.dark .folio-workbench .recognize-popover > button,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover > button {
+  color: #e4e4e7;
+}
+
+.dark .folio-workbench .recognize-popover > button:hover,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover > button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dark .folio-workbench .recognize-popover > button small,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover > button small {
+  color: #a1a1aa;
+}
+
+.dark .folio-workbench .sidebar-markers-toolbar,
+.folio-workbench[data-folio-theme="dark"] .sidebar-markers-toolbar {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .folio-workbench .sidebar-standard-select,
+.folio-workbench[data-folio-theme="dark"] .sidebar-standard-select,
+.dark .folio-workbench .sidebar-mini-btn,
+.folio-workbench[data-folio-theme="dark"] .sidebar-mini-btn {
+  background: #1b1d24;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #d4d4d8;
+}
+
+.dark .folio-workbench .sidebar-mini-btn.active,
+.folio-workbench[data-folio-theme="dark"] .sidebar-mini-btn.active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .marker-list-row:hover,
+.folio-workbench[data-folio-theme="dark"] .marker-list-row:hover,
+.dark .folio-workbench .marker-list-row.is-hovered,
+.folio-workbench[data-folio-theme="dark"] .marker-list-row.is-hovered {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dark .folio-workbench .marker-list-row.selected,
+.folio-workbench[data-folio-theme="dark"] .marker-list-row.selected {
+  background: rgba(59, 130, 246, 0.16);
+  box-shadow: inset 2.5px 0 #60a5fa;
+}
+
+.dark .folio-workbench .marker-row-dim,
+.folio-workbench[data-folio-theme="dark"] .marker-row-dim {
+  color: #e4e4e7;
+}
+
+.dark .folio-workbench .marker-row-dim.kind-explicit,
+.folio-workbench[data-folio-theme="dark"] .marker-row-dim.kind-explicit {
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .marker-row-dim.kind-gdt,
+.folio-workbench[data-folio-theme="dark"] .marker-row-dim.kind-gdt {
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .marker-row-dim.kind-manual,
+.folio-workbench[data-folio-theme="dark"] .marker-row-dim.kind-manual {
+  color: #5eead4;
+}
+
+.dark .folio-workbench .marker-row-dim.is-empty,
+.folio-workbench[data-folio-theme="dark"] .marker-row-dim.is-empty {
+  color: #71717a;
+}
+
+.dark .folio-workbench .tolerance-chip,
+.folio-workbench[data-folio-theme="dark"] .tolerance-chip,
+.dark .folio-workbench .tolerance-name-input,
+.folio-workbench[data-folio-theme="dark"] .tolerance-name-input,
+.dark .folio-workbench .tolerance-table input,
+.folio-workbench[data-folio-theme="dark"] .tolerance-table input,
+.dark .folio-workbench .excel-export-field select,
+.folio-workbench[data-folio-theme="dark"] .excel-export-field select,
+.dark .folio-workbench .excel-preview-table input,
+.folio-workbench[data-folio-theme="dark"] .excel-preview-table input,
+.dark .folio-workbench .edit-marker-field select,
+.folio-workbench[data-folio-theme="dark"] .edit-marker-field select {
+  background: #1b1d24;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #e4e4e7;
+}
+
+.dark .folio-workbench .tolerance-chip.is-editing,
+.folio-workbench[data-folio-theme="dark"] .tolerance-chip.is-editing {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: #60a5fa;
+  color: #bfdbfe;
+}
+
+.dark .folio-workbench .export-excel-sync-box,
+.folio-workbench[data-folio-theme="dark"] .export-excel-sync-box,
+.dark .folio-workbench .excel-export-toolbar,
+.folio-workbench[data-folio-theme="dark"] .excel-export-toolbar {
+  background: #181a22;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .folio-workbench .excel-preview-table th,
+.folio-workbench[data-folio-theme="dark"] .excel-preview-table th {
+  background: #14161d;
+  color: #a1a1aa;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .folio-workbench .excel-preview-table td,
+.folio-workbench[data-folio-theme="dark"] .excel-preview-table td {
+  border-color: rgba(255, 255, 255, 0.06);
+}
+
+.dark .folio-workbench .excel-preview-table tr.is-missing,
+.folio-workbench[data-folio-theme="dark"] .excel-preview-table tr.is-missing {
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.dark .folio-workbench .edit-marker-raw code,
+.folio-workbench[data-folio-theme="dark"] .edit-marker-raw code {
+  background: rgba(255, 255, 255, 0.08);
+  color: #e4e4e7;
+}
+
+
+/* ============================================================================
+ * Phase 2 & UX Polish: View Mode, Layer Toggles, Leader Lines, Capture Boxes,
+ * Dimension Callout Tags, Spacious Sidebar Cards & Region OCR Marquee
+ * ========================================================================== */
+
+.folio-workbench.app .page-navigation-shell.is-markers-shell {
+  --navigation-width: 292px;
+}
+
+.folio-workbench .recognize-popover-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: #e6ecf2;
+}
+
+.folio-workbench .toolbar-action-btn.active {
+  background: #eaf2ff;
+  border-color: #6b9ce8;
+  color: #1d4ed8;
+}
+
+/* Segmented 原图 / 气泡图 switch */
+.folio-workbench .view-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: #edf1f6;
+  border: 1px solid #dce3eb;
+  gap: 2px;
+}
+
+.folio-workbench .view-mode-switch > button {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #5b6d7e;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.folio-workbench .view-mode-switch > button.active {
+  background: #ffffff;
+  color: #1b2d3f;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Layer toggle pills: 气泡 / 尺寸 / 捕获框 */
+.folio-workbench .layer-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folio-workbench .layer-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #dce3eb;
+  background: #ffffff;
+  color: #556677;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.folio-workbench .layer-toggle-pill input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.folio-workbench .layer-toggle-pill.checked {
+  background: #f0f6ff;
+  border-color: #9ec0ee;
+  color: #1d4ed8;
+}
+
+/* Leader line 2-state switch (Images 6-7 style adapted to Folio UI) */
+.folio-workbench .leader-line-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: #edf1f6;
+  border: 1px solid #dce3eb;
+  gap: 2px;
+}
+
+.folio-workbench .leader-line-switch > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #6b7d8e;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.folio-workbench .leader-line-switch > button.active {
+  background: #ffffff;
+  color: #1d4ed8;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Redesigned Sidebar Marker Cards: No circle on serial, full value visible, tiny page at bottom-right */
+.folio-workbench .sidebar.is-markers-tab .marker-list {
+  padding: 6px 8px 20px;
+  gap: 4px;
+}
+
+.folio-workbench .sidebar.is-markers-tab .marker-list-row {
+  position: relative;
+  border: 1px solid #eef2f6;
+  background: #ffffff;
+  border-radius: 8px;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.folio-workbench .sidebar.is-markers-tab .marker-list-row:hover,
+.folio-workbench .sidebar.is-markers-tab .marker-list-row.is-hovered {
+  background: #f4f8fd;
+  border-color: #b7d2f0;
+}
+
+.folio-workbench .sidebar.is-markers-tab .marker-list-row.selected {
+  background: #eaf3ff;
+  border-color: #6ea2e5;
+  box-shadow: inset 3px 0 #2563eb;
+}
+
+.folio-workbench .sidebar.is-markers-tab .marker-list-row.is-ocr-target {
+  border-color: #7c3aed;
+  background: #f5f3ff;
+  box-shadow: inset 3px 0 #7c3aed;
+}
+
+.folio-workbench .sidebar.is-markers-tab .marker-list-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 26px 7px 9px;
+}
+
+.folio-workbench .marker-serial-index {
+  flex: none;
+  min-width: 22px;
+  padding-top: 1px;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.folio-workbench .marker-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.folio-workbench .marker-card-value-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1.35;
+}
+
+.folio-workbench .marker-row-nominal {
+  font-size: 13px;
+  font-weight: 700;
+  color: #17283a;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.folio-workbench .marker-row-nominal.kind-explicit {
+  color: #164e87;
+}
+
+.folio-workbench .marker-row-nominal.kind-gdt {
+  color: #6d28d9;
+}
+
+.folio-workbench .marker-row-nominal.kind-manual {
+  color: #0f766e;
+}
+
+.folio-workbench .marker-row-tol {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #4f6478;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .marker-card-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding-right: 16px;
+}
+
+.folio-workbench .marker-kind-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.folio-workbench .marker-kind-tag.kind-explicit {
+  background: #e6f0fc;
+  color: #1d5ca0;
+}
+
+.folio-workbench .marker-kind-tag.kind-standard {
+  background: #e8f5ee;
+  color: #1e6f4c;
+}
+
+.folio-workbench .marker-kind-tag.kind-gdt {
+  background: #f1e9ff;
+  color: #6d28d9;
+}
+
+.folio-workbench .marker-kind-tag.kind-manual {
+  background: #e6f6f4;
+  color: #0f766e;
+}
+
+.folio-workbench .marker-kind-tag.kind-none {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.folio-workbench .marker-raw-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: #8a99a8;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Minimal page badge tucked at bottom-right corner */
+.folio-workbench .marker-row-page-corner {
+  position: absolute;
+  right: 7px;
+  bottom: 4px;
+  font-size: 9px;
+  font-weight: 500;
+  color: #9aa7b4;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .marker-row-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 5px;
+  padding: 1px;
+}
+
+.folio-workbench .marker-list-row:hover .marker-row-actions,
+.folio-workbench .marker-list-row.selected .marker-row-actions,
+.folio-workbench .marker-list-row.is-ocr-target .marker-row-actions,
+.folio-workbench .marker-row-actions:focus-within {
+  opacity: 1;
+}
+
+.folio-workbench .marker-row-icon-btn {
+  width: 21px;
+  height: 21px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #5b6d7e;
+  cursor: pointer;
+}
+
+.folio-workbench .marker-row-icon-btn:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+.folio-workbench .marker-row-icon-btn.active {
+  background: rgba(124, 58, 237, 0.16);
+  color: #6d28d9;
+}
+
+/* Capture boxes (Image 5/8 emerald capture frame, intensifies to bright highlight on hover/active) */
+.folio-workbench .dimension-highlight-layer.is-interactive .dimension-highlight-box {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.folio-workbench .dimension-highlight-box {
+  border: 1.5px solid rgba(22, 163, 74, 0.85);
+  background: rgba(34, 197, 94, 0.14);
+  border-radius: 2px;
+}
+
+.folio-workbench .dimension-highlight-box.is-gdt {
+  border-color: rgba(124, 58, 237, 0.88);
+  background: rgba(124, 58, 237, 0.13);
+}
+
+.folio-workbench .dimension-highlight-box.is-active {
+  border: 2px solid #2563eb;
+  background: rgba(37, 99, 235, 0.22);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.24);
+  z-index: 4;
+}
+
+/* Leader line SVG layer (viewport-cropped per page for 60 FPS high-zoom compositing) */
+.folio-workbench .leader-line-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  z-index: 3;
+  overflow: visible;
+}
+
+.folio-workbench .marker-node-wrap {
+  display: contents;
+}
+
+/* Dimension Callout Tag: sharp 0px engineering box, crisp white fill & hairline border, scaled to balloon circle */
+.folio-workbench .dimension-callout-tag {
+  position: absolute;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0;
+  background: #ffffff;
+  border: 1px solid #3b76b8;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+  pointer-events: auto;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1;
+  z-index: 4;
+  transition: border-color 110ms ease, background 110ms ease, box-shadow 110ms ease;
+}
+
+.folio-workbench .dimension-callout-tag.kind-gdt {
+  border-color: #7c3aed;
+}
+
+.folio-workbench .dimension-callout-tag.is-active {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.32);
+  z-index: 9;
+}
+
+.folio-workbench .dimension-callout-val {
+  font-weight: 600;
+  line-height: 1;
+  color: #164680;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .dimension-callout-tag.kind-gdt .dimension-callout-val {
+  color: #5b21b6;
+}
+
+.folio-workbench .dimension-callout-tag.is-active .dimension-callout-val {
+  color: #ffffff;
+}
+
+/* Auto-balloon circle size stepper inside Recognize menu + Apply-to-all button in Inspector */
+.folio-workbench .recognize-size-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.folio-workbench .recognize-size-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #4b5d6d;
+  white-space: nowrap;
+}
+
+.folio-workbench .recognize-size-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #d5dfe8;
+  border-radius: 6px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+
+.folio-workbench .recognize-size-stepper > button {
+  width: 22px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  color: #364756;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.folio-workbench .recognize-size-stepper > button:hover {
+  background: #e6eef7;
+  color: #1d4ed8;
+}
+
+.folio-workbench .recognize-size-stepper > input {
+  width: 34px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1f2f3f;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+  -moz-appearance: textfield;
+}
+
+.folio-workbench .recognize-size-stepper > input::-webkit-outer-spin-button,
+.folio-workbench .recognize-size-stepper > input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.folio-workbench .recognize-size-unit {
+  font-size: 10px;
+  color: #7c8c9c;
+  padding-right: 3px;
+}
+
+.folio-workbench .recognize-size-apply,
+.folio-workbench .toolbar-apply-all-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid #bfd4ec;
+  background: #f0f6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.folio-workbench .recognize-size-apply:hover,
+.folio-workbench .toolbar-apply-all-btn:hover:not(:disabled) {
+  background: #dcebff;
+  border-color: #7da9e0;
+}
+
+.folio-workbench .toolbar-apply-all-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Phase 2 Region OCR mode cursor, marquee box & top floating banner */
+.folio-workbench .viewer.tool-ocr-region {
+  cursor: crosshair;
+}
+
+.folio-workbench .ocr-region-box {
+  position: fixed;
+  pointer-events: none;
+  z-index: 90;
+  border: 2px dashed #7c3aed;
+  background: rgba(124, 58, 237, 0.14);
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
+}
+
+.folio-workbench .ocr-mode-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(30, 27, 75, 0.92);
+  color: #f5f3ff;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
+}
+
+.folio-workbench .ocr-mode-banner > button {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.folio-workbench .ocr-mode-banner > button:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Dark theme overrides for new controls & redesigned sidebar */
+.dark .folio-workbench .view-mode-switch,
+.folio-workbench[data-folio-theme="dark"] .view-mode-switch,
+.dark .folio-workbench .leader-line-switch,
+.folio-workbench[data-folio-theme="dark"] .leader-line-switch {
+  background: #171920;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .folio-workbench .view-mode-switch > button,
+.folio-workbench[data-folio-theme="dark"] .view-mode-switch > button,
+.dark .folio-workbench .leader-line-switch > button,
+.folio-workbench[data-folio-theme="dark"] .leader-line-switch > button {
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .view-mode-switch > button.active,
+.folio-workbench[data-folio-theme="dark"] .view-mode-switch > button.active,
+.dark .folio-workbench .leader-line-switch > button.active,
+.folio-workbench[data-folio-theme="dark"] .leader-line-switch > button.active {
+  background: #272b38;
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .layer-toggle-pill,
+.folio-workbench[data-folio-theme="dark"] .layer-toggle-pill {
+  background: #1b1d24;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #a1a1aa;
+}
+
+.dark .folio-workbench .layer-toggle-pill.checked,
+.folio-workbench[data-folio-theme="dark"] .layer-toggle-pill.checked {
+  background: rgba(59, 130, 246, 0.2);
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #bfdbfe;
+}
+
+.dark .folio-workbench .sidebar.is-markers-tab .marker-list-row,
+.folio-workbench[data-folio-theme="dark"] .sidebar.is-markers-tab .marker-list-row {
+  background: #171921;
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+.dark .folio-workbench .sidebar.is-markers-tab .marker-list-row:hover,
+.folio-workbench[data-folio-theme="dark"] .sidebar.is-markers-tab .marker-list-row:hover,
+.dark .folio-workbench .sidebar.is-markers-tab .marker-list-row.is-hovered,
+.folio-workbench[data-folio-theme="dark"] .sidebar.is-markers-tab .marker-list-row.is-hovered {
+  background: #202431;
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+.dark .folio-workbench .sidebar.is-markers-tab .marker-list-row.selected,
+.folio-workbench[data-folio-theme="dark"] .sidebar.is-markers-tab .marker-list-row.selected {
+  background: rgba(37, 99, 235, 0.18);
+  border-color: rgba(96, 165, 250, 0.6);
+}
+
+.dark .folio-workbench .marker-row-nominal,
+.folio-workbench[data-folio-theme="dark"] .marker-row-nominal {
+  color: #f4f4f5;
+}
+
+.dark .folio-workbench .marker-row-nominal.kind-explicit,
+.folio-workbench[data-folio-theme="dark"] .marker-row-nominal.kind-explicit {
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .marker-row-nominal.kind-gdt,
+.folio-workbench[data-folio-theme="dark"] .marker-row-nominal.kind-gdt {
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .marker-row-tol,
+.folio-workbench[data-folio-theme="dark"] .marker-row-tol {
+  color: #a1a1aa;
+}
+
+.dark .folio-workbench .marker-row-actions,
+.folio-workbench[data-folio-theme="dark"] .marker-row-actions {
+  background: rgba(24, 26, 34, 0.94);
+}
+
+.dark .folio-workbench .marker-row-icon-btn,
+.folio-workbench[data-folio-theme="dark"] .marker-row-icon-btn {
+  color: #a1a1aa;
+}
+
+.dark .folio-workbench .recognize-popover-divider,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover-divider {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dark .folio-workbench .recognize-size-label,
+.folio-workbench[data-folio-theme="dark"] .recognize-size-label {
+  color: #a1a1aa;
+}
+
+.dark .folio-workbench .recognize-size-stepper,
+.folio-workbench[data-folio-theme="dark"] .recognize-size-stepper {
+  background: #14161d;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.dark .folio-workbench .recognize-size-stepper > button,
+.folio-workbench[data-folio-theme="dark"] .recognize-size-stepper > button,
+.dark .folio-workbench .recognize-size-stepper > input,
+.folio-workbench[data-folio-theme="dark"] .recognize-size-stepper > input {
+  color: #e4e4e7;
+}
+
+.dark .folio-workbench .recognize-size-apply,
+.folio-workbench[data-folio-theme="dark"] .recognize-size-apply,
+.dark .folio-workbench .toolbar-apply-all-btn,
+.folio-workbench[data-folio-theme="dark"] .toolbar-apply-all-btn {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #93c5fd;
+}
+
+/* ============================================================================
+ * Standard 4-Column Sidebar Marker Table (序号 / 尺寸 / +Tol / -Tol)
+ * ========================================================================== */
+
+.folio-workbench .side-scroll.is-marker-table-scroll {
+  padding: 0;
+}
+
+.folio-workbench .marker-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .marker-data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 32px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #7c8794;
+  background: #f5f7fa;
+  border-bottom: 1px solid #e4e8ee;
+  text-align: left;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.folio-workbench .marker-data-table thead th.col-serial {
+  width: 44px;
+  text-align: center;
+  padding-left: 8px;
+}
+
+.folio-workbench .marker-data-table thead th.col-nominal {
+  width: auto;
+  padding-left: 8px;
+}
+
+.folio-workbench .marker-data-table thead th.col-tol {
+  width: 60px;
+  text-align: right;
+  padding-right: 10px;
+}
+
+.folio-workbench .marker-table-row {
+  position: relative;
+  height: 34px;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.folio-workbench .marker-table-row td {
+  padding: 0 6px;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.55);
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #2c3744;
+}
+
+.folio-workbench .marker-table-row td.col-serial {
+  text-align: center;
+  padding-left: 8px;
+  font-weight: 700;
+  color: #1f2937;
+}
+
+.folio-workbench .marker-table-row td.col-nominal {
+  padding-left: 8px;
+  font-weight: 500;
+  color: #1e293b;
+}
+
+.folio-workbench .marker-table-row td.col-nominal.kind-explicit {
+  color: #164e87;
+}
+
+.folio-workbench .marker-table-row td.col-nominal.kind-gdt {
+  color: #6d28d9;
+}
+
+.folio-workbench .marker-table-row td.col-nominal.kind-manual {
+  color: #0f766e;
+}
+
+.folio-workbench .marker-table-row td.col-tol {
+  text-align: right;
+  padding-right: 10px;
+  color: #5b6978;
+  font-size: 12px;
+}
+
+.folio-workbench .marker-table-row td.col-tol-last {
+  position: relative;
+  overflow: visible;
+}
+
+.folio-workbench .marker-table-empty {
+  color: #b8c1cb;
+}
+
+.folio-workbench .marker-table-row:hover,
+.folio-workbench .marker-table-row.is-hovered {
+  background: #eff4fa;
+}
+
+.folio-workbench .marker-table-row.selected {
+  background: #e6f0fe;
+}
+
+.folio-workbench .marker-table-row.selected td.col-serial {
+  box-shadow: inset 3px 0 0 #2563eb;
+  color: #1d4ed8;
+}
+
+.folio-workbench .marker-table-row.is-ocr-target {
+  background: #f3efff;
+}
+
+.folio-workbench .marker-table-row.is-ocr-target td.col-serial {
+  box-shadow: inset 3px 0 0 #7c3aed;
+  color: #6d28d9;
+}
+
+.folio-workbench .marker-table-row:focus-visible {
+  outline: 2px solid #407aaf;
+  outline-offset: -2px;
+}
+
+.folio-workbench .marker-table-row-actions {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 3px 2px 10px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, rgba(239, 244, 250, 0) 0%, #eff4fa 26%, #eff4fa 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease;
+}
+
+.folio-workbench .marker-table-row.selected .marker-table-row-actions {
+  background: linear-gradient(90deg, rgba(230, 240, 254, 0) 0%, #e6f0fe 26%, #e6f0fe 100%);
+}
+
+.folio-workbench .marker-table-row.is-ocr-target .marker-table-row-actions {
+  background: linear-gradient(90deg, rgba(243, 239, 255, 0) 0%, #f3efff 26%, #f3efff 100%);
+}
+
+.folio-workbench .marker-table-row:hover .marker-table-row-actions,
+.folio-workbench .marker-table-row.is-hovered .marker-table-row-actions,
+.folio-workbench .marker-table-row.selected .marker-table-row-actions,
+.folio-workbench .marker-table-row.is-ocr-target .marker-table-row-actions,
+.folio-workbench .marker-table-row:focus-within .marker-table-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Dark theme for standard 4-column sidebar table (crisp minimalist dark look) */
+.dark .folio-workbench .marker-data-table thead th,
+.folio-workbench[data-folio-theme="dark"] .marker-data-table thead th {
+  color: #8c919b;
+  background: #17181d;
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .folio-workbench .marker-table-row td,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row td {
+  border-bottom-color: rgba(255, 255, 255, 0.045);
+  color: #d8dce3;
+}
+
+.dark .folio-workbench .marker-table-row td.col-serial,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row td.col-serial {
+  color: #f4f4f5;
+}
+
+.dark .folio-workbench .marker-table-row td.col-nominal,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row td.col-nominal {
+  color: #e4e6eb;
+}
+
+.dark .folio-workbench .marker-table-row td.col-nominal.kind-explicit,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row td.col-nominal.kind-explicit {
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .marker-table-row td.col-nominal.kind-gdt,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row td.col-nominal.kind-gdt {
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .marker-table-row td.col-nominal.kind-manual,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row td.col-nominal.kind-manual {
+  color: #5eead4;
+}
+
+.dark .folio-workbench .marker-table-row td.col-tol,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row td.col-tol {
+  color: #9ea4b0;
+}
+
+.dark .folio-workbench .marker-table-empty,
+.folio-workbench[data-folio-theme="dark"] .marker-table-empty {
+  color: #4b505c;
+}
+
+.dark .folio-workbench .marker-table-row:hover,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row:hover,
+.dark .folio-workbench .marker-table-row.is-hovered,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row.is-hovered {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dark .folio-workbench .marker-table-row.selected,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row.selected {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.dark .folio-workbench .marker-table-row.selected td.col-serial,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row.selected td.col-serial {
+  box-shadow: inset 3px 0 0 #60a5fa;
+  color: #ffffff;
+}
+
+.dark .folio-workbench .marker-table-row.is-ocr-target,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row.is-ocr-target {
+  background: rgba(124, 58, 237, 0.18);
+}
+
+.dark .folio-workbench .marker-table-row-actions,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row-actions {
+  background: linear-gradient(90deg, rgba(28, 30, 38, 0) 0%, #23252e 26%, #23252e 100%);
+}
+
+.dark .folio-workbench .marker-table-row.selected .marker-table-row-actions,
+.folio-workbench[data-folio-theme="dark"] .marker-table-row.selected .marker-table-row-actions {
+  background: linear-gradient(90deg, rgba(38, 41, 52, 0) 0%, #2a2d37 26%, #2a2d37 100%);
+}
+
+/* ============================================================================
+ * On-Demand OCR Model Selection & Download Dialog
+ * ========================================================================== */
+
+.folio-workbench .dialog.ocr-model-dialog {
+  width: 520px;
+}
+
+.folio-workbench .ocr-model-intro {
+  margin-bottom: 16px;
+}
+
+.folio-workbench .ocr-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.folio-workbench .ocr-model-card {
+  border: 1px solid #dfe5ec;
+  border-radius: 10px;
+  padding: 13px 14px;
+  background: #fafbfd;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.folio-workbench .ocr-model-card:hover {
+  border-color: #b7c8da;
+  background: #f5f8fc;
+}
+
+.folio-workbench .ocr-model-card.is-selected {
+  border-color: #3b82f6;
+  background: #f2f7ff;
+  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+}
+
+.folio-workbench .ocr-model-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.folio-workbench .ocr-model-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.folio-workbench .ocr-model-title-row strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2d3b;
+}
+
+.folio-workbench .ocr-model-radio {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid #b5c0cc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: #ffffff;
+  color: #ffffff;
+}
+
+.folio-workbench .ocr-model-radio.checked {
+  border-color: #2563eb;
+  background: #2563eb;
+}
+
+.folio-workbench .ocr-model-version {
+  font-size: 10px;
+  color: #7d8996;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .ocr-model-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.folio-workbench .ocr-model-badge.is-rec {
+  background: #e0edff;
+  color: #1d4ed8;
+}
+
+.folio-workbench .ocr-model-badge.is-ready {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.folio-workbench .ocr-model-badge.is-missing {
+  background: #eef1f5;
+  color: #6b7785;
+}
+
+.folio-workbench .ocr-model-size-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.folio-workbench .ocr-model-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .ocr-model-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #7d8996;
+}
+
+.folio-workbench .ocr-model-icon-btn:hover:not(:disabled) {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.22);
+}
+
+.folio-workbench .ocr-model-desc {
+  margin: 7px 0 9px 22px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #62707e;
+}
+
+.folio-workbench .ocr-model-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: 22px;
+}
+
+.folio-workbench .ocr-model-tag {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #edf1f6;
+  color: #556372;
+}
+
+.folio-workbench .ocr-model-tag.is-engine {
+  background: #efeaff;
+  color: #5b21b6;
+}
+
+.folio-workbench .ocr-model-progress {
+  margin: 12px 0 0 22px;
+  padding-top: 10px;
+  border-top: 1px dashed #d8e2ee;
+}
+
+.folio-workbench .ocr-model-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: #4f5f6f;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-workbench .ocr-model-progress-meta strong {
+  flex: none;
+  color: #1d4ed8;
+}
+
+.folio-workbench .ocr-model-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  border: 1px solid #f2c4bc;
+  background: #fff5f3;
+  color: #b43c2c;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.folio-workbench .ocr-model-error svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.folio-workbench .ocr-model-actions {
+  margin-top: 6px;
+}
+
+/* Dark theme for OCR model download dialog */
+.dark .folio-workbench .ocr-model-card,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-card {
+  background: #1a1d26;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .folio-workbench .ocr-model-card:hover,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-card:hover {
+  background: #202430;
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+.dark .folio-workbench .ocr-model-card.is-selected,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-card.is-selected {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: rgba(96, 165, 250, 0.65);
+}
+
+.dark .folio-workbench .ocr-model-title-row strong,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-title-row strong {
+  color: #f3f4f6;
+}
+
+.dark .folio-workbench .ocr-model-radio,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-radio {
+  background: #14161e;
+  border-color: #4b5563;
+}
+
+.dark .folio-workbench .ocr-model-radio.checked,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-radio.checked {
+  background: #3b82f6;
+  border-color: #3b82f6;
+}
+
+.dark .folio-workbench .ocr-model-badge.is-rec,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-badge.is-rec {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .ocr-model-badge.is-ready,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-badge.is-ready {
+  background: rgba(22, 163, 74, 0.22);
+  color: #86efac;
+}
+
+.dark .folio-workbench .ocr-model-badge.is-missing,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-badge.is-missing {
+  background: rgba(255, 255, 255, 0.08);
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .ocr-model-desc,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-desc,
+.dark .folio-workbench .ocr-model-size,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-size,
+.dark .folio-workbench .ocr-model-progress-meta,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-progress-meta {
+  color: #a1a1aa;
+}
+
+.dark .folio-workbench .ocr-model-tag,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-tag {
+  background: rgba(255, 255, 255, 0.07);
+  color: #cbd5e1;
+}
+
+.dark .folio-workbench .ocr-model-tag.is-engine,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-tag.is-engine {
+  background: rgba(124, 58, 237, 0.22);
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .ocr-model-progress,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-progress {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .folio-workbench .ocr-model-progress-meta strong,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-progress-meta strong {
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .ocr-model-error,
+.folio-workbench[data-folio-theme="dark"] .ocr-model-error {
+  background: rgba(185, 28, 28, 0.18);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+}
+
+/* ============================================================================
+ * Auto-Recognize / Full-Page OCR Cascade Pop-In Animation & Settings
+ * ========================================================================== */
+
+@keyframes folio-marker-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.32);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.16);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes folio-element-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes folio-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes folio-row-pop {
+  0% {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.folio-workbench .marker.is-pop-enter {
+  animation: folio-marker-pop 240ms cubic-bezier(0.22, 1.35, 0.36, 1) both;
+}
+
+.folio-workbench .dimension-highlight-box.is-pop-enter,
+.folio-workbench .dimension-callout-tag.is-pop-enter {
+  animation: folio-element-pop 220ms cubic-bezier(0.22, 1.25, 0.36, 1) both;
+}
+
+.folio-workbench .leader-line-group.is-pop-enter {
+  animation: folio-fade-in 180ms ease-out both;
+}
+
+.folio-workbench .marker-table-row.is-pop-enter {
+  animation: folio-row-pop 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .folio-workbench .marker.is-pop-enter,
+  .folio-workbench .dimension-highlight-box.is-pop-enter,
+  .folio-workbench .dimension-callout-tag.is-pop-enter,
+  .folio-workbench .leader-line-group.is-pop-enter,
+  .folio-workbench .marker-table-row.is-pop-enter {
+    animation: none;
+  }
+}
+
+.folio-workbench .reveal-progress-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.94);
+  color: #f8fafc;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+}
+
+.folio-workbench .reveal-progress-banner > button {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.folio-workbench .reveal-progress-banner > button:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+/* Reveal speed controls inside Settings -> General */
+.folio-workbench .settings-reveal-speed-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.folio-workbench .settings-reveal-speed-row.is-disabled {
+  opacity: 0.48;
+}
+
+.folio-workbench .settings-speed-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 196px;
+}
+
+.folio-workbench .settings-speed-controls input[type="range"] {
+  width: 196px;
+  margin: 0;
+}
+
+.folio-workbench .settings-speed-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folio-workbench .settings-speed-chip {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+  border: 1px solid #d8dfe7;
+  background: #f8fafc;
+  color: #52606e;
+}
+
+.folio-workbench .settings-speed-chip.active {
+  border-color: #3b82f6;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.dark .folio-workbench .settings-speed-chip,
+.folio-workbench[data-folio-theme="dark"] .settings-speed-chip {
+  background: #1b1e28;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .settings-speed-chip.active,
+.folio-workbench[data-folio-theme="dark"] .settings-speed-chip.active {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #93c5fd;
 }

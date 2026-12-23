@@ -7,7 +7,9 @@ edition = "2021"
 
 [lib]
 name = "instrument_ledger_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only build: omit mobile-only `staticlib` / `cdylib` to avoid generating
+# multi-hundred-MB `.a` archives on every dev build.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -55,3 +57,11 @@ windows = { version = "0.62", features = [
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSData"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSResponder"] }
+
+# Keep file:line info in dev panic backtraces while dropping bulky full DWARF
+# symbols from dev & third-party dependency artifacts.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

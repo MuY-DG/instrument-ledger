@@ -4,6 +4,7 @@ mod backup;
 mod commands;
 mod db;
 mod models;
+mod ocr_models;
 mod remote_lock;
 mod s3_client;
 mod storage;
@@ -566,6 +567,11 @@ pub fn run() {
             commands::workbench_pdf_clear_all,
             commands::workbench_pdf_cache_stats,
             commands::workbench_pdf_prune_cache,
+            commands::workbench_ocr_list_models,
+            commands::workbench_ocr_download_model,
+            commands::workbench_ocr_cancel_download,
+            commands::workbench_ocr_delete_model,
+            commands::workbench_ocr_read_model_file_raw,
             commands::get_settings,
             commands::update_settings,
             commands::upload_company_logo,

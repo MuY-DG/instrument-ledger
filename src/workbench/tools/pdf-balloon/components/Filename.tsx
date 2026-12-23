@@ -1,19 +1,21 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { middleEllipsis } from '../core/text';
-export function Filename({ value, fit = false }: { value: string; fit?: boolean }) {
+export const Filename = memo(function Filename({ value, fit = false }: { value: string; fit?: boolean }) {
   const host = useRef<HTMLSpanElement>(null);
   const [display, setDisplay] = useState(value);
   useLayoutEffect(() => {
     const element = host.current;
     if (!element) return;
     const context = document.createElement('canvas').getContext('2d');
+    let cachedFont = '';
     const measure = () => {
       if (!context) return;
-      context.font = getComputedStyle(element).font;
+      if (!cachedFont) cachedFont = getComputedStyle(element).font;
+      context.font = cachedFont;
       if (fit) element.style.width = `${Math.ceil(context.measureText(value).width)}px`;
       const width = element.clientWidth;
       if (context.measureText(value).width <= width) {
-        setDisplay(value);
+        setDisplay((prev) => (prev === value ? prev : value));
         return;
       }
       let low = 0,
@@ -23,12 +25,21 @@ export function Filename({ value, fit = false }: { value: string; fit?: boolean 
         if (context.measureText(middleEllipsis(value, mid)).width <= width) low = mid;
         else high = mid - 1;
       }
-      setDisplay(middleEllipsis(value, low));
+      const next = middleEllipsis(value, low);
+      setDisplay((prev) => (prev === next ? prev : next));
     };
-    const observer = new ResizeObserver(measure);
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(() => {
+      // Debounce resize checks so sidebar slide animations never trigger per-frame forced reflows.
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(measure, 150);
+    });
     observer.observe(element);
     measure();
-    return () => observer.disconnect();
+    return () => {
+      clearTimeout(resizeTimer);
+      observer.disconnect();
+    };
   }, [value, fit]);
   return (
     <span
@@ -42,4 +53,4 @@ export function Filename({ value, fit = false }: { value: string; fit?: boolean 
       {display}
     </span>
   );
-}
+});

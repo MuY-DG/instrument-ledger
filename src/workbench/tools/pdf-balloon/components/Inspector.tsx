@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import {
   SlidersHorizontal,
   RotateCcw,
@@ -68,12 +68,14 @@ interface Props {
   onChange: (value: Partial<MarkerStyle>, sourceKey?: LinkedStyleKey) => void;
   onNumber: (value: number) => void;
   onReset: () => void;
+  totalMarkersCount: number;
+  onApplyStyleToAll: () => void;
   disabled: boolean;
   placement: 'toolbar' | 'sidebar';
   onPlacementChange: (placement: 'toolbar' | 'sidebar') => void;
 }
 
-export function Inspector({
+export const Inspector = memo(function Inspector({
   simplifiedPalette,
   onSimplifiedPaletteChange,
   style,
@@ -85,6 +87,8 @@ export function Inspector({
   onChange,
   onNumber,
   onReset,
+  totalMarkersCount,
+  onApplyStyleToAll,
   disabled,
   placement,
   onPlacementChange,
@@ -403,6 +407,17 @@ export function Inspector({
               <ChevronDown size={11} />
             </button>
           )}
+          {placement === 'toolbar' && totalMarkersCount > 0 && (
+            <button
+              type="button"
+              className="toolbar-apply-all-btn"
+              title="将当前圆圈大小、文字大小、边框与颜色同步应用到本图纸全部标注"
+              disabled={disabled}
+              onClick={onApplyStyleToAll}
+            >
+              应用到全部
+            </button>
+          )}
           {placement === 'toolbar' && resetButton}
           {colorPanelVisible && (
             <div
@@ -536,4 +551,4 @@ export function Inspector({
       </div>
     </Container>
   );
-}
+});

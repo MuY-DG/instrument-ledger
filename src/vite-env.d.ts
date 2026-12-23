@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 declare const __PDF_RESOURCE_PATH__: string;
+declare const __OCR_RESOURCE_PATH__: string;
 
 declare module "pdfjs-dist/build/pdf.worker.min.mjs?url" {
   const url: string;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, ChevronDown, ChevronLeft, ChevronRight, SlidersHorizontal } from 'lucide-react';
-import type { Marker, PdfSession } from '../types';
+import type { Marker, PdfSession, ToleranceStandard } from '../types';
 import { ExportPreview } from './ExportPreview';
 import type { ImageOptions } from '../core/export';
 import { exportScale, parseRange } from '../core/geometry';
@@ -12,6 +12,8 @@ export function ExportDialog({
   session,
   currentPage,
   markers,
+  standards,
+  activeStandardId,
   onClose,
   onExport,
   initialPreferences,
@@ -20,6 +22,8 @@ export function ExportDialog({
   session: PdfSession;
   currentPage: number;
   markers: Marker[];
+  standards: ToleranceStandard[];
+  activeStandardId: string;
   onClose: () => void;
   onExport: (options: ImageOptions) => void;
   initialPreferences: ExportPreferences;
@@ -32,6 +36,9 @@ export function ExportDialog({
     [annotations, setAnnotations] = useState(initialPreferences.annotations),
     [quality, setQuality] = useState(initialPreferences.quality),
     [budgetMode, setBudgetMode] = useState(initialPreferences.budgetMode),
+    [exportExcel, setExportExcel] = useState(initialPreferences.exportExcel),
+    [embedImageInExcel, setEmbedImageInExcel] = useState(initialPreferences.embedImageInExcel),
+    [toleranceStandardId, setToleranceStandardId] = useState(activeStandardId),
     [error, setError] = useState(''),
     [previewSelection, setPreviewSelection] = useState(currentPage);
   const [detected, setDetected] = useState<{
@@ -90,7 +97,17 @@ export function ExportDialog({
       if (!pages.length) throw new Error('请选择要导出的页面');
       if (unavailable)
         throw new Error(`所选页面最高支持 ${maxDpi} DPI，请调整导出档位或降低清晰度`);
-      onExport({ format, dpi, pages, annotations, quality, budgetMode });
+      onExport({
+        format,
+        dpi,
+        pages,
+        annotations,
+        quality,
+        budgetMode,
+        exportExcel,
+        toleranceStandardId,
+        embedImageInExcel,
+      });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -171,6 +188,46 @@ export function ExportDialog({
               onChange={(e) => { setAnnotations(e.target.checked); onPreferencesChange({ annotations: e.target.checked }); }}
             />包含圆圈标注
           </label>
+          <div className="export-excel-sync-box">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={exportExcel}
+                onChange={(e) => {
+                  setExportExcel(e.target.checked);
+                  onPreferencesChange({ exportExcel: e.target.checked });
+                }}
+              />同时导出三坐标数据表 (.xlsx)
+            </label>
+            {exportExcel && (
+              <div className="export-excel-sync-options">
+                <div className="export-field">
+                  <label htmlFor="export-img-tolerance-std">未注公差约定</label>
+                  <select
+                    id="export-img-tolerance-std"
+                    value={toleranceStandardId}
+                    onChange={(e) => setToleranceStandardId(e.target.value)}
+                  >
+                    {standards.map((std) => (
+                      <option key={std.id} value={std.id}>
+                        {std.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={embedImageInExcel}
+                    onChange={(e) => {
+                      setEmbedImageInExcel(e.target.checked);
+                      onPreferencesChange({ embedImageInExcel: e.target.checked });
+                    }}
+                  />在 Excel 右侧嵌入带序号图纸
+                </label>
+              </div>
+            )}
+          </div>
           <details className="export-advanced">
             <summary><SlidersHorizontal size={15} /><span>高级设置</span><ChevronDown size={15} /></summary>
             <div className="export-advanced-fields">
@@ -254,7 +311,7 @@ export function ExportDialog({
         </aside>
       </div>
       <div className="dialog-actions export-actions">
-        <span className="export-action-summary">{formatName} · {pages.length ? `${pages.length} 张图片` : '请选择页面'}{pages.length > 1 ? ' · 打包为 ZIP' : ''}</span>
+        <span className="export-action-summary">{formatName} · {pages.length ? `${pages.length} 张图片` : '请选择页面'}{pages.length > 1 ? ' · 打包为 ZIP' : ''}{exportExcel ? ' + 三坐标 Excel' : ''}</span>
         <button onClick={onClose}>取消</button>
         <button className="primary-button" onClick={submit} disabled={unavailable || !pages.length || !!rangeError}>
           <Download size={15} />开始导出

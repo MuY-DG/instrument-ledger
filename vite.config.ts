@@ -1,6 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const host = process.env.TAURI_DEV_HOST;
@@ -12,6 +12,8 @@ const pdfPkg = JSON.parse(readFileSync(path.resolve(pdfRoot, "package.json"), "u
   version: string;
 };
 const pdfResourcePath = `pdfjs/${pdfPkg.version}`;
+const ortDistRoot = path.resolve(__dirname, "node_modules/onnxruntime-web/dist");
+const ocrResourcePath = "ocr/ppocr-v4";
 
 function preparePdfResources() {
   const dest = path.resolve(__dirname, "public", pdfResourcePath);
@@ -31,16 +33,43 @@ function preparePdfResources() {
   writeFileSync(stampFile, `${pdfPkg.version}\n`, "utf8");
 }
 
+function prepareOcrResources() {
+  const dest = path.resolve(__dirname, "public", ocrResourcePath);
+  const modelsDest = path.resolve(dest, "models");
+  // OCR ONNX models (~14.5 MB) are now downloaded on demand into the user's local data directory
+  // instead of being bundled into the installer. Clean any legacy bundled model folder if present.
+  if (existsSync(modelsDest)) {
+    rmSync(modelsDest, { recursive: true, force: true });
+  }
+
+  const stampFile = path.resolve(dest, ".ready-v4-ondemand");
+  const ortDest = path.resolve(dest, "ort");
+  const wasmDest = path.resolve(ortDest, "ort-wasm-simd-threaded.wasm");
+  if (existsSync(stampFile) && existsSync(wasmDest)) return;
+
+  mkdirSync(ortDest, { recursive: true });
+  const wasmSrc = path.resolve(ortDistRoot, "ort-wasm-simd-threaded.wasm");
+  if (existsSync(wasmSrc)) {
+    cpSync(wasmSrc, wasmDest);
+  }
+
+  writeFileSync(stampFile, "ort-wasm-ondemand-models-ready\n", "utf8");
+}
+
 export default defineConfig({
   plugins: [
     react(),
     {
       name: "local-pdf-resources",
-      buildStart: preparePdfResources,
+      buildStart() {
+        preparePdfResources();
+        prepareOcrResources();
+      },
     },
   ],
   define: {
     __PDF_RESOURCE_PATH__: JSON.stringify(pdfResourcePath),
+    __OCR_RESOURCE_PATH__: JSON.stringify(ocrResourcePath),
   },
   resolve: {
     alias: {
@@ -58,6 +87,10 @@ export default defineConfig({
       "fflate",
       "jszip",
       "pdfjs-dist/legacy/build/pdf.mjs",
+    ],
+    exclude: [
+      "onnxruntime-web",
+      "onnxruntime-web/wasm",
     ],
   },
   clearScreen: false,
