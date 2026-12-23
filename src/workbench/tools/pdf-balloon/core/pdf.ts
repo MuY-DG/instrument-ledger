@@ -9,6 +9,7 @@ import rendererUrl from 'pdfjs-dist/legacy/build/pdf.renderer.min.mjs?url';
 import type { PdfSession, PageInfo, Marker } from '../types';
 import { createId } from './id';
 import { EDITABLE_PDF_KEY } from './pdf-format';
+import { isValidPdfBinaryResource } from './pdf-resource-validation';
 import { runPdfWorker } from './pdf-worker-client';
 
 export function configurePdfJsWorkers() {
@@ -131,9 +132,8 @@ export async function openPdf(file: File, options: LoadOptions): Promise<PdfSess
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const buffer = await response.arrayBuffer();
-          const type = response.headers.get('content-type') || '';
-          if (!buffer.byteLength || type.includes('text/html')) throw new Error('资源内容无效');
           const result = new Uint8Array(buffer);
+          if (!isValidPdfBinaryResource(result)) throw new Error('资源内容无效');
           putCachedResource(cacheKey, result);
           return result;
         } catch (error) {

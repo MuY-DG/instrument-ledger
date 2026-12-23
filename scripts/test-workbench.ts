@@ -5,6 +5,10 @@ import { PDFDocument } from "pdf-lib";
 import { WORKBENCH_TOOLS, getWorkbenchToolById } from "../src/workbench/registry";
 import { readEditablePdf, writePdf } from "../src/workbench/tools/pdf-balloon/core/editable-pdf";
 import {
+  isValidPdfBinaryResource,
+  looksLikeHtmlDocument,
+} from "../src/workbench/tools/pdf-balloon/core/pdf-resource-validation";
+import {
   DEFAULT_PAGE_SPACING,
   nearestPage,
   pageLayout,
@@ -1345,6 +1349,50 @@ async function main() {
   assert.equal(clampedAnimPrefs.revealAnimationEnabled, false);
   assert.equal(clampedAnimPrefs.revealAnimationSpeed, 400);
   assert.equal(clampedAnimPrefs.revealFollowCamera, false);
+
+  // 9k. PDF.js offline companion resource validation (Tauri MIME fallback regression)
+  assert.equal(isValidPdfBinaryResource(new Uint8Array(0)), false, "Empty buffer must be rejected");
+  const indexHtmlBytes = new Uint8Array(fs.readFileSync(path.resolve("index.html")));
+  assert.equal(looksLikeHtmlDocument(indexHtmlBytes), true, "App index.html must be detected as HTML fallback");
+  assert.equal(isValidPdfBinaryResource(indexHtmlBytes), false, "SPA index.html fallback must be rejected");
+  assert.equal(
+    isValidPdfBinaryResource(new TextEncoder().encode("\uFEFF  <!-- spa -->\n<HTML lang=\"zh-CN\">")),
+    false,
+    "BOM + comment + uppercase HTML fallback must be rejected",
+  );
+  assert.equal(
+    isValidPdfBinaryResource(new TextEncoder().encode("<body>error</body>")),
+    false,
+    "Bare HTML body fallback must be rejected",
+  );
+  assert.equal(
+    isValidPdfBinaryResource(new TextEncoder().encode("%!PS-Adobe-3.0 Resource-CMap\n")),
+    true,
+    "Unpacked text CMap must be accepted",
+  );
+  assert.equal(
+    isValidPdfBinaryResource(new TextEncoder().encode("var x = 1 < 2;")),
+    true,
+    "JS fallback decoder must be accepted",
+  );
+  const cmapsDir = path.resolve("node_modules/pdfjs-dist/cmaps");
+  const cmapFiles = fs.readdirSync(cmapsDir).filter((f) => f.endsWith(".bcmap"));
+  assert.ok(cmapFiles.includes("UniGB-UTF16-H.bcmap"), "pdfjs-dist must include UniGB-UTF16-H.bcmap");
+  for (const cmapFile of cmapFiles) {
+    const bytes = new Uint8Array(fs.readFileSync(path.join(cmapsDir, cmapFile)));
+    assert.equal(
+      isValidPdfBinaryResource(bytes),
+      true,
+      `Bundled CMap ${cmapFile} must pass binary resource validation even when Tauri serves text/html`,
+    );
+  }
+  for (const rel of [
+    "node_modules/pdfjs-dist/standard_fonts/FoxitSerif.pfb",
+    "node_modules/pdfjs-dist/iccs/CGATS001Compat-v2-micro.icc",
+  ]) {
+    const bytes = new Uint8Array(fs.readFileSync(path.resolve(rel)));
+    assert.equal(isValidPdfBinaryResource(bytes), true, `Bundled asset ${rel} must pass validation`);
+  }
 
   console.log("✅ PDF Balloon Phase 1 & Phase 2 (tolerance rules, exclusive 1-to-1 binding, Page 2 zone filter, non-overlapping layout, RapidOCR dedup/clustering, renumber & verbatim CMM Excel export) passed");
 }

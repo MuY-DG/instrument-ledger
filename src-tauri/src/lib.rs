@@ -16,6 +16,7 @@ mod workbench_store;
 #[cfg(windows)]
 mod windows_icon;
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -92,6 +93,84 @@ fn clamp_window_size_to_work_area(width: f64, height: f64, work_w: f64, work_h: 
         width.min(work_w).max(min_w).round(),
         height.min(work_h).max(min_h).round(),
     )
+}
+
+fn is_binary_static_asset_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".bcmap")
+        || lower.ends_with(".pfb")
+        || lower.ends_with(".icc")
+        || lower.ends_with(".onnx")
+}
+
+fn looks_like_html_document(bytes: &[u8]) -> bool {
+    let mut slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    loop {
+        let trimmed_start = slice
+            .iter()
+            .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0C))
+            .unwrap_or(slice.len());
+        slice = &slice[trimmed_start..];
+        if let Some(after_comment) = slice.strip_prefix(b"<!--") {
+            if let Some(end_idx) = after_comment.windows(3).position(|w| w == b"-->") {
+                slice = &after_comment[end_idx + 3..];
+                continue;
+            }
+            return false;
+        }
+        break;
+    }
+    if !slice.starts_with(b"<") {
+        return false;
+    }
+    let prefix_len = slice.len().min(32);
+    let prefix = String::from_utf8_lossy(&slice[..prefix_len]).to_ascii_lowercase();
+    if let Some(rest) = prefix.strip_prefix("<!doctype") {
+        let rest = rest.trim_start();
+        if let Some(after_html) = rest.strip_prefix("html") {
+            return after_html.is_empty()
+                || after_html.starts_with(|c: char| c.is_ascii_whitespace() || c == '>');
+        }
+        return false;
+    }
+    for tag in ["<html", "<head", "<body"] {
+        if let Some(rest) = prefix.strip_prefix(tag) {
+            if rest.is_empty()
+                || rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Tauri's embedded asset protocol falls back to `text/html` for extensions not known to
+/// `tauri_utils::mime_type::MimeType::parse` or `infer` (e.g. PDF.js `.bcmap`, `.pfb`, `.icc`).
+/// Rewrite those valid binary payloads to `application/octet-stream` while preserving `text/html`
+/// if Tauri genuinely fell back to `index.html`.
+fn fix_binary_asset_content_type(
+    request: &tauri::http::Request<Vec<u8>>,
+    response: &mut tauri::http::Response<Cow<'static, [u8]>>,
+) {
+    if !is_binary_static_asset_path(request.uri().path()) {
+        return;
+    }
+    if response.body().is_empty() || looks_like_html_document(response.body()) {
+        return;
+    }
+    let is_html_header = response
+        .headers()
+        .get(tauri::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().contains("text/html"))
+        .unwrap_or(true);
+    if is_html_header {
+        response.headers_mut().insert(
+            tauri::http::header::CONTENT_TYPE,
+            tauri::http::HeaderValue::from_static("application/octet-stream"),
+        );
+    }
 }
 
 fn flush_window_size(app: &AppHandle) {
@@ -423,6 +502,9 @@ pub fn run() {
                     if let Some(webview_dir) = resolved_paths.webview_data_dir {
                         builder = builder.data_directory(webview_dir);
                     }
+                    builder = builder.on_web_resource_request(|request, response| {
+                        fix_binary_asset_content_type(&request, response);
+                    });
                     let win = builder.build()?;
                     if !saved_window_maximized {
                         if let (Some(w), Some(h)) = (saved_window_width, saved_window_height) {
@@ -658,6 +740,80 @@ mod window_size_tests {
         assert_eq!(
             clamp_window_size_to_work_area(2200.0, 1200.0, 1512.0, 940.0),
             (1512.0, 940.0)
+        );
+    }
+
+    #[test]
+    fn rewrites_tauri_html_fallback_mime_for_valid_binary_pdfjs_assets() {
+        let valid_bcmap: Vec<u8> = b"\x02\xe0RCopyright 1990-2009 Adobe Systems".to_vec();
+        for uri in [
+            "tauri://localhost/pdfjs/6.5.438/cmaps/UniGB-UTF16-H.bcmap",
+            "http://tauri.localhost/pdfjs/6.5.438/cmaps/UniGB-UTF16-H.bcmap?v=1",
+            "http://tauri.localhost/pdfjs/6.5.438/standard_fonts/FoxitSerif.pfb",
+            "tauri://localhost/pdfjs/6.5.438/iccs/CGATS001Compat-v2-micro.icc",
+        ] {
+            let req = tauri::http::Request::builder()
+                .uri(uri)
+                .body(Vec::new())
+                .unwrap();
+            let mut res = tauri::http::Response::builder()
+                .header(tauri::http::header::CONTENT_TYPE, "text/html")
+                .body(Cow::Owned(valid_bcmap.clone()))
+                .unwrap();
+
+            fix_binary_asset_content_type(&req, &mut res);
+            assert_eq!(
+                res.headers()
+                    .get(tauri::http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("application/octet-stream"),
+                "expected octet-stream rewrite for {uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_html_mime_when_asset_falls_back_to_index_html_or_is_empty() {
+        let req = tauri::http::Request::builder()
+            .uri("http://tauri.localhost/pdfjs/6.5.438/cmaps/Missing.bcmap")
+            .body(Vec::new())
+            .unwrap();
+
+        for html_body in [
+            b"<!doctype html>\n<html lang=\"zh-CN\"></html>".to_vec(),
+            b"\xEF\xBB\xBF  <!-- fallback -->\n<html><body>404</body></html>".to_vec(),
+            Vec::new(),
+        ] {
+            let mut res = tauri::http::Response::builder()
+                .header(tauri::http::header::CONTENT_TYPE, "text/html")
+                .body(Cow::Owned(html_body))
+                .unwrap();
+
+            fix_binary_asset_content_type(&req, &mut res);
+            assert_eq!(
+                res.headers()
+                    .get(tauri::http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("text/html")
+            );
+        }
+
+        // Non-binary assets (e.g. .wasm or index.html) keep their original headers untouched
+        let wasm_req = tauri::http::Request::builder()
+            .uri("http://tauri.localhost/pdfjs/6.5.438/wasm/openjpeg.wasm")
+            .body(Vec::new())
+            .unwrap();
+        let mut wasm_res = tauri::http::Response::builder()
+            .header(tauri::http::header::CONTENT_TYPE, "application/wasm")
+            .body(Cow::Owned(b"\0asm\x01\0\0\0".to_vec()))
+            .unwrap();
+        fix_binary_asset_content_type(&wasm_req, &mut wasm_res);
+        assert_eq!(
+            wasm_res
+                .headers()
+                .get(tauri::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/wasm")
         );
     }
 }
