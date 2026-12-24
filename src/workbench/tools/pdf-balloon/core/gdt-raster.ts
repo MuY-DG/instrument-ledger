@@ -260,10 +260,12 @@ export function detectRasterGdtFrames(image: SimpleRgbaImage): RasterGdtFrame[] 
 
       const vXs: number[] = [];
       let maxThick = Math.max(top.thickness, bot.thickness);
+      const endTol = Math.max(2, Math.ceil(maxThick) + 1);
       for (const v of vRuns) {
         if (v.x < ox1 - 4 || v.x > ox2 + 4) continue;
         const cov = Math.min(v.y2, bot.y) - Math.max(v.y1, top.y);
-        if (cov >= H * 0.78) {
+        // Require divider bars to touch top & bottom borders so interior ⌖/⊥/∥ strokes aren't mistaken for dividers
+        if (cov >= H * 0.86 && v.y1 <= top.y + endTol && v.y2 >= bot.y - endTol) {
           vXs.push(v.x);
           if (v.thickness > maxThick) maxThick = v.thickness;
         }
@@ -341,10 +343,11 @@ export function detectRasterGdtFrames(image: SimpleRgbaImage): RasterGdtFrame[] 
 
       const hYs: number[] = [];
       let maxThick = Math.max(left.thickness, right.thickness);
+      const endTol = Math.max(2, Math.ceil(maxThick) + 1);
       for (const hr of hRuns) {
         if (hr.y < oy1 - 4 || hr.y > oy2 + 4) continue;
         const cov = Math.min(hr.x2, right.x) - Math.max(hr.x1, left.x);
-        if (cov >= W * 0.78) {
+        if (cov >= W * 0.86 && hr.x1 <= left.x + endTol && hr.x2 >= right.x - endTol) {
           hYs.push(hr.y);
           if (hr.thickness > maxThick) maxThick = hr.thickness;
         }

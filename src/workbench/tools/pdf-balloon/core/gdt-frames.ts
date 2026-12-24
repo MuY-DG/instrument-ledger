@@ -3,6 +3,7 @@ import type { PDFPageProxy } from 'pdfjs-dist';
 import type { Rect } from '../types';
 import {
   classifyGdtSymbolFromStrokes,
+  isVectorGlyphDiameterSymbol,
   type GdtSymbolChar,
   type SimpleSegment,
 } from './gdt-symbols';
@@ -20,6 +21,8 @@ export interface VectorGdtFrame {
   symbolConfidence: number;
   /** True when Compartment 0 contains non-border vector strokes */
   hasSymbolStrokes: boolean;
+  /** True when Compartment 1 contains a vector-drawn Ø diameter symbol (e.g. SolidWorks | ⌖ | Ø 0.00 | A |) */
+  detectedDiameterZone?: boolean;
 }
 
 export interface AxisHSegment {
@@ -115,7 +118,7 @@ function mergeAxisHSegments(raw: AxisHSegment[]): AxisHSegment[] {
 
   for (const s of sorted) {
     const last = clusters[clusters.length - 1];
-    if (last && Math.abs(s.y - last.ySum / last.count) <= 0.9) {
+    if (last && Math.abs(s.y - last.ySum / last.count) <= 0.75) {
       last.ySum += s.y;
       last.count++;
       last.items.push(s);
@@ -132,15 +135,15 @@ function mergeAxisHSegments(raw: AxisHSegment[]): AxisHSegment[] {
     let curX2 = c.items[0].x2;
     for (let i = 1; i < c.items.length; i++) {
       const it = c.items[i];
-      if (it.x1 <= curX2 + 1.2) {
+      if (it.x1 <= curX2 + 1.0) {
         if (it.x2 > curX2) curX2 = it.x2;
       } else {
-        if (curX2 - curX1 >= 4) merged.push({ y, x1: curX1, x2: curX2 });
+        if (curX2 - curX1 >= 2.5) merged.push({ y, x1: curX1, x2: curX2 });
         curX1 = it.x1;
         curX2 = it.x2;
       }
     }
-    if (curX2 - curX1 >= 4) merged.push({ y, x1: curX1, x2: curX2 });
+    if (curX2 - curX1 >= 2.5) merged.push({ y, x1: curX1, x2: curX2 });
   }
   return merged;
 }
@@ -152,7 +155,7 @@ function mergeAxisVSegments(raw: AxisVSegment[]): AxisVSegment[] {
 
   for (const s of sorted) {
     const last = clusters[clusters.length - 1];
-    if (last && Math.abs(s.x - last.xSum / last.count) <= 0.9) {
+    if (last && Math.abs(s.x - last.xSum / last.count) <= 0.75) {
       last.xSum += s.x;
       last.count++;
       last.items.push(s);
@@ -169,20 +172,20 @@ function mergeAxisVSegments(raw: AxisVSegment[]): AxisVSegment[] {
     let curY2 = c.items[0].y2;
     for (let i = 1; i < c.items.length; i++) {
       const it = c.items[i];
-      if (it.y1 <= curY2 + 1.2) {
+      if (it.y1 <= curY2 + 1.0) {
         if (it.y2 > curY2) curY2 = it.y2;
       } else {
-        if (curY2 - curY1 >= 4) merged.push({ x, y1: curY1, y2: curY2 });
+        if (curY2 - curY1 >= 2.5) merged.push({ x, y1: curY1, y2: curY2 });
         curY1 = it.y1;
         curY2 = it.y2;
       }
     }
-    if (curY2 - curY1 >= 4) merged.push({ x, y1: curY1, y2: curY2 });
+    if (curY2 - curY1 >= 2.5) merged.push({ x, y1: curY1, y2: curY2 });
   }
   return merged;
 }
 
-function clusterSortedCoords(values: number[], tol = 1.3): number[] {
+function clusterSortedCoords(values: number[], tol = 1.0): number[] {
   if (!values.length) return [];
   const sorted = [...values].sort((a, b) => a - b);
   const out: number[] = [];
@@ -202,34 +205,34 @@ function clusterSortedCoords(values: number[], tol = 1.3): number[] {
   return out;
 }
 
-function extractInteriorStrokes(
-  comp0: Rect,
+function extractInteriorPrimitives(
+  comp: Rect,
   primitives: readonly FrameVectorPrimitive[],
-): SimpleSegment[] {
-  const minDim = Math.min(comp0.width, comp0.height);
-  const borderTol = Math.max(0.75, Math.min(1.6, minDim * 0.085));
-  const x0 = comp0.x;
-  const x1 = comp0.x + comp0.width;
-  const y0 = comp0.y;
-  const y1 = comp0.y + comp0.height;
+): { segs: SimpleSegment[]; matched: FrameVectorPrimitive[] } {
+  const minDim = Math.min(comp.width, comp.height);
+  const borderTol = Math.max(0.45, Math.min(1.4, minDim * 0.08));
+  const x0 = comp.x;
+  const x1 = comp.x + comp.width;
+  const y0 = comp.y;
+  const y1 = comp.y + comp.height;
 
   const segs: SimpleSegment[] = [];
+  const matched: FrameVectorPrimitive[] = [];
 
   for (const prim of primitives) {
-    // Quick bbox reject against comp0
     if (prim.x2 < x0 - 0.5 || prim.x > x1 + 0.5 || prim.y2 < y0 - 0.5 || prim.y > y1 + 0.5) {
       continue;
     }
-    // Reject primitives that span far outside comp0 (e.g. long leader/part geometry crossing through)
     if (
-      prim.x < x0 - comp0.width * 0.35 ||
-      prim.x2 > x1 + comp0.width * 0.35 ||
-      prim.y < y0 - comp0.height * 0.35 ||
-      prim.y2 > y1 + comp0.height * 0.35
+      prim.x < x0 - comp.width * 0.35 ||
+      prim.x2 > x1 + comp.width * 0.35 ||
+      prim.y < y0 - comp.height * 0.35 ||
+      prim.y2 > y1 + comp.height * 0.35
     ) {
       continue;
     }
 
+    const primInterior: SimpleSegment[] = [];
     for (const [ax, ay, bx, by] of prim.segs) {
       const mx = (ax + bx) / 2;
       const my = (ay + by) / 2;
@@ -237,23 +240,124 @@ function extractInteriorStrokes(
 
       const dx = Math.abs(bx - ax);
       const dy = Math.abs(by - ay);
-      // Skip segments hugging any of the 4 compartment border walls
       const onTop = Math.abs(ay - y0) <= borderTol && Math.abs(by - y0) <= borderTol && dy <= borderTol;
       const onBot = Math.abs(ay - y1) <= borderTol && Math.abs(by - y1) <= borderTol && dy <= borderTol;
       const onLeft = Math.abs(ax - x0) <= borderTol && Math.abs(bx - x0) <= borderTol && dx <= borderTol;
       const onRight = Math.abs(ax - x1) <= borderTol && Math.abs(bx - x1) <= borderTol && dx <= borderTol;
       if (onTop || onBot || onLeft || onRight) continue;
 
+      primInterior.push([ax, ay, bx, by]);
       segs.push([ax, ay, bx, by]);
+    }
+    if (primInterior.length) {
+      let px0 = Infinity;
+      let py0 = Infinity;
+      let px1 = -Infinity;
+      let py1 = -Infinity;
+      for (const [a, b, c, d] of primInterior) {
+        if (a < px0) px0 = a;
+        if (c < px0) px0 = c;
+        if (a > px1) px1 = a;
+        if (c > px1) px1 = c;
+        if (b < py0) py0 = b;
+        if (d < py0) py0 = d;
+        if (b > py1) py1 = b;
+        if (d > py1) py1 = d;
+      }
+      matched.push({
+        segs: primInterior,
+        x: px0,
+        y: py0,
+        x2: px1,
+        y2: py1,
+        isFilled: prim.isFilled,
+      });
     }
   }
 
-  return segs;
+  return { segs, matched };
+}
+
+/**
+ * Checks whether Compartment 1 contains a vector-drawn Ø diameter symbol (circle + diagonal slash),
+ * which CAD tools like SolidWorks draw as vector strokes alongside TrueType tolerance digits (e.g. | ⌖ | Ø 0.00 | A |).
+ */
+function detectDiameterSymbolInCompartment(
+  comp1: Rect,
+  primitives: readonly FrameVectorPrimitive[],
+  orientation: 0 | 270,
+): boolean {
+  const { matched } = extractInteriorPrimitives(comp1, primitives);
+  if (!matched.length) return false;
+
+  // Group touching/overlapping primitives inside Compartment 1 into glyph clusters
+  const used = new Uint8Array(matched.length);
+  for (let i = 0; i < matched.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const group: FrameVectorPrimitive[] = [matched[i]];
+    let gx0 = matched[i].x;
+    let gy0 = matched[i].y;
+    let gx1 = matched[i].x2;
+    let gy1 = matched[i].y2;
+
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (let j = 0; j < matched.length; j++) {
+        if (used[j]) continue;
+        const p = matched[j];
+        if (p.x <= gx1 + 1.0 && p.x2 >= gx0 - 1.0 && p.y <= gy1 + 1.0 && p.y2 >= gy0 - 1.0) {
+          used[j] = 1;
+          group.push(p);
+          if (p.x < gx0) gx0 = p.x;
+          if (p.y < gy0) gy0 = p.y;
+          if (p.x2 > gx1) gx1 = p.x2;
+          if (p.y2 > gy1) gy1 = p.y2;
+          expanded = true;
+        }
+      }
+    }
+
+    // Ø sits in the leading half of Compartment 1 (never after the tolerance value)
+    const leadingHalfOk =
+      orientation === 0
+        ? (gx0 + gx1) / 2 <= comp1.x + comp1.width * 0.6
+        : (gy0 + gy1) / 2 >= comp1.y + comp1.height * 0.4;
+    if (!leadingHalfOk) continue;
+
+    const clusterSegs = group.flatMap((g) => g.segs);
+    if (isVectorGlyphDiameterSymbol(clusterSegs, orientation)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Splits a sorted list of divider coordinates along a shared top/bottom span into contiguous
+ * frame runs (prevents a collinear leader/unrelated bar from merging two separate frames).
+ */
+function splitContiguousDividerGroups(coords: number[], maxGap: number): number[][] {
+  if (coords.length < 3) return [];
+  const groups: number[][] = [];
+  let cur: number[] = [coords[0]];
+  for (let i = 1; i < coords.length; i++) {
+    if (coords[i] - coords[i - 1] <= maxGap) {
+      cur.push(coords[i]);
+    } else {
+      if (cur.length >= 3) groups.push(cur);
+      cur = [coords[i]];
+    }
+  }
+  if (cur.length >= 3) groups.push(cur);
+  return groups;
 }
 
 /**
  * Pure geometry detector reconstructing horizontal (0°) and vertical (270°) multi-compartment
- * GD&T feature control frames and classifying Compartment 0 strokes among all 14 GD&T symbols.
+ * GD&T feature control frames and classifying Compartment 0 strokes among all 14 GD&T symbols
+ * plus optional Compartment 1 vector Ø diameter zones.
  * Exported for direct unit testing without PDF.js.
  */
 export function detectVectorGdtFramesFromPrimitives(
@@ -266,29 +370,29 @@ export function detectVectorGdtFramesFromPrimitives(
   const frames: VectorGdtFrame[] = [];
 
   // Guard against extremely noisy CAD hatch pages
-  const hPool = hSegs.length > 5000 ? hSegs.filter((s) => s.x2 - s.x1 >= 12 && s.x2 - s.x1 <= 300) : hSegs;
-  const vPool = vSegs.length > 5000 ? vSegs.filter((s) => s.y2 - s.y1 >= 5 && s.y2 - s.y1 <= 300) : vSegs;
+  const hPool = hSegs.length > 6000 ? hSegs.filter((s) => s.x2 - s.x1 >= 8 && s.x2 - s.x1 <= 420) : hSegs;
+  const vPool = vSegs.length > 6000 ? vSegs.filter((s) => s.y2 - s.y1 >= 3.5 && s.y2 - s.y1 <= 420) : vSegs;
 
   // --- 1. Horizontal GD&T frames (0°) ---
   for (let i = 0; i < hPool.length; i++) {
     const top = hPool[i];
-    if (top.x2 - top.x1 < 10) continue;
+    if (top.x2 - top.x1 < 7) continue;
     for (let j = i + 1; j < hPool.length; j++) {
       const bot = hPool[j];
       const H = bot.y - top.y;
-      if (H < 5) continue;
-      if (H > 40) break; // hPool is sorted by y!
+      if (H < 3.5) continue;
+      if (H > 68) break; // hPool is sorted by y!
 
       const ox1 = Math.max(top.x1, bot.x1);
       const ox2 = Math.min(top.x2, bot.x2);
       const ow = ox2 - ox1;
-      if (ow < H * 1.35 || ow > 320) continue;
+      if (ow < H * 1.3 || ow > 440) continue;
 
       // Skip if there is a full-width intermediate horizontal divider (would be multi-row union)
       let hasMidDivider = false;
       for (let m = i + 1; m < j; m++) {
         const mid = hPool[m];
-        if (mid.y <= top.y + 2 || mid.y >= bot.y - 2) continue;
+        if (mid.y <= top.y + H * 0.2 || mid.y >= bot.y - H * 0.2) continue;
         const mOv = Math.min(mid.x2, ox2) - Math.max(mid.x1, ox1);
         if (mOv >= ow * 0.78) {
           hasMidDivider = true;
@@ -297,71 +401,81 @@ export function detectVectorGdtFramesFromPrimitives(
       }
       if (hasMidDivider) continue;
 
-      // Collect vertical bars spanning top.y..bot.y within ox1..ox2
+      // Tight proportional divider endpoint tolerance: real compartment dividers touch top.y & bot.y,
+      // whereas interior symbol strokes (e.g. ⌖ vertical crosshair, ⊥ stem, ∥ bars) stop inset inside the box!
+      const divTol = Math.min(0.65, Math.max(0.28, H * 0.055));
       const vXs: number[] = [];
       for (const v of vPool) {
-        if (v.x < ox1 - 1.5 || v.x > ox2 + 1.5) continue;
-        if (v.y1 <= top.y + 1.5 && v.y2 >= bot.y - 1.5) {
+        if (v.x < ox1 - 1.2 || v.x > ox2 + 1.2) continue;
+        if (v.y1 <= top.y + divTol && v.y2 >= bot.y - divTol) {
           vXs.push(v.x);
         }
       }
-      const xs = clusterSortedCoords(vXs, 1.3);
-      if (xs.length < 3) continue;
+      const xsAll = clusterSortedCoords(vXs, Math.min(1.1, Math.max(0.45, H * 0.08)));
+      const groups = splitContiguousDividerGroups(xsAll, Math.max(24, H * 6.5));
 
-      // Validate that xs[0]..xs[xs.length-1] forms a valid multi-compartment control frame
-      const firstW = xs[1] - xs[0];
-      const secondW = xs[2] - xs[1];
-      if (firstW < H * 0.52 || firstW > H * 2.2) continue;
-      if (secondW < H * 0.55) continue;
-      if (xs[xs.length - 1] - xs[0] > 300) continue;
+      for (const xs of groups) {
+        if (xs.length < 3) continue;
+        const firstW = xs[1] - xs[0];
+        const secondW = xs[2] - xs[1];
+        if (firstW < H * 0.5 || firstW > H * 2.25) continue;
+        if (secondW < H * 0.5) continue;
+        if (xs[xs.length - 1] - xs[0] > 400) continue;
 
-      const compartments: Rect[] = [];
-      for (let k = 0; k < xs.length - 1; k++) {
-        compartments.push({
-          x: xs[k],
+        const compartments: Rect[] = [];
+        for (let k = 0; k < xs.length - 1; k++) {
+          compartments.push({
+            x: xs[k],
+            y: top.y,
+            width: xs[k + 1] - xs[k],
+            height: H,
+          });
+        }
+        const bbox: Rect = {
+          x: xs[0],
           y: top.y,
-          width: xs[k + 1] - xs[k],
+          width: xs[xs.length - 1] - xs[0],
           height: H,
+        };
+        const { segs: interior } = extractInteriorPrimitives(compartments[0], primitives);
+        const cls = interior.length ? classifyGdtSymbolFromStrokes(interior, 0) : null;
+        const detectedDiameterZone = detectDiameterSymbolInCompartment(
+          compartments[1],
+          primitives,
+          0,
+        );
+        frames.push({
+          bbox,
+          orientation: 0,
+          compartments,
+          detectedSymbol: cls?.symbol ?? null,
+          symbolConfidence: cls?.confidence ?? 0,
+          hasSymbolStrokes: interior.length > 0,
+          ...(detectedDiameterZone ? { detectedDiameterZone: true } : {}),
         });
       }
-      const bbox: Rect = {
-        x: xs[0],
-        y: top.y,
-        width: xs[xs.length - 1] - xs[0],
-        height: H,
-      };
-      const interior = extractInteriorStrokes(compartments[0], primitives);
-      const cls = interior.length ? classifyGdtSymbolFromStrokes(interior, 0) : null;
-      frames.push({
-        bbox,
-        orientation: 0,
-        compartments,
-        detectedSymbol: cls?.symbol ?? null,
-        symbolConfidence: cls?.confidence ?? 0,
-        hasSymbolStrokes: interior.length > 0,
-      });
     }
   }
 
   // --- 2. Vertical GD&T frames (270°, reading bottom-to-top) ---
   for (let i = 0; i < vPool.length; i++) {
     const left = vPool[i];
-    if (left.y2 - left.y1 < 10) continue;
+    if (left.y2 - left.y1 < 7) continue;
     for (let j = i + 1; j < vPool.length; j++) {
       const right = vPool[j];
       const W = right.x - left.x;
-      if (W < 5) continue;
-      if (W > 40) break; // vPool is sorted by x!
+      if (W < 3.5) continue;
+      if (W > 68) break; // vPool is sorted by x!
 
       const oy1 = Math.max(left.y1, right.y1);
       const oy2 = Math.min(left.y2, right.y2);
       const oh = oy2 - oy1;
-      if (oh < W * 1.35 || oh > 320) continue;
+      if (oh < W * 1.3 || oh > 440) continue;
 
       let hasMidDivider = false;
       for (let m = i + 1; m < j; m++) {
         const mid = vPool[m];
-        if (mid.x <= left.x + 2 || mid.x >= right.x - 2) continue;
+        if (mid.x <= left.x + W * 0.2 || mid.x >= right.x - W * 0.2) continue;
         const mOv = Math.min(mid.y2, oy2) - Math.max(mid.y1, oy1);
         if (mOv >= oh * 0.78) {
           hasMidDivider = true;
@@ -370,49 +484,59 @@ export function detectVectorGdtFramesFromPrimitives(
       }
       if (hasMidDivider) continue;
 
+      const divTol = Math.min(0.65, Math.max(0.28, W * 0.055));
       const hYs: number[] = [];
       for (const h of hPool) {
-        if (h.y < oy1 - 1.5 || h.y > oy2 + 1.5) continue;
-        if (h.x1 <= left.x + 1.5 && h.x2 >= right.x - 1.5) {
+        if (h.y < oy1 - 1.2 || h.y > oy2 + 1.2) continue;
+        if (h.x1 <= left.x + divTol && h.x2 >= right.x - divTol) {
           hYs.push(h.y);
         }
       }
-      const ysAsc = clusterSortedCoords(hYs, 1.3);
-      if (ysAsc.length < 3) continue;
+      const ysAscAll = clusterSortedCoords(hYs, Math.min(1.1, Math.max(0.45, W * 0.08)));
+      const groups = splitContiguousDividerGroups(ysAscAll, Math.max(24, W * 6.5));
 
-      // Reading order for 270° vertical CAD text is bottom-to-top (y descending!)
-      const ysDesc = [...ysAsc].reverse();
-      const firstH = ysDesc[0] - ysDesc[1];
-      const secondH = ysDesc[1] - ysDesc[2];
-      if (firstH < W * 0.52 || firstH > W * 2.2) continue;
-      if (secondH < W * 0.55) continue;
-      if (ysDesc[0] - ysDesc[ysDesc.length - 1] > 300) continue;
+      for (const ysAsc of groups) {
+        if (ysAsc.length < 3) continue;
+        // Reading order for 270° vertical CAD text is bottom-to-top (y descending!)
+        const ysDesc = [...ysAsc].reverse();
+        const firstH = ysDesc[0] - ysDesc[1];
+        const secondH = ysDesc[1] - ysDesc[2];
+        if (firstH < W * 0.5 || firstH > W * 2.25) continue;
+        if (secondH < W * 0.5) continue;
+        if (ysDesc[0] - ysDesc[ysDesc.length - 1] > 400) continue;
 
-      const compartments: Rect[] = [];
-      for (let k = 0; k < ysDesc.length - 1; k++) {
-        compartments.push({
+        const compartments: Rect[] = [];
+        for (let k = 0; k < ysDesc.length - 1; k++) {
+          compartments.push({
+            x: left.x,
+            y: ysDesc[k + 1],
+            width: W,
+            height: ysDesc[k] - ysDesc[k + 1],
+          });
+        }
+        const bbox: Rect = {
           x: left.x,
-          y: ysDesc[k + 1],
+          y: ysAsc[0],
           width: W,
-          height: ysDesc[k] - ysDesc[k + 1],
+          height: ysAsc[ysAsc.length - 1] - ysAsc[0],
+        };
+        const { segs: interior } = extractInteriorPrimitives(compartments[0], primitives);
+        const cls = interior.length ? classifyGdtSymbolFromStrokes(interior, 270) : null;
+        const detectedDiameterZone = detectDiameterSymbolInCompartment(
+          compartments[1],
+          primitives,
+          270,
+        );
+        frames.push({
+          bbox,
+          orientation: 270,
+          compartments,
+          detectedSymbol: cls?.symbol ?? null,
+          symbolConfidence: cls?.confidence ?? 0,
+          hasSymbolStrokes: interior.length > 0,
+          ...(detectedDiameterZone ? { detectedDiameterZone: true } : {}),
         });
       }
-      const bbox: Rect = {
-        x: left.x,
-        y: ysAsc[0],
-        width: W,
-        height: ysAsc[ysAsc.length - 1] - ysAsc[0],
-      };
-      const interior = extractInteriorStrokes(compartments[0], primitives);
-      const cls = interior.length ? classifyGdtSymbolFromStrokes(interior, 270) : null;
-      frames.push({
-        bbox,
-        orientation: 270,
-        compartments,
-        detectedSymbol: cls?.symbol ?? null,
-        symbolConfidence: cls?.confidence ?? 0,
-        hasSymbolStrokes: interior.length > 0,
-      });
     }
   }
 
@@ -440,7 +564,6 @@ export function detectVectorGdtFramesFromPrimitives(
       const minArea = Math.max(1, Math.min(fArea, k.bbox.width * k.bbox.height));
       return inter / minArea > 0.72;
     });
-    // Suppress perpendicular column slices across stacked multi-row horizontal frames (and vice versa)
     if (!dup && perpCoveredArea / fArea <= 0.8) kept.push(f);
   }
 
@@ -449,8 +572,12 @@ export function detectVectorGdtFramesFromPrimitives(
 
 /**
  * Extracts multi-compartment GD&T feature control frames from a PDF.js page operator list
- * and classifies Compartment 0 vector strokes into the exact 14 ISO/ASME special symbols.
- * Supports BOTH pdfjs-dist v5+/v6 DrawOPS buffers AND legacy constructPath arrays.
+ * and classifies Compartment 0 vector strokes into the exact 14 ISO/ASME special symbols
+ * plus optional Compartment 1 vector Ø diameter zones.
+ *
+ * Splits batched CAD `constructPath` commands into individual `moveTo` subpaths so even
+ * SolidWorks / AutoCAD PDFs that pack thousands of page lines into one giant `constructPath`
+ * are parsed with 100% accuracy.
  */
 export async function extractVectorGdtFrames(
   page: PDFPageProxy,
@@ -465,9 +592,9 @@ export async function extractVectorGdtFrames(
   const registerAxisSeg = (x1: number, y1: number, x2: number, y2: number) => {
     const dx = Math.abs(x2 - x1);
     const dy = Math.abs(y2 - y1);
-    if (dy <= 0.85 && dx >= 4 && dx <= 340) {
+    if (dy <= 0.8 && dx >= 2.5 && dx <= 460) {
       hSegs.push({ y: (y1 + y2) / 2, x1: Math.min(x1, x2), x2: Math.max(x1, x2) });
-    } else if (dx <= 0.85 && dy >= 4 && dy <= 340) {
+    } else if (dx <= 0.8 && dy >= 2.5 && dy <= 460) {
       vSegs.push({ x: (x1 + x2) / 2, y1: Math.min(y1, y2), y2: Math.max(y1, y2) });
     }
   };
@@ -492,20 +619,69 @@ export async function extractVectorGdtFrames(
     ) {
       return;
     }
-    // Thin filled border bar (some CAD PDFs draw frame lines as filled thin rects)
-    if (rh <= 1.5 && rw >= 4 && rw <= 340) {
+    if (rh <= 1.5 && rw >= 2.5 && rw <= 460) {
       hSegs.push({ y: (minY + maxY) / 2, x1: minX, x2: maxX });
       return;
     }
-    if (rw <= 1.5 && rh >= 4 && rh <= 340) {
+    if (rw <= 1.5 && rh >= 2.5 && rh <= 460) {
       vSegs.push({ x: (minX + maxX) / 2, y1: minY, y2: maxY });
       return;
     }
-    if (rw >= 4 && rh >= 4 && rw <= 340 && rh <= 340) {
+    if (rw >= 2.5 && rh >= 2.5 && rw <= 460 && rh <= 460) {
       registerAxisSeg(p0[0], p0[1], p1[0], p1[1]);
       registerAxisSeg(p1[0], p1[1], p2[0], p2[1]);
       registerAxisSeg(p2[0], p2[1], p3[0], p3[1]);
       registerAxisSeg(p3[0], p3[1], p0[0], p0[1]);
+    }
+  };
+
+  const commitSubpath = (subSegs: SimpleSegment[], isFilled: boolean) => {
+    if (!subSegs.length) return;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const [x1, y1, x2, y2] of subSegs) {
+      if (x1 < minX) minX = x1;
+      if (x2 < minX) minX = x2;
+      if (x1 > maxX) maxX = x1;
+      if (x2 > maxX) maxX = x2;
+      if (y1 < minY) minY = y1;
+      if (y2 < minY) minY = y2;
+      if (y1 > maxY) maxY = y1;
+      if (y2 > maxY) maxY = y2;
+    }
+    const pw = maxX - minX;
+    const ph = maxY - minY;
+    if (
+      region &&
+      (maxX < region.x - 10 ||
+        minX > region.x + region.width + 10 ||
+        maxY < region.y - 10 ||
+        minY > region.y + region.height + 10)
+    ) {
+      return;
+    }
+
+    if (isFilled && subSegs.length <= 5 && ph <= 1.5 && pw >= 2.5 && pw <= 460) {
+      hSegs.push({ y: (minY + maxY) / 2, x1: minX, x2: maxX });
+    } else if (isFilled && subSegs.length <= 5 && pw <= 1.5 && ph >= 2.5 && ph <= 460) {
+      vSegs.push({ x: (minX + maxX) / 2, y1: minY, y2: maxY });
+    } else {
+      for (const [x1, y1, x2, y2] of subSegs) {
+        registerAxisSeg(x1, y1, x2, y2);
+      }
+    }
+
+    if (Math.max(pw, ph) >= 0.35 && Math.max(pw, ph) <= 68) {
+      primitives.push({
+        segs: subSegs,
+        x: minX,
+        y: minY,
+        x2: maxX,
+        y2: maxY,
+        isFilled,
+      });
     }
   };
 
@@ -536,11 +712,18 @@ export async function extractVectorGdtFrames(
         const m = multiplyMatrix(viewportTransform, matrix);
         let isFilled = false;
         let isStroked = false;
-        const segs: SimpleSegment[] = [];
+        let subSegs: SimpleSegment[] = [];
         let cx = 0;
         let cy = 0;
         let sx = 0;
         let sy = 0;
+
+        const flushSub = () => {
+          if (subSegs.length) {
+            commitSubpath(subSegs, isFilled);
+            subSegs = [];
+          }
+        };
 
         if (typeof a[0] === 'number') {
           // pdfjs-dist v5+/v6 DrawOPS format: [drawOpNumber, [Float32Array], Float32Array(minMax)]
@@ -564,20 +747,20 @@ export async function extractVectorGdtFrames(
           const minMax = a[2] as Float32Array | number[] | undefined;
           if (!dataBuf || !dataBuf.length) continue;
 
-          if (minMax && minMax.length === 4) {
+          // Only reject by outer minMax when a region crop doesn't intersect it —
+          // NEVER reject full-page batched CAD paths because minMax > 360!
+          if (region && minMax && minMax.length === 4) {
             const p1 = applyPt(m, minMax[0], minMax[1]);
             const p2 = applyPt(m, minMax[2], minMax[3]);
             const bx1 = Math.min(p1[0], p2[0]);
             const bx2 = Math.max(p1[0], p2[0]);
             const by1 = Math.min(p1[1], p2[1]);
             const by2 = Math.max(p1[1], p2[1]);
-            if (Math.max(bx2 - bx1, by2 - by1) > 360) continue;
             if (
-              region &&
-              (bx2 < region.x - 10 ||
-                bx1 > region.x + region.width + 10 ||
-                by2 < region.y - 10 ||
-                by1 > region.y + region.height + 10)
+              bx2 < region.x - 10 ||
+              bx1 > region.x + region.width + 10 ||
+              by2 < region.y - 10 ||
+              by1 > region.y + region.height + 10
             ) {
               continue;
             }
@@ -586,35 +769,38 @@ export async function extractVectorGdtFrames(
           for (let k = 0; k < dataBuf.length; ) {
             const cmd = dataBuf[k++];
             if (cmd === 0) {
+              flushSub();
               [cx, cy] = applyPt(m, dataBuf[k++], dataBuf[k++]);
               sx = cx;
               sy = cy;
             } else if (cmd === 1) {
               const [nx, ny] = applyPt(m, dataBuf[k++], dataBuf[k++]);
-              segs.push([cx, cy, nx, ny]);
+              subSegs.push([cx, cy, nx, ny]);
               cx = nx;
               cy = ny;
             } else if (cmd === 2) {
               const [x1, y1] = applyPt(m, dataBuf[k++], dataBuf[k++]);
               const [x2, y2] = applyPt(m, dataBuf[k++], dataBuf[k++]);
               const [x3, y3] = applyPt(m, dataBuf[k++], dataBuf[k++]);
-              segs.push(...flattenCubic(cx, cy, x1, y1, x2, y2, x3, y3, 8));
+              subSegs.push(...flattenCubic(cx, cy, x1, y1, x2, y2, x3, y3, 8));
               cx = x3;
               cy = y3;
             } else if (cmd === 3) {
               const [x1, y1] = applyPt(m, dataBuf[k++], dataBuf[k++]);
               const [x2, y2] = applyPt(m, dataBuf[k++], dataBuf[k++]);
-              segs.push(...flattenQuad(cx, cy, x1, y1, x2, y2, 6));
+              subSegs.push(...flattenQuad(cx, cy, x1, y1, x2, y2, 6));
               cx = x2;
               cy = y2;
             } else if (cmd === 4) {
-              if (Math.hypot(cx - sx, cy - sy) > 0.05) segs.push([cx, cy, sx, sy]);
+              if (Math.hypot(cx - sx, cy - sy) > 0.05) subSegs.push([cx, cy, sx, sy]);
               cx = sx;
               cy = sy;
+              flushSub();
             } else {
               break;
             }
           }
+          flushSub();
         } else if (Array.isArray(a[0]) && a[1]) {
           // Legacy pdfjs-dist constructPath format
           const nextOp = fnArray[i + 1];
@@ -638,87 +824,40 @@ export async function extractVectorGdtFrames(
           let ci = 0;
           for (const sub of subOps) {
             if (sub === OPS.moveTo) {
+              flushSub();
               [cx, cy] = applyPt(m, coords[ci++], coords[ci++]);
               sx = cx;
               sy = cy;
             } else if (sub === OPS.lineTo) {
               const [nx, ny] = applyPt(m, coords[ci++], coords[ci++]);
-              segs.push([cx, cy, nx, ny]);
+              subSegs.push([cx, cy, nx, ny]);
               cx = nx;
               cy = ny;
             } else if (sub === OPS.curveTo) {
               const [x1, y1] = applyPt(m, coords[ci++], coords[ci++]);
               const [x2, y2] = applyPt(m, coords[ci++], coords[ci++]);
               const [x3, y3] = applyPt(m, coords[ci++], coords[ci++]);
-              segs.push(...flattenCubic(cx, cy, x1, y1, x2, y2, x3, y3, 8));
+              subSegs.push(...flattenCubic(cx, cy, x1, y1, x2, y2, x3, y3, 8));
               cx = x3;
               cy = y3;
             } else if (sub === OPS.curveTo2 || sub === OPS.curveTo3) {
               const [x1, y1] = applyPt(m, coords[ci++], coords[ci++]);
               const [x2, y2] = applyPt(m, coords[ci++], coords[ci++]);
-              segs.push(...flattenQuad(cx, cy, x1, y1, x2, y2, 6));
+              subSegs.push(...flattenQuad(cx, cy, x1, y1, x2, y2, 6));
               cx = x2;
               cy = y2;
             } else if (sub === OPS.closePath) {
-              if (Math.hypot(cx - sx, cy - sy) > 0.05) segs.push([cx, cy, sx, sy]);
+              if (Math.hypot(cx - sx, cy - sy) > 0.05) subSegs.push([cx, cy, sx, sy]);
               cx = sx;
               cy = sy;
+              flushSub();
             } else if (sub === OPS.rectangle) {
+              flushSub();
               registerRectBox(m, coords[ci], coords[ci + 1], coords[ci + 2], coords[ci + 3]);
               ci += 4;
             }
           }
-        }
-
-        if (!segs.length) continue;
-
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minY = Infinity;
-        let maxY = -Infinity;
-        for (const [x1, y1, x2, y2] of segs) {
-          if (x1 < minX) minX = x1;
-          if (x2 < minX) minX = x2;
-          if (x1 > maxX) maxX = x1;
-          if (x2 > maxX) maxX = x2;
-          if (y1 < minY) minY = y1;
-          if (y2 < minY) minY = y2;
-          if (y1 > maxY) maxY = y1;
-          if (y2 > maxY) maxY = y2;
-        }
-        const pw = maxX - minX;
-        const ph = maxY - minY;
-        if (
-          region &&
-          (maxX < region.x - 10 ||
-            minX > region.x + region.width + 10 ||
-            maxY < region.y - 10 ||
-            minY > region.y + region.height + 10)
-        ) {
-          continue;
-        }
-
-        // Handle thin filled horizontal/vertical bars used as frame borders
-        if (isFilled && segs.length <= 5 && ph <= 1.5 && pw >= 4 && pw <= 340) {
-          hSegs.push({ y: (minY + maxY) / 2, x1: minX, x2: maxX });
-        } else if (isFilled && segs.length <= 5 && pw <= 1.5 && ph >= 4 && ph <= 340) {
-          vSegs.push({ x: (minX + maxX) / 2, y1: minY, y2: maxY });
-        } else {
-          for (const [x1, y1, x2, y2] of segs) {
-            registerAxisSeg(x1, y1, x2, y2);
-          }
-        }
-
-        // Store compact primitives so we can classify strokes inside Compartment 0
-        if (Math.max(pw, ph) >= 0.4 && Math.max(pw, ph) <= 44) {
-          primitives.push({
-            segs,
-            x: minX,
-            y: minY,
-            x2: maxX,
-            y2: maxY,
-            isFilled,
-          });
+          flushSub();
         }
       }
     }

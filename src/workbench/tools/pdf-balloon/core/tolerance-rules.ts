@@ -216,9 +216,19 @@ const DISALLOWED_PATTERNS: RegExp[] = [
   /^\s*R[aztpmq]\s*\d/i,
   // Engineering standards / electrical / material test units
   /(?:GB\/T|ISO\s*\d|UL\s*94|ROHS|SVHC|REACH|CP65|CPK|VDC|V\s*DC|MPA|KJ\/M|MΩ|Ω|MA\b|%RH|℃|°C|\d+\s*H\b|\d+\s*S\b)/i,
-  // Section numbers like "1." or "12." followed by Chinese prose
-  /^\s*\d+\.\s*[\u4e00-\u9fa5]/,
+  // Numbered note / technical requirement prose lines: "1. 中文...", "(1) FOR THE PURPOSES..."
+  /^\s*(?:\(\s*\d{1,2}\s*\)|\d{1,2}\s*[.、)])\s*[A-Za-z\u4e00-\u9fa5]{2,}/,
 ];
+
+/**
+ * Standard engineering dimension suffixes that still represent normal linear / Ø / R dimensions
+ * (e.g. "13.25 T.S.", "13.25 t.s", "10 TYP.", "25 REF.", "R3 MAX.", "Ø8 THRU").
+ */
+export const DIMENSION_SUFFIX_REGEX =
+  /^(?:T\.?\s*S\.?|TYP\.?|REF\.?|MAX\.?|MIN\.?|BSC\.?|BASIC|THRU|THROUGH|SQ\.?|NOM\.?|S\.?\s*F\.?|T\.?\s*P\.?|C\.?\s*L\.?|EQ\.?\s*SP\.?|参考|理论|均布|对称|贯穿|通孔|通)$/i;
+
+const TRAILING_DIM_SUFFIX_RE =
+  /(?:\s*(?:\(\s*)?(?:T\.?\s*S\.?|TYP\.?|REF\.?|MAX\.?|MIN\.?|BSC\.?|BASIC|THRU|THROUGH|SQ\.?|NOM\.?|S\.?\s*F\.?|T\.?\s*P\.?|C\.?\s*L\.?|EQ\.?\s*SP\.?|参考|理论|均布|对称|贯穿|通孔|通)(?:\s*\))?)*$/i;
 
 function parseSignedNumber(token: string): number {
   const cleaned = token.replace(/\s+/g, '');
@@ -232,7 +242,13 @@ function normalizeDatumString(raw?: string): string | undefined {
     .replace(/[\u24C2\u24C1\u24C8\u24C5\u24BB\u24CA]/g, '')
     .replace(/\((?:M|L|S|P|F|U)\)/gi, '')
     .split(/[|\s,;/]+/)
-    .map((tok) => tok.trim().toUpperCase())
+    .map((tok) => {
+      const upper = tok.trim().toUpperCase();
+      // Handle CAD circled modifier letters glued to datum (e.g. SolidWorks "BⓂ" extracted as "BM")
+      const gluedMod = upper.match(/^([A-Z]\d?)[MLSPFU]$/);
+      if (gluedMod) return gluedMod[1];
+      return upper;
+    })
     .filter((tok) => /^[A-Z]\d?(?:-[A-Z]\d?)?$/.test(tok));
   if (!cleaned.length) return undefined;
   return cleaned.join('|');
@@ -422,8 +438,11 @@ export function parseDimensionText(
     work = work.replace(/^(?:M|C(?=\d)|深度?|厚度?|⌴|⌵)\s*/i, '');
   }
 
+  // Strip trailing engineering dimension suffixes (e.g. "13.25 T.S.", "13.25±0.1 T.S.", "10 TYP.", "25 REF.")
+  const workNoSuffix = work.replace(TRAILING_DIM_SUFFIX_RE, '').trim();
+
   // 4. Explicit symmetric tolerance: nominal ± tol (trailing Chinese craft notes allowed & stripped)
-  const symMatch = work.match(
+  const symMatch = workNoSuffix.match(
     /^(\d+(?:\.\d+)?)\s*(?:mm|°)?\s*±\s*(\d+(?:\.\d+)?)(?:\s*(?:mm|°))?(?:\s*[\u4e00-\u9fa5/（）()A-Za-z0-9、，,;；.-]*)?$/,
   );
   if (symMatch) {
@@ -448,7 +467,7 @@ export function parseDimensionText(
   }
 
   // 5. Explicit asymmetric / unilateral tolerance: nominal +a / -b (at least one explicit + or - sign)
-  const asymMatch = work.match(
+  const asymMatch = workNoSuffix.match(
     /^(\d+(?:\.\d+)?)\s*(?:mm|°)?\s*([+-]\s*\d+(?:\.\d+)?|0(?:\.0+)?)\s*(?:[/,\s]+)\s*([+-]\s*\d+(?:\.\d+)?|0(?:\.0+)?)(?:\s*(?:mm|°))?(?:\s*[\u4e00-\u9fa5/（）()A-Za-z0-9、，,;；.-]*)?$/,
   );
   if (asymMatch && (/[+-]/.test(asymMatch[2]) || /[+-]/.test(asymMatch[3]))) {
@@ -478,9 +497,8 @@ export function parseDimensionText(
   }
 
   // 6. Plain unindicated dimension: extract nominal & look up active tolerance standard
-  const plainMatch = work.match(
-    /^(\d+(?:\.\d+)?)\s*(?:mm|°)?(?:\s*(?:MAX|MIN|TYP|THRU|贯穿|通孔))?$/i,
-  );
+  // Supports common engineering suffixes like "13.25 T.S.", "13.25 t.s", "10 TYP.", "25 REF.", "Ø8 THRU"
+  const plainMatch = workNoSuffix.match(/^(\d+(?:\.\d+)?)\s*(?:mm|°)?$/i);
   if (plainMatch) {
     const nominal = roundMetric(Number(plainMatch[1]));
     if (!Number.isFinite(nominal) || nominal <= 0 || nominal > 100000) return null;

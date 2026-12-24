@@ -1934,7 +1934,166 @@ async function main() {
   assert.equal(richRead.markers?.[1].dimension?.featureSymbol, "Ø");
   assert.equal(richRead.markers?.[2].dimension?.featureSymbol, "R");
 
-  console.log("✅ PDF Balloon Phase 1, Phase 2 & GD&T 14-Symbol / Ø / R Recognition (vector PDF.js 6.5.438, raster GD&T frames, SHX Ø detection, tolerance rules & CMM Excel export) passed");
+  // 9p. Regression tests for SolidWorks drawings:
+  // (1) Compact 9pt Position frame | ⌖ | Ø 0.00 | A | drawn in ONE batched PDF path with vector Ø & inset crosshair
+  // (2) "13.25 T.S." / "13.25 t.s" / "13.25±0.1 T.S." / "Ø13.25 T.S." classified as normal dimensions
+  // (3) Two-column English NOTES: / NOTES CONT.: technical requirements (incl. (1)..(17) & 4 inline GD&T frames) excluded!
+  for (const [tsText, expNom, expKind, expFeat] of [
+    ["13.25 T.S.", 13.25, "standard", undefined],
+    ["13.25 t.s", 13.25, "standard", undefined],
+    ["13.25 t.s.", 13.25, "standard", undefined],
+    ["13.25 TS", 13.25, "standard", undefined],
+    ["13.25 ± 0.1 T.S.", 13.25, "explicit", undefined],
+    ["Ø13.25 T.S.", 13.25, "standard", "Ø"],
+    ["R5.5 T.S.", 5.5, "standard", "R"],
+    ["24.5 TYP.", 24.5, "standard", undefined],
+    ["18.0 REF.", 18, "standard", undefined],
+  ] as const) {
+    const r = parseDimensionText(tsText, newStd);
+    assert.ok(r, `Failed to parse engineering-suffix normal dimension: ${tsText}`);
+    assert.equal(r.dimension.sourceKind, expKind, `${tsText} must be normal (${expKind}), not gdt`);
+    assert.equal(r.dimension.nominal, expNom, `Wrong nominal for ${tsText}`);
+    assert.equal(r.dimension.featureSymbol, expFeat, `Wrong featureSymbol for ${tsText}`);
+  }
+  assert.equal(parseDimensionText("(1) FOR THE PURPOSES OF GEOMETRIC TOLERANCING", newStd), null);
+  assert.equal(parseDimensionText("12. PART MUST BE PACKED", newStd), null);
+
+  // Real PDF-lib -> PDF.js 6.5.438 test mimicking SolidWorks batched PDF output (Images 1, 2 & 3!)
+  const { pushGraphicsState, popGraphicsState, moveTo, lineTo, stroke, setStrokingColor } = await import("pdf-lib");
+  const swPdf = await PDFDocument.create();
+  const swPage = swPdf.addPage([1190, 842]);
+  const swFont = await swPdf.embedFont(StandardFonts.Helvetica);
+  const swH = 842;
+  const pdfY = (vy: number) => swH - vy;
+
+  // Build ONE GIANT batched PDF path spanning the entire page (> 800pt wide, testing batched subpath splitting!)
+  // containing:
+  //  - A page border line across 40..1150
+  //  - Image 1: Compact 9.5pt-tall Position frame | ⌖ | Ø 0.00 | A | at (400, 120) with vector ⌖ (1pt inset!) & vector Ø
+  //  - Image 3: Inline GD&T frames inside NOTES: (6) [⌓ | 1.0 | A | B | C] & (8) [⌖ | Ø 1.0 | A | B | C]
+  const batchedOps = [pushGraphicsState(), setStrokingColor(rgb(0, 0, 0))];
+  const addBatchedSeg = (ax: number, ay: number, bx: number, by: number) => {
+    batchedOps.push(moveTo(ax, pdfY(ay)), lineTo(bx, pdfY(by)));
+  };
+  // Giant page border spanning 1110pt so outer constructPath minMax > 360!
+  addBatchedSeg(40, 30, 1150, 30);
+  addBatchedSeg(40, 810, 1150, 810);
+
+  // Helper to append a compact GD&T frame with vector symbol + optional vector Ø in Compartment 1
+  const addCompactGdtFrame = (
+    fx: number,
+    fy: number,
+    fh: number,
+    w0: number,
+    w1: number,
+    datums: string[],
+    sym: GdtSymbolChar,
+    valText: string,
+    withVecDiam: boolean,
+  ) => {
+    const dw = fh * 0.95;
+    const totalW = w0 + w1 + datums.length * dw;
+    addBatchedSeg(fx, fy, fx + totalW, fy);
+    addBatchedSeg(fx, fy + fh, fx + totalW, fy + fh);
+    addBatchedSeg(fx, fy, fx, fy + fh);
+    addBatchedSeg(fx + w0, fy, fx + w0, fy + fh);
+    addBatchedSeg(fx + w0 + w1, fy, fx + w0 + w1, fy + fh);
+    for (let di = 1; di <= datums.length; di++) {
+      addBatchedSeg(fx + w0 + w1 + di * dw, fy, fx + w0 + w1 + di * dw, fy + fh);
+    }
+    // Draw symbol inside comp0 (scaled to fh - 2, so crosshair is only 1.0pt inset from top & bottom!)
+    const pad = 1.0;
+    const scaleS = (fh - pad * 2) / 10.4;
+    for (const [sx1, sy1, sx2, sy2] of primaryStrokeBySym.get(sym)!) {
+      addBatchedSeg(
+        fx + pad + (sx1 - 1.8) * scaleS,
+        fy + pad + (sy1 - 1.8) * scaleS,
+        fx + pad + (sx2 - 1.8) * scaleS,
+        fy + pad + (sy2 - 1.8) * scaleS,
+      );
+    }
+    if (withVecDiam) {
+      // Draw vector Ø (circle + diagonal slash) in left side of Compartment 1
+      const dCx = fx + w0 + fh * 0.45;
+      const dCy = fy + fh * 0.5;
+      const dR = fh * 0.25;
+      for (const [cx1, cy1, cx2, cy2] of makeCircle(dCx, dCy, dR, 20)) {
+        addBatchedSeg(cx1, cy1, cx2, cy2);
+      }
+      addBatchedSeg(dCx - dR * 0.78, dCy + dR * 1.35, dCx + dR * 0.78, dCy - dR * 1.35);
+    }
+    swPage.drawText(valText, {
+      x: fx + w0 + (withVecDiam ? fh * 0.85 : 3),
+      y: pdfY(fy + fh - 2.2),
+      size: fh * 0.65,
+      font: swFont,
+    });
+    datums.forEach((d, idx) => {
+      swPage.drawText(d, {
+        x: fx + w0 + w1 + idx * dw + 2.5,
+        y: pdfY(fy + fh - 2.2),
+        size: fh * 0.65,
+        font: swFont,
+      });
+    });
+  };
+
+  // Image 1: Compact 9.5pt Position frame | ⌖ | Ø 0.00 | A | in main drawing area!
+  addCompactGdtFrame(400, 120, 9.5, 9.5, 28, ["A"], "⌖", "0.00", true);
+  // Image 2: "13.25 T.S." split into "13.25" + "T.S." spans in main drawing area!
+  swPage.drawText("13.25", { x: 400, y: pdfY(200), size: 9, font: swFont });
+  swPage.drawText("T.S.", { x: 426, y: pdfY(200), size: 9, font: swFont });
+
+  // Image 3: Two-column English NOTES: + NOTES CONT.: at bottom of drawing
+  swPage.drawText("NOTES:", { x: 50, y: pdfY(600), size: 8, font: swFont });
+  swPage.drawText("(1)", { x: 50, y: pdfY(612), size: 8, font: swFont });
+  swPage.drawText("FOR THE PURPOSES OF GEOMETRIC TOLERANCING, ALL DIMENSIONAL", { x: 63, y: pdfY(612), size: 8, font: swFont });
+  swPage.drawText("(2)", { x: 50, y: pdfY(624), size: 8, font: swFont });
+  swPage.drawText("3D CAD MODEL CONSIDERED AS MASTER SOURCE FOR PRODUCT DEFINITION,", { x: 63, y: pdfY(624), size: 8, font: swFont });
+  swPage.drawText("(6)", { x: 50, y: pdfY(638), size: 8, font: swFont });
+  swPage.drawText("UNLESS OTHERWISE SPECIFIED ALL SURFACE TOLERANCE:", { x: 63, y: pdfY(638), size: 8, font: swFont });
+  addCompactGdtFrame(295, 630, 10, 10, 22, ["A", "B", "C"], "⌓", "1.0", false);
+  swPage.drawText("(8)", { x: 50, y: pdfY(654), size: 8, font: swFont });
+  swPage.drawText("UNLESS OTHERWISE SPECIFIED ALL CIRCULAR AND CYLINDRICAL FEATURES OF", { x: 63, y: pdfY(654), size: 8, font: swFont });
+  swPage.drawText("SIZE:", { x: 63, y: pdfY(666), size: 8, font: swFont });
+  addCompactGdtFrame(92, 658, 10, 10, 28, ["A", "B", "C"], "⌖", "1.0", true);
+
+  swPage.drawText("NOTES CONT.:", { x: 460, y: pdfY(600), size: 8, font: swFont });
+  swPage.drawText("(10)", { x: 460, y: pdfY(612), size: 8, font: swFont });
+  swPage.drawText("DEVIATIONS FROM ACCEPTABLE PART TOLERANCES SHALL BE APPROVED BY", { x: 478, y: pdfY(612), size: 8, font: swFont });
+  swPage.drawText("(12)", { x: 460, y: pdfY(624), size: 8, font: swFont });
+  swPage.drawText("PART MUST BE PACKED IN A MANNER WHICH PREVENTS DISTORTION DURING", { x: 478, y: pdfY(624), size: 8, font: swFont });
+  swPage.drawText("(15)", { x: 460, y: pdfY(636), size: 8, font: swFont });
+  swPage.drawText("CURRENT CARRYING METAL MUST HAVE BARE SURFACE FINISH, NO ADDITIONAL", { x: 478, y: pdfY(636), size: 8, font: swFont });
+
+  batchedOps.push(stroke(), popGraphicsState());
+  swPage.pushOperators(...batchedOps);
+
+  const swPdfBytes = await swPdf.save();
+  const swTask = pdfjs.getDocument({ data: swPdfBytes, useSystemFonts: false, disableFontFace: true });
+  const swLoaded = await swTask.promise;
+  const swLoadedPage = await swLoaded.getPage(1);
+  const swAnalysis = await analyzePdfPageVector(swLoadedPage, 1, newStd);
+  await swTask.destroy();
+
+  const swAuto = swAnalysis.autoCandidates;
+  assert.equal(
+    swAuto.length,
+    2,
+    `Expected ONLY the 2 main drawing dimensions (⌖ Ø0.00 A & 13.25 T.S.) with ALL NOTES items excluded, got ${swAuto.length}: ${swAuto.map((c) => c.rawText).join(" | ")}`,
+  );
+  const pos000 = swAuto.find((c) => c.dimension.sourceKind === "gdt");
+  assert.ok(pos000, "Compact 9.5pt batched-path Position frame | ⌖ | Ø 0.00 | A | must be recognized");
+  assert.equal(pos000.dimension.gdtSymbol, "⌖", "Must classify as Position (⌖)");
+  assert.equal(pos000.dimension.gdtDiameterZone, true, "Must detect vector-drawn Ø inside Compartment 1");
+  assert.equal(pos000.dimension.nominal, 0, "Position nominal must be 0");
+  assert.equal(pos000.dimension.gdtDatum, "A", "Position datum must be A");
+
+  const ts1325 = swAuto.find((c) => c.dimension.nominal === 13.25);
+  assert.ok(ts1325, "13.25 T.S. must be recognized as normal dimension");
+  assert.equal(ts1325.dimension.sourceKind, "standard", "13.25 T.S. must classify as normal standard dimension");
+
+  console.log("✅ PDF Balloon Phase 1, Phase 2 & GD&T 14-Symbol / Ø / R / T.S. / NOTES Recognition (vector PDF.js 6.5.438, batched paths, raster GD&T frames, SHX Ø detection, tolerance rules & CMM Excel export) passed");
 }
 
 main().catch((err) => {

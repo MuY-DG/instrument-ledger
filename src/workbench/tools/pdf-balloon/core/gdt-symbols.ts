@@ -304,7 +304,7 @@ export function canonicalizeGdtSymbol(
 
 export function isGdtFontName(fontName?: string, fontFamily?: string): boolean {
   const combined = `${fontName ?? ''} ${fontFamily ?? ''}`;
-  return /(?:amgdt|aigdt|swgdt|bgdt|nxgdt|proegdt|y14\.?5|\bgdt\b|gdt[_-]|[_-]gdt|solidworks\s*gdt|iso\s*gdt)/i.test(
+  return /(?:amgdt|aigdt|swgdt|swgtol|swsym|bgdt|nxgdt|proegdt|y14\.?5|\bgdt\b|\bgtol\b|gdt[_-]|[_-]gdt|solidworks\s*(?:gdt|sym)|iso\s*gdt)/i.test(
     combined,
   );
 }

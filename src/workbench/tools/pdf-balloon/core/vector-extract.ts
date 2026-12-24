@@ -11,6 +11,7 @@ import {
   type GdtSymbolChar,
 } from './gdt-symbols';
 import {
+  DIMENSION_SUFFIX_REGEX,
   normalizeAsciiDigits,
   parseDimensionText,
 } from './tolerance-rules';
@@ -363,8 +364,8 @@ export function buildVectorDimensionCandidates(
     else legacyFrames.push(f);
   }
 
-  // 1. Identify non-dimension zones (title block, revision history, technical notes) for Auto-Balloon filtering
-  const exclusionZones = detectNonDimensionZones(spans, pageWidth, pageHeight);
+  // 1. Identify non-dimension zones (title block, revision history, Chinese/English NOTES & technical notes)
+  const exclusionZones = detectNonDimensionZones(spans, pageWidth, pageHeight, structuredFrames);
 
   // 2. Group collinear inline spans along the same baseline (e.g. "[3]" + "1190.1±1.5", "▽" + "426.50")
   const used = new Set<number>();
@@ -436,16 +437,35 @@ export function buildVectorDimensionCandidates(
       continue;
     }
 
-    const comp1Text = comp1Indices
+    let comp1Text = comp1Indices
       .map((i) => spans[i].str.trim())
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
 
+    // Handle SolidWorks/CAD symbol-font or PUA prefix char before numeric tolerance inside Compartment 1
+    // (e.g. "\uF06E 0.00" or "n 0.00" when Ø uses a custom embedded symbol font)
+    let inferredDiamZone = Boolean(frame.detectedDiameterZone);
+    const leadSymMatch = comp1Text.match(/^([^\d\s.+-])\s*(\d+(?:\.\d+)?.*)$/);
+    if (leadSymMatch) {
+      const leadCh = leadSymMatch[1];
+      if (leadCh === 'Ø' || leadCh === '∅' || leadCh === '⌀' || leadCh === 'Φ' || leadCh === 'φ') {
+        inferredDiamZone = true;
+      } else if (leadCh === 'n' || leadCh === 'ø' || leadCh.charCodeAt(0) >= 0xe000 || inferredDiamZone) {
+        // CAD GDT font 'n' (Ø), PUA symbol, or stroke-verified Ø -> strip raw glyph and mark Ø zone
+        inferredDiamZone = true;
+        comp1Text = leadSymMatch[2].trim();
+      }
+    }
+    // Handle CAD circled material condition modifiers (e.g. SolidWorks Ⓜ drawn as circle + 'M' text)
+    // inside Compartment 1 so trailing 'M'/'L'/'S'/'P' is kept as a modifier, never a datum!
+    comp1Text = comp1Text.replace(/(\d)\s+([MLSPFU])$/i, '$1 ($2)');
+
     datumCompIndices.sort((a, b) => a.compIdx - b.compIdx);
     const datumTokens: string[] = [];
     for (const bucket of datumCompIndices) {
       sortByReading(bucket.spanIndices);
+      // Join spans inside a datum compartment (e.g. 'B' + 'M' for BⓂ -> 'BM' -> normalized to 'B')
       const dt = bucket.spanIndices
         .map((i) => spans[i].str.trim())
         .join('')
@@ -454,13 +474,15 @@ export function buildVectorDimensionCandidates(
     }
 
     const sym: GdtSymbolChar = resolvedSymbol ?? '⏥';
+    const zonePrefix = inferredDiamZone && !/^(?:S?Ø|∅|⌀|Φ|φ)/i.test(comp1Text) ? 'Ø' : '';
     const rawCombined = datumTokens.length
-      ? `${sym} ${comp1Text} ${datumTokens.join(' ')}`
-      : `${sym} ${comp1Text}`;
+      ? `${sym} ${zonePrefix}${comp1Text} ${datumTokens.join(' ')}`
+      : `${sym} ${zonePrefix}${comp1Text}`;
 
     const parsedGdt = parseDimensionText(rawCombined, standard, {
       forceGdt: true,
       gdtSymbol: sym,
+      gdtDiameterZone: inferredDiamZone,
       gdtDatum: datumTokens.length ? datumTokens.join('|') : undefined,
       gdtBlank: options.gdtBlank,
     });
@@ -530,17 +552,20 @@ export function buildVectorDimensionCandidates(
       const gap = nu - tailU;
       const prevTrim = group[group.length - 1].str.trim();
       const prevNorm = normalizeAsciiDigits(prevTrim);
+      const nextTrim = next.str.trim();
       const prevIsPrefixSym =
         /^(?:S?Ø|SR|R|直径|半径)$/.test(prevNorm) ||
         Boolean(canonicalizeGdtSymbol(prevNorm, { allowLooseAliases: false }));
-      const maxGap = prevIsPrefixSym ? maxH * 1.45 : maxH * 0.95;
+      const nextIsDimSuffix = DIMENSION_SUFFIX_REGEX.test(nextTrim);
+      const maxGap = prevIsPrefixSym ? maxH * 1.45 : nextIsDimSuffix ? maxH * 1.35 : maxH * 0.95;
       const maxDv = prevIsPrefixSym ? maxH * 0.45 : maxH * 0.35;
       if (dv <= maxDv && gap >= -maxH * 0.35 && gap <= maxGap) {
         // Avoid merging two completely separate plain dimensions that happen to sit side-by-side
         const combinedPreview = `${group.map((g) => g.str).join('')}${gap > maxH * 0.25 ? ' ' : ''}${next.str}`;
-        const nextTrim = next.str.trim();
         // A leading "[N]" is always a prefix of a new dimension (or balloon), never a suffix
         if (nextTrim.startsWith('[')) continue;
+        // Never inline-merge a parenthesized note list number "(1)" into a prose sentence (handled by prose guard)
+        if (/^\(\s*\d{1,2}\s*\)$/.test(prevNorm) && /^[A-Za-z\u4e00-\u9fa5]{2,}/.test(nextTrim)) continue;
         const prevIsPlainNum = /^\d+(?:\.\d+)?$/.test(prevNorm);
         const nextIsPlainNum = /^\d+(?:\.\d+)?$/.test(normalizeAsciiDigits(nextTrim));
         if (prevIsPlainNum && nextIsPlainNum && gap > maxH * 0.22) continue;
@@ -707,6 +732,17 @@ export function buildVectorDimensionCandidates(
       gdtBlank: options.gdtBlank,
     });
     if (!parsed) continue;
+
+    // Reject parenthesized note-list bullets like "(1)", "(2)", ..., "(15)" standing immediately
+    // before English or Chinese technical note prose on the same baseline!
+    if (
+      parsed.dimension.sourceKind === 'standard' &&
+      !parsed.dimension.featureSymbol &&
+      /^\(\s*\d{1,2}\s*\)$/.test(normalizeAsciiDigits(cluster.text.trim())) &&
+      isInlineNoteListBullet(cluster, spans)
+    ) {
+      continue;
+    }
 
     // Compute highlightBbox excluding leading [N] / ▽ prefix and trailing Chinese notes (Image 4 style!)
     const highlightBbox = computeClippedHighlightRect(
@@ -940,10 +976,48 @@ function computeClippedHighlightRect(
   return isVert ? expandRectXY(base, 0.5, 1.5) : expandRectXY(base, 1.5, 0.5);
 }
 
+function isNoteProseText(str: string): boolean {
+  const t = str.trim();
+  if (!t) return false;
+  if (/[\u4e00-\u9fa5]{5,}/.test(t)) return true;
+  // English engineering note sentence / clause (at least 3 words / >=12 letters, or numbered note text)
+  const words = t.match(/[A-Za-z]{2,}/g);
+  if (words && words.length >= 3 && t.replace(/[^A-Za-z]/g, '').length >= 10) return true;
+  if (/^(?:\(\s*\d{1,2}\s*\)|\d{1,2}\s*[.)])\s*[A-Za-z]{2,}/.test(t)) return true;
+  if (/^(?:MATERIAL|SURFACE|FINISH|TOLERANCE|UNLESS\s+OTHERWISE|REFER\s+TO|ACCEPTABLE|PRODUCER|SHIPMENT|DEVIATIONS)\b/i.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether a standalone parenthesized integer like "(1)", "(6)", "(15)" sits directly
+ * to the left of an English or Chinese prose line on the same baseline (note list bullet).
+ */
+function isInlineNoteListBullet(cluster: TextCluster, spans: VectorTextSpan[]): boolean {
+  if (cluster.orientation !== 0) return false;
+  const b = cluster.fullBbox;
+  const cy = b.y + b.height / 2;
+  const rightEdge = b.x + b.width;
+  const maxGap = Math.max(18, cluster.fontHeight * 3.2);
+  const maxDy = Math.max(3.5, cluster.fontHeight * 0.6);
+
+  return spans.some((s) => {
+    if (s.orientation !== 0) return false;
+    const scy = s.bbox.y + s.bbox.height / 2;
+    if (Math.abs(scy - cy) > maxDy) return false;
+    const gap = s.bbox.x - rightEdge;
+    if (gap < -2 || gap > maxGap) return false;
+    const st = s.str.trim();
+    return /^[A-Za-z]{2,}|^3D\b|^2D\b|^[\u4e00-\u9fa5]{2,}/.test(st);
+  });
+}
+
 function detectNonDimensionZones(
   spans: VectorTextSpan[],
   pageWidth: number,
   pageHeight: number,
+  structuredFrames: readonly VectorGdtFrame[] = [],
 ): Rect[] {
   const zones: Rect[] = [];
 
@@ -1007,29 +1081,114 @@ function detectNonDimensionZones(
     });
   }
 
-  // 3. Multi-line technical / test requirement prose paragraphs (tightly bounded horizontally to prose width)
-  const noteAnchors = spans.filter(
-    (s) =>
-      /技术要求|测试要求/.test(s.str) ||
-      (s.bbox.x < pageWidth * 0.25 &&
-        s.bbox.y > pageHeight * 0.45 &&
-        s.bbox.y < pageHeight * 0.88 &&
-        /^(?:要求[：:]?|测试[：:]?|术)$/.test(s.str.trim())),
-  );
-  for (const anchor of noteAnchors) {
-    const colLeft = Math.max(0, anchor.bbox.x - 18);
-    const colMaxRight = Math.min(pageWidth, anchor.bbox.x + pageWidth * 0.36);
-    const prose = spans.filter(
-      (s) =>
-        s.bbox.x >= colLeft &&
-        s.bbox.x <= colMaxRight &&
-        s.bbox.y >= anchor.bbox.y - 8 &&
-        /[\u4e00-\u9fa5]{5,}/.test(s.str),
-    );
-    if (prose.length >= 3) {
-      zones.push(expandRect(unionRects([anchor.bbox, ...prose.map((p) => p.bbox)]), 6));
-      continue;
+  // 3. Multi-line Chinese & English technical / general note blocks
+  // Supports "技术要求", "测试要求", "NOTES:", "NOTES CONT.:", "GENERAL NOTES:", "SPECIFICATIONS:", etc.
+  const noteAnchors = spans.filter((s) => {
+    const t = s.str.trim();
+    if (t.length > 42) return false;
+    if (/技术要求|测试要求|技术条件/.test(t)) return true;
+    if (
+      /^(?:GENERAL\s+|DRAWING\s+|ENGINEERING\s+|DESIGN\s+|SPECIFICATION\s+)?NOTES?(?:\s*\(?\s*CONT\.?(?:INUED)?\s*\)?)?\s*[:：]?$/i.test(
+        t,
+      )
+    ) {
+      return true;
     }
+    if (/^(?:TECHNICAL\s+REQUIREMENTS?|SPECIFICATIONS?)\s*[:：]?$/i.test(t)) return true;
+    if (
+      s.bbox.x < pageWidth * 0.25 &&
+      s.bbox.y > pageHeight * 0.45 &&
+      s.bbox.y < pageHeight * 0.88 &&
+      /^(?:要求[：:]?|测试[：:]?|术)$/.test(t)
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  // Sort anchors left-to-right so multi-column notes ("NOTES:" + "NOTES CONT.:") don't overlap horizontally
+  const sortedAnchors = [...noteAnchors].sort((a, b) => a.bbox.x - b.bbox.x || a.bbox.y - b.bbox.y);
+
+  for (let ai = 0; ai < sortedAnchors.length; ai++) {
+    const anchor = sortedAnchors[ai];
+    const colLeft = Math.max(0, anchor.bbox.x - 20);
+    // Stop column right edge before any sibling note column starting to the right at a similar y-band
+    const nextColAnchor = sortedAnchors.find(
+      (other) =>
+        other !== anchor &&
+        other.bbox.x > anchor.bbox.x + 80 &&
+        Math.abs(other.bbox.y - anchor.bbox.y) < pageHeight * 0.25,
+    );
+    const colMaxRight = nextColAnchor
+      ? Math.max(anchor.bbox.x + 60, nextColAnchor.bbox.x - 8)
+      : Math.min(pageWidth, anchor.bbox.x + pageWidth * 0.46);
+
+    const proseCandidates = spans
+      .filter(
+        (s) =>
+          s.orientation === 0 &&
+          s.bbox.x >= colLeft &&
+          s.bbox.x <= colMaxRight &&
+          s.bbox.y >= anchor.bbox.y - 6 &&
+          isNoteProseText(s.str),
+      )
+      .sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
+
+    if (proseCandidates.length >= 2) {
+      // Follow consecutive note lines downward, stopping cleanly if a large vertical gap separates another view
+      const avgH =
+        proseCandidates.reduce((acc, s) => acc + s.bbox.height, 0) / proseCandidates.length;
+      const maxRowGap = Math.max(26, avgH * 4.0);
+      const contiguous: VectorTextSpan[] = [];
+      let prevBottom = anchor.bbox.y + anchor.bbox.height;
+      for (const s of proseCandidates) {
+        if (s.bbox.y - prevBottom > maxRowGap) break;
+        contiguous.push(s);
+        if (s.bbox.y + s.bbox.height > prevBottom) {
+          prevBottom = s.bbox.y + s.bbox.height;
+        }
+      }
+
+      if (contiguous.length >= 2) {
+        const rectsToCover: Rect[] = [anchor.bbox, ...contiguous.map((p) => p.bbox)];
+
+        // Also cover any inline GD&T frames or list bullets sitting on the exact same rows as the note prose
+        // (e.g. "(6) UNLESS OTHERWISE SPECIFIED ALL SURFACE TOLERANCE: [⌓ | 1.0 | A | BⓂ | CⓂ]")
+        const blockTop = Math.min(...rectsToCover.map((r) => r.y)) - 4;
+        const blockBottom = Math.max(...rectsToCover.map((r) => r.y + r.height)) + 4;
+        const blockMaxRight = Math.max(...rectsToCover.map((r) => r.x + r.width));
+
+        for (const frame of structuredFrames) {
+          const fcy = frame.bbox.y + frame.bbox.height / 2;
+          if (fcy < blockTop - 6 || fcy > blockBottom + maxRowGap * 0.65) continue;
+          if (frame.bbox.x < colLeft - 6 || frame.bbox.x > Math.min(colMaxRight + 90, blockMaxRight + 140)) {
+            continue;
+          }
+          // Verify a prose line in this note block sits on the same (or immediately preceding wrapped) row
+          const sharesProseRow = contiguous.some((p) => {
+            const pcy = p.bbox.y + p.bbox.height / 2;
+            const vertDist = Math.abs(pcy - fcy);
+            const sameRow = vertDist <= Math.max(12, Math.max(p.bbox.height, frame.bbox.height) * 1.25);
+            const wrappedBelow =
+              fcy >= pcy &&
+              fcy - pcy <= Math.max(20, Math.max(p.bbox.height, frame.bbox.height) * 2.2) &&
+              frame.bbox.x <= p.bbox.x + p.bbox.width + 60;
+            return (
+              (sameRow || wrappedBelow) &&
+              frame.bbox.x >= p.bbox.x - 10 &&
+              frame.bbox.x <= p.bbox.x + p.bbox.width + 130
+            );
+          });
+          if (sharesProseRow) {
+            rectsToCover.push(frame.bbox);
+          }
+        }
+
+        zones.push(expandRect(unionRects(rectsToCover), 6));
+        continue;
+      }
+    }
+
     // Fragmented SHX / OCR prose fallback (e.g. mixed SHX strokes + TrueType fallback glyphs split across short spans)
     if (anchor.bbox.x < pageWidth * 0.25 && anchor.bbox.y > pageHeight * 0.45) {
       const fragProse = spans.filter(
@@ -1049,6 +1208,27 @@ function detectNonDimensionZones(
         });
       }
     }
+  }
+
+  // 4. Fallback for unheaded English/Chinese general tolerance note lines containing
+  // "UNLESS OTHERWISE SPECIFIED" + inline GD&T frames (even if "NOTES:" header was cropped/missing)
+  const uosSpans = spans.filter(
+    (s) => s.orientation === 0 && /UNLESS\s+OTHERWISE\s+SPECIFIED/i.test(s.str),
+  );
+  for (const uos of uosSpans) {
+    const rects: Rect[] = [uos.bbox];
+    const ucy = uos.bbox.y + uos.bbox.height / 2;
+    for (const frame of structuredFrames) {
+      const fcy = frame.bbox.y + frame.bbox.height / 2;
+      if (
+        Math.abs(fcy - ucy) <= Math.max(14, frame.bbox.height * 1.6) &&
+        frame.bbox.x >= uos.bbox.x - 10 &&
+        frame.bbox.x <= uos.bbox.x + uos.bbox.width + 140
+      ) {
+        rects.push(frame.bbox);
+      }
+    }
+    zones.push(expandRect(unionRects(rects), 5));
   }
 
   return zones;
