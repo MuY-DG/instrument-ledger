@@ -1561,6 +1561,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
 
         const pageInfo = current.pages[pageNumber - 1];
         const startNum = nextNumberRef.current;
+        const pageAnalysis = await ensurePageVectorAnalysis(current, pageNumber).catch(() => null);
         const placed = buildAutoBalloonMarkers(
           freshCandidates,
           pageInfo.width,
@@ -1569,6 +1570,11 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           startNum,
           existingOnPage,
           createId,
+          {
+            reserveTagSpace: preferences.showDimensionLabels,
+            textObstacles: pageAnalysis?.nonDimensionTextBoxes,
+            inkGrid: pageAnalysis?.inkGrid,
+          },
         );
 
         if (!placed.length) {
@@ -1624,9 +1630,11 @@ export const FolioWorkbench = memo(function FolioWorkbench({
       preferences.gdtBlankMode,
       commit,
       defaults,
+      ensurePageVectorAnalysis,
       focusMarkerCentered,
       history.current,
       notify,
+      preferences.showDimensionLabels,
       setPreferences,
     ],
   );
@@ -1794,6 +1802,11 @@ export const FolioWorkbench = memo(function FolioWorkbench({
             runningNumber,
             [],
             createId,
+            {
+              reserveTagSpace: preferences.showDimensionLabels,
+              textObstacles: analysis.nonDimensionTextBoxes,
+              inkGrid: analysis.inkGrid,
+            },
           );
           gdtCount += placed.filter((m) => m.dimension?.sourceKind === 'gdt').length;
           diamCount += placed.filter(
@@ -1874,6 +1887,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
       preferences.revealAnimationEnabled,
       preferences.revealAnimationSpeed,
       preferences.revealFollowCamera,
+      preferences.showDimensionLabels,
       recognizing,
       setPreferences,
       startRevealAnimation,

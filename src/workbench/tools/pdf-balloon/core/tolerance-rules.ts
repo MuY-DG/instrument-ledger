@@ -225,13 +225,13 @@ const DISALLOWED_PATTERNS: RegExp[] = [
  * (e.g. "13.25 T.S.", "13.25 t.s", "10 TYP.", "25 REF.", "R3 MAX.", "Ø8 THRU").
  */
 export const DIMENSION_SUFFIX_REGEX =
-  /^(?:T\.?\s*S\.?|TYP\.?|REF\.?|MAX\.?|MIN\.?|BSC\.?|BASIC|THRU|THROUGH|SQ\.?|NOM\.?|S\.?\s*F\.?|T\.?\s*P\.?|C\.?\s*L\.?|EQ\.?\s*SP\.?|参考|理论|均布|对称|贯穿|通孔|通)$/i;
+  /^(?:T\.?\s*S\.?|TYP\.?|REF\.?|MAX\.?|MIN\.?|BSC\.?|BASIC|THRU|THROUGH|SLOT|CBORE|CSK|DEEP|SQ\.?|NOM\.?|S\.?\s*F\.?|T\.?\s*P\.?|C\.?\s*L\.?|EQ\.?\s*SP\.?|参考|理论|均布|对称|贯穿|通孔|通)$/i;
 
 const TRAILING_DIM_SUFFIX_RE =
-  /(?:\s*(?:\(\s*)?(?:T\.?\s*S\.?|TYP\.?|REF\.?|MAX\.?|MIN\.?|BSC\.?|BASIC|THRU|THROUGH|SQ\.?|NOM\.?|S\.?\s*F\.?|T\.?\s*P\.?|C\.?\s*L\.?|EQ\.?\s*SP\.?|参考|理论|均布|对称|贯穿|通孔|通)(?:\s*\))?)*$/i;
+  /(?:\s*(?:\(\s*)?(?:T\.?\s*S\.?|TYP\.?|REF\.?|MAX\.?|MIN\.?|BSC\.?|BASIC|THRU|THROUGH|SLOT|CBORE|CSK|DEEP|SQ\.?|NOM\.?|S\.?\s*F\.?|T\.?\s*P\.?|C\.?\s*L\.?|EQ\.?\s*SP\.?|参考|理论|均布|对称|贯穿|通孔|通)(?:\s*\))?)*$/i;
 
 function parseSignedNumber(token: string): number {
-  const cleaned = token.replace(/\s+/g, '');
+  const cleaned = token.replace(/°/g, '').replace(/\s+/g, '');
   const v = Number(cleaned);
   return Object.is(v, -0) ? 0 : v;
 }
@@ -467,8 +467,9 @@ export function parseDimensionText(
   }
 
   // 5. Explicit asymmetric / unilateral tolerance: nominal +a / -b (at least one explicit + or - sign)
+  // Supports degree-suffixed angular tolerances ("89° +1.0° -.0°", "90° +1° -0°") and leading-dot decimals ("-.0", "+.5")
   const asymMatch = workNoSuffix.match(
-    /^(\d+(?:\.\d+)?)\s*(?:mm|°)?\s*([+-]\s*\d+(?:\.\d+)?|0(?:\.0+)?)\s*(?:[/,\s]+)\s*([+-]\s*\d+(?:\.\d+)?|0(?:\.0+)?)(?:\s*(?:mm|°))?(?:\s*[\u4e00-\u9fa5/（）()A-Za-z0-9、，,;；.-]*)?$/,
+    /^(\d+(?:\.\d+)?)\s*(?:mm|°)?\s*([+-]\s*(?:\d+(?:\.\d+)?|\.\d+)|(?:0(?:\.0+)?|\.0+))\s*(?:mm|°)?\s*(?:[/,\s]+)\s*([+-]\s*(?:\d+(?:\.\d+)?|\.\d+)|(?:0(?:\.0+)?|\.0+))(?:\s*(?:mm|°))?(?:\s*[\u4e00-\u9fa5/（）()A-Za-z0-9、，,;；.-]*)?$/,
   );
   if (asymMatch && (/[+-]/.test(asymMatch[2]) || /[+-]/.test(asymMatch[3]))) {
     const nominal = roundMetric(Number(asymMatch[1]));

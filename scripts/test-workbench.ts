@@ -2093,7 +2093,209 @@ async function main() {
   assert.ok(ts1325, "13.25 T.S. must be recognized as normal dimension");
   assert.equal(ts1325.dimension.sourceKind, "standard", "13.25 T.S. must classify as normal standard dimension");
 
-  console.log("✅ PDF Balloon Phase 1, Phase 2 & GD&T 14-Symbol / Ø / R / T.S. / NOTES Recognition (vector PDF.js 6.5.438, batched paths, raster GD&T frames, SHX Ø detection, tolerance rules & CMM Excel export) passed");
+  // 9p. SolidWorks 100% recognition & compact aligned balloon layout regression suite
+  // (Vector Ø prefix + stacked tol + THRU, vector ( ) parens, English title block exclusion,
+  // tight NOTES: top / NOTES CONT.: column boundaries, angular stacked tolerances, aligned ordinate layout)
+  const sw2Pdf = await PDFDocument.create();
+  const sw2Page = sw2Pdf.addPage([1190, 842]);
+  const sw2Font = await sw2Pdf.embedFont(StandardFonts.Helvetica);
+  const sw2Ops = [pushGraphicsState(), setStrokingColor(rgb(0, 0, 0))];
+  const addSw2Seg = (ax: number, ay: number, bx: number, by: number) => {
+    sw2Ops.push(moveTo(ax, pdfY(ay)), lineTo(bx, pdfY(by)));
+  };
+
+  // (a) Vector-drawn Ø directly left of "11.00" + stacked "+0.08" / "0.00" + trailing "THRU"
+  for (const [cx1, cy1, cx2, cy2] of makeCircle(206, 125.5, 4.2, 24)) addSw2Seg(cx1, cy1, cx2, cy2);
+  addSw2Seg(203, 131.5, 209, 119.5);
+  sw2Page.drawText("11.00", { x: 213, y: pdfY(130), size: 12, font: sw2Font });
+  sw2Page.drawText("+0.08", { x: 245, y: pdfY(123), size: 10, font: sw2Font });
+  sw2Page.drawText("0.00", { x: 249, y: pdfY(135), size: 10, font: sw2Font });
+  sw2Page.drawText("THRU", { x: 274, y: pdfY(130), size: 12, font: sw2Font });
+
+  // (b) Vector-drawn reference parentheses "( 268.00 )" around "268.00" (continuous polylines like SolidWorks)
+  sw2Page.drawText("268.00", { x: 450, y: pdfY(300), size: 12, font: sw2Font });
+  sw2Ops.push(moveTo(447.5, pdfY(288.5)));
+  for (let s = 1; s <= 6; s++) {
+    const t = -1 + (2 * s) / 6;
+    sw2Ops.push(lineTo(447.5 - (1 - t * t) * 1.8, pdfY(295.5 + t * 7)));
+  }
+  sw2Ops.push(moveTo(489.5, pdfY(288.5)));
+  for (let s = 1; s <= 6; s++) {
+    const t = -1 + (2 * s) / 6;
+    sw2Ops.push(lineTo(489.5 + (1 - t * t) * 1.8, pdfY(295.5 + t * 7)));
+  }
+
+  // (c) Split-sign angular stacked tolerances: "89°" + "+" + "1.0°" / "- " + ".0°"
+  sw2Page.drawText("89°", { x: 640, y: pdfY(180), size: 12, font: sw2Font });
+  sw2Page.drawText("+", { x: 660, y: pdfY(173), size: 10, font: sw2Font });
+  sw2Page.drawText("1.0°", { x: 667, y: pdfY(173), size: 10, font: sw2Font });
+  sw2Page.drawText("- ", { x: 661, y: pdfY(185), size: 10, font: sw2Font });
+  sw2Page.drawText(".0°", { x: 667, y: pdfY(185), size: 10, font: sw2Font });
+
+  // (d) Dimension "176.94" sitting directly above "NOTES:" (must NOT be swallowed!)
+  sw2Page.drawText("176.94", { x: 200, y: pdfY(590), size: 11, font: sw2Font });
+  sw2Page.drawText("NOTES:", { x: 40, y: pdfY(603), size: 10, font: sw2Font });
+  sw2Page.drawText("(1) FOR THE PURPOSES OF GEOMETRIC TOLERANCING, ALL DIMENSIONAL", { x: 52, y: pdfY(617), size: 10, font: sw2Font });
+  sw2Page.drawText("(2) 3D CAD MODEL CONSIDERED AS MASTER SOURCE FOR PRODUCT DEFINITION,", { x: 52, y: pdfY(631), size: 10, font: sw2Font });
+
+  // (e) "NOTES CONT.:" on middle column + unrelated bottom-right view with "1.86" & "176.94" + "FLAT PATTERN..."
+  sw2Page.drawText("NOTES CONT.:", { x: 400, y: pdfY(603), size: 10, font: sw2Font });
+  sw2Page.drawText("(10) DEVIATIONS FROM ACCEPTABLE PART TOLERANCES SHALL BE APPROVED BY", { x: 414, y: pdfY(617), size: 10, font: sw2Font });
+  sw2Page.drawText("(12) PART MUST BE PACKED IN A MANNER WHICH PREVENTS DISTORTION", { x: 414, y: pdfY(631), size: 10, font: sw2Font });
+  sw2Page.drawText("1.86", { x: 1010, y: pdfY(650), size: 11, font: sw2Font });
+  sw2Page.drawText("176.94", { x: 960, y: pdfY(675), size: 11, font: sw2Font });
+  sw2Page.drawText("FLAT PATTERN, ALL DIMENSIONS ARE REFERENCE ONLY", { x: 890, y: pdfY(705), size: 10, font: sw2Font });
+
+  // (f) English ASME Title Block in bottom-right corner with 0.10 / 0.25 / 27.950 (must ALL be excluded!)
+  sw2Page.drawText("INTERPRET THIS DRAWING PER ASME Y14.5-2018", { x: 880, y: pdfY(760), size: 6, font: sw2Font });
+  sw2Page.drawText("ALL UNITS ARE MM", { x: 840, y: pdfY(775), size: 6, font: sw2Font });
+  sw2Page.drawText("TOLERANCES EXCEPT AS NOTED", { x: 840, y: pdfY(785), size: 6, font: sw2Font });
+  sw2Page.drawText("PART NUMBER:", { x: 1020, y: pdfY(800), size: 6, font: sw2Font });
+  sw2Page.drawText("VOLUME:", { x: 890, y: pdfY(805), size: 6, font: sw2Font });
+  sw2Page.drawText("DO NOT SCALE DRAWING!", { x: 940, y: pdfY(820), size: 6, font: sw2Font });
+  sw2Page.drawText("0.25", { x: 850, y: pdfY(810), size: 6, font: sw2Font });
+  sw2Page.drawText("0.10", { x: 850, y: pdfY(820), size: 6, font: sw2Font });
+  sw2Page.drawText("27.950", { x: 890, y: pdfY(820), size: 6, font: sw2Font });
+
+  sw2Ops.push(stroke(), popGraphicsState());
+  sw2Page.pushOperators(...sw2Ops);
+
+  const sw2Bytes = await sw2Pdf.save();
+  const sw2Task = pdfjs.getDocument({ data: sw2Bytes, useSystemFonts: false, disableFontFace: true });
+  const sw2Doc = await sw2Task.promise;
+  const sw2LoadedPage = await sw2Doc.getPage(1);
+  const sw2Analysis = await analyzePdfPageVector(sw2LoadedPage, 1, newStd);
+  await sw2Task.destroy();
+
+  const sw2Auto = sw2Analysis.autoCandidates;
+  assert.equal(
+    sw2Auto.length,
+    6,
+    `Expected all 6 real dimensions (Ø11.00, (268.00), 89°+1/-0, 176.94, 1.86, 176.94) and 0 title-block/notes false positives, got ${sw2Auto.length}: ${sw2Auto.map((c) => c.rawText).join(" | ")}`,
+  );
+  const hole11 = sw2Auto.find((c) => c.dimension.nominal === 11);
+  assert.ok(hole11, "Ø11.00 +0.08/0.00 THRU must be recognized");
+  assert.equal(hole11.dimension.featureSymbol, "Ø", "Vector-drawn Ø left of 11.00 must be recognized as Ø");
+  assert.equal(hole11.dimension.tolPlus, 0.08);
+  assert.equal(hole11.dimension.tolMinus, 0);
+  assert.ok(hole11.highlightBbox.x <= 203, "highlightBbox for Ø11.00 must expand left to include vector Ø");
+  assert.ok(hole11.fullBbox.x + hole11.fullBbox.width >= 295, "fullBbox for Ø11.00 THRU must cover trailing THRU");
+
+  const ref268 = sw2Auto.find((c) => c.dimension.nominal === 268);
+  assert.ok(ref268, "(268.00) must be recognized");
+  assert.ok(ref268.highlightBbox.x <= 447 && ref268.highlightBbox.x + ref268.highlightBbox.width >= 490, "Vector ( ) parens around 268.00 must be wrapped in bbox");
+
+  const ang89 = sw2Auto.find((c) => c.dimension.nominal === 89);
+  assert.ok(ang89, "89° +1.0°/-.0° must be recognized");
+  assert.equal(ang89.dimension.sourceKind, "explicit", "89° +1.0°/-.0° must parse as explicit tolerance");
+  assert.equal(ang89.dimension.tolPlus, 1);
+  assert.equal(ang89.dimension.tolMinus, 0);
+
+  assert.equal(sw2Auto.filter((c) => c.dimension.nominal === 176.94).length, 2, "Both 176.94 dimensions (above NOTES: and beside NOTES CONT.:) must be preserved");
+  assert.ok(sw2Auto.some((c) => c.dimension.nominal === 1.86), "Bottom-right 1.86 must NOT be swallowed by NOTES CONT.:");
+
+  // Compact aligned ordinate-row & vertical-stack balloon layout test (SANCO Page 2 geometry!)
+  const ordSpans: VectorTextSpan[] = [];
+  // Top row: 10 vertical dims spaced 25pt apart at y=90..111 (above part body y=118..215)
+  for (let i = 0; i < 10; i++) {
+    const x = 180 + i * 25;
+    ordSpans.push({
+      str: `${(60.3 + i * 87).toFixed(1)}`,
+      ox: x + 7.5,
+      oy: 111,
+      ux: 0,
+      uy: -1,
+      vx: -1,
+      vy: 0,
+      orientation: 270,
+      advance: 21,
+      fontHeight: 8.6,
+      bbox: { x, y: 90, width: 9, height: 21 },
+    });
+  }
+  // Bottom row: 10 vertical dims spaced 25pt apart at y=223..244 (below part body)
+  for (let i = 0; i < 10; i++) {
+    const x = 180 + i * 25;
+    ordSpans.push({
+      str: `${(17.7 + i * 87).toFixed(1)}`,
+      ox: x + 7.5,
+      oy: 244,
+      ux: 0,
+      uy: -1,
+      vx: -1,
+      vy: 0,
+      orientation: 270,
+      advance: 21,
+      fontHeight: 8.6,
+      bbox: { x, y: 223, width: 9, height: 21 },
+    });
+  }
+  // Left vertical stack: 5 tightly stacked horizontal dims at x=138..155, y=95..147
+  for (let i = 0; i < 5; i++) {
+    const y = 95 + i * 12.5;
+    ordSpans.push({
+      str: `${(10.5 + i * 7.2).toFixed(1)}`,
+      ox: 138,
+      oy: y + 7.5,
+      ux: 1,
+      uy: 0,
+      vx: 0,
+      vy: -1,
+      orientation: 0,
+      advance: 17,
+      fontHeight: 8.6,
+      bbox: { x: 138, y, width: 17, height: 9 },
+    });
+  }
+  const ordCands = buildVectorDimensionCandidates(2, 595, 421, ordSpans, [], newStd);
+  // Build synthetic inkGrid filling the part body rectangle (x=172..440, y=118..216)
+  const cellSize = 6;
+  const cols = Math.ceil(595 / cellSize);
+  const rows = Math.ceil(421 / cellSize);
+  const counts = new Uint8Array(cols * rows);
+  for (let r = Math.floor(118 / cellSize); r <= Math.floor(216 / cellSize); r++) {
+    for (let c = Math.floor(172 / cellSize); c <= Math.floor(440 / cellSize); c++) {
+      counts[r * cols + c] = 12;
+    }
+  }
+  const ordMarkers = buildAutoBalloonMarkers(
+    ordCands,
+    595,
+    421,
+    { ...DEFAULT_STYLE, size: 14 },
+    1,
+    [],
+    () => `ord-${Math.random()}`,
+    { reserveTagSpace: false, inkGrid: { cellSize, cols, rows, counts } },
+  );
+  assert.equal(ordMarkers.length, 25);
+  const topMarkers = ordMarkers.filter((m) => m.dimension!.bbox!.height > 15 && m.dimension!.bbox!.y < 120);
+  const botMarkers = ordMarkers.filter((m) => m.dimension!.bbox!.height > 15 && m.dimension!.bbox!.y > 200);
+  const leftMarkers = ordMarkers.filter((m) => m.dimension!.bbox!.width > 12);
+  assert.equal(topMarkers.length, 10);
+  assert.equal(botMarkers.length, 10);
+  assert.equal(leftMarkers.length, 5);
+  // Every top ordinate balloon must sit strictly UP on ONE aligned rail (ZERO zigzagging into part body!)
+  assert.ok(topMarkers.every((m) => m.y < m.dimension!.bbox!.y), "All top ordinate balloons must align UP outside part body");
+  assert.ok(new Set(topMarkers.map((m) => Math.round(m.y))).size === 1, "All top ordinate balloons must share ONE clean horizontal rail");
+  // Every bottom ordinate balloon must sit strictly DN on ONE aligned rail
+  assert.ok(botMarkers.every((m) => m.y > m.dimension!.bbox!.y + m.dimension!.bbox!.height), "All bottom ordinate balloons must align DN outside part body");
+  assert.ok(new Set(botMarkers.map((m) => Math.round(m.y))).size === 1, "All bottom ordinate balloons must share ONE clean horizontal rail");
+  // Every left-stack balloon must sit strictly LT outside the part body with compact leaders
+  assert.ok(leftMarkers.every((m) => m.x < m.dimension!.bbox!.x), "All left-stack balloons must sit cleanly to the LEFT outside part body");
+  for (let i = 0; i < ordMarkers.length; i++) {
+    const seg = computeLeaderLineSegment(ordMarkers[i].x, ordMarkers[i].y, ordMarkers[i].size / 2, ordMarkers[i].dimension!.bbox!);
+    if (seg) {
+      const len = Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1);
+      assert.ok(len <= ordMarkers[i].size * 1.9, `Ordinate layout leader #${ordMarkers[i].number} must stay compact (got ${len.toFixed(1)})`);
+    }
+    for (let j = i + 1; j < ordMarkers.length; j++) {
+      const d = Math.hypot(ordMarkers[i].x - ordMarkers[j].x, ordMarkers[i].y - ordMarkers[j].y);
+      assert.ok(d >= ordMarkers[i].size + 0.5, `Ordinate balloons #${i + 1} and #${j + 1} must not overlap`);
+    }
+  }
+
+  console.log("✅ PDF Balloon Phase 1, Phase 2, GD&T 14-Symbol / Ø / R / T.S. / NOTES Recognition & Compact Aligned Balloon Layout passed");
 }
 
 main().catch((err) => {

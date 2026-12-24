@@ -1,7 +1,14 @@
 import type { PDFPageProxy } from 'pdfjs-dist';
 import type { Marker, MarkerDimension, MarkerStyle, Rect, ToleranceStandard } from '../types';
 import {
-  extractVectorGdtFrames,
+  detectLeadingVectorDiameter,
+  detectWrappingVectorDelimiters,
+  extractPageVectorGeometry,
+  sampleInkGridDensity,
+  type AxisHSegment,
+  type AxisVSegment,
+  type FrameVectorPrimitive,
+  type PageInkGrid,
   type VectorGdtFrame,
 } from './gdt-frames';
 import {
@@ -106,6 +113,19 @@ export interface PageVectorAnalysis {
   isVectorPage: boolean;
   allCandidates: VectorDimensionCandidate[];
   autoCandidates: VectorDimensionCandidate[];
+  /** Non-dimension text spans on the page (e.g. THRU, SLOT, TYP, 0, A, 1:10, captions) avoided by balloons */
+  nonDimensionTextBoxes?: Rect[];
+  /** Coarse drawing-geometry occupancy grid used to keep balloons in open white space */
+  inkGrid?: PageInkGrid;
+}
+
+export interface AutoBalloonLayoutOptions {
+  /** Reserve companion dimension tag clearance (only needed when showDimensionLabels is enabled) */
+  reserveTagSpace?: boolean;
+  /** Non-dimension text boxes on the page that balloons and leaders should avoid */
+  textObstacles?: readonly Rect[];
+  /** Coarse drawing-geometry occupancy grid so balloons favor open white space over part bodies */
+  inkGrid?: PageInkGrid;
 }
 
 function multiplyMatrix(m: readonly number[], n: readonly number[]): number[] {
@@ -339,8 +359,13 @@ function projectUV(x: number, y: number, ux: number, uy: number, vx: number, vy:
 }
 
 function isSignedToleranceToken(str: string): boolean {
-  const n = normalizeAsciiDigits(str.trim());
-  return /^[+-]\s*\d+(?:\.\d+)?$/.test(n) || /^0(?:\.0+)?$/.test(n) || /^-0(?:\.0+)?$/.test(n);
+  const n = normalizeAsciiDigits(str.trim()).replace(/°$/, '').trim();
+  return (
+    /^[+-]\s*(?:\d+(?:\.\d+)?|\.\d+)$/.test(n) ||
+    /^0(?:\.0+)?$/.test(n) ||
+    /^\.0+$/.test(n) ||
+    /^-0(?:\.0+)?$/.test(n)
+  );
 }
 
 /**
@@ -353,7 +378,12 @@ export function buildVectorDimensionCandidates(
   spans: VectorTextSpan[],
   frames: Array<Rect | VectorGdtFrame>,
   standard: ToleranceStandard,
-  options: { gdtBlank?: boolean } = {},
+  options: {
+    gdtBlank?: boolean;
+    smallPrimitives?: readonly FrameVectorPrimitive[];
+    hSegs?: readonly AxisHSegment[];
+    vSegs?: readonly AxisVSegment[];
+  } = {},
 ): VectorDimensionCandidate[] {
   if (!spans.length) return [];
 
@@ -556,9 +586,18 @@ export function buildVectorDimensionCandidates(
       const prevIsPrefixSym =
         /^(?:S?Ø|SR|R|直径|半径)$/.test(prevNorm) ||
         Boolean(canonicalizeGdtSymbol(prevNorm, { allowLooseAliases: false }));
+      const prevIsStandaloneSign =
+        (prevNorm === '+' || prevNorm === '-') &&
+        /^(?:\d+(?:\.\d+)?|\.\d+)°?$/.test(normalizeAsciiDigits(nextTrim));
       const nextIsDimSuffix = DIMENSION_SUFFIX_REGEX.test(nextTrim);
-      const maxGap = prevIsPrefixSym ? maxH * 1.45 : nextIsDimSuffix ? maxH * 1.35 : maxH * 0.95;
-      const maxDv = prevIsPrefixSym ? maxH * 0.45 : maxH * 0.35;
+      const maxGap = prevIsPrefixSym
+        ? maxH * 1.45
+        : prevIsStandaloneSign
+          ? maxH * 1.25
+          : nextIsDimSuffix
+            ? maxH * 1.35
+            : maxH * 0.95;
+      const maxDv = prevIsPrefixSym || prevIsStandaloneSign ? maxH * 0.45 : maxH * 0.35;
       if (dv <= maxDv && gap >= -maxH * 0.35 && gap <= maxGap) {
         // Avoid merging two completely separate plain dimensions that happen to sit side-by-side
         const combinedPreview = `${group.map((g) => g.str).join('')}${gap > maxH * 0.25 ? ' ' : ''}${next.str}`;
@@ -606,24 +645,25 @@ export function buildVectorDimensionCandidates(
     });
   }
 
-  // 3. Attach stacked unilateral/asymmetric tolerances (+0.3 / -0, +1 / -2.5) to their host nominal cluster
+  // 3. Attach stacked unilateral/asymmetric tolerances (+0.3 / -0, +1.0° / -.0°) to their host nominal cluster
   const consumedCluster = new Set<number>();
-  const finalClusters: Array<TextCluster & { extraSpans?: VectorTextSpan[] }> = [];
+  const finalClusters: Array<TextCluster & { extraSpans?: VectorTextSpan[]; suffixSpans?: VectorTextSpan[] }> = [];
 
   for (let i = 0; i < inlineClusters.length; i++) {
     if (consumedCluster.has(i)) continue;
     const host = inlineClusters[i];
     const hostNorm = normalizeAsciiDigits(host.text);
-    // Consider clusters that look like a nominal without ±, OR nominal with one half-attached tolerance (e.g. OCR "[3]0.7-0")
+    // Consider clusters that look like a nominal without ± (including angles like 89° / 90°),
+    // OR nominal with one half-attached tolerance (e.g. OCR "[3]0.7-0")
     const looksLikeNominal =
       !hostNorm.includes('±') &&
-      /^(?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?$/.test(
+      /^(?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?°?$/.test(
         hostNorm,
       );
     const halfTolMatch =
       !looksLikeNominal && !hostNorm.includes('±')
         ? hostNorm.match(
-            /^((?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?)$/,
+            /^((?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?°?)\s*([+-]\s*(?:\d+(?:\.\d+)?|\.\d+)°?)$/,
           )
         : null;
 
@@ -705,11 +745,50 @@ export function buildVectorDimensionCandidates(
           consumedCluster.add(pair[0].idx);
           consumedCluster.add(pair[1].idx);
           const extra = [...pair[0].cluster.spans, ...pair[1].cluster.spans];
+          let stackedFullBbox = unionRects([host.fullBbox, pair[0].cluster.fullBbox, pair[1].cluster.fullBbox]);
+          let stackedText = `${host.text} ${pair[0].cluster.text} ${pair[1].cluster.text}`;
+
+          // Also absorb an immediate trailing standard suffix (e.g. "11.00 +0.08 0.00" + "THRU")
+          // into fullBbox so balloon placement never covers the suffix text.
+          let stackedEndU = hostEndU;
+          for (const sp of extra) {
+            const [su] = projectUV(sp.ox, sp.oy, host.ux, host.uy, host.vx, host.vy);
+            if (su + sp.advance > stackedEndU) stackedEndU = su + sp.advance;
+          }
+          let suffixSpans: VectorTextSpan[] | undefined;
+          for (let k = 0; k < inlineClusters.length; k++) {
+            if (k === i || consumedCluster.has(k)) continue;
+            const suf = inlineClusters[k];
+            if (suf.orientation !== host.orientation) continue;
+            if (!DIMENSION_SUFFIX_REGEX.test(suf.text.trim())) continue;
+            const [su, sv] = projectUV(
+              suf.spans[0].ox,
+              suf.spans[0].oy,
+              host.ux,
+              host.uy,
+              host.vx,
+              host.vy,
+            );
+            const sGap = su - stackedEndU;
+            if (
+              sGap >= -host.fontHeight * 0.5 &&
+              sGap <= host.fontHeight * 1.6 &&
+              Math.abs(sv - hostV) <= host.fontHeight * 0.55
+            ) {
+              consumedCluster.add(k);
+              stackedText = `${stackedText} ${suf.text.trim()}`;
+              suffixSpans = [...suf.spans];
+              stackedFullBbox = unionRects([stackedFullBbox, suf.fullBbox]);
+              break;
+            }
+          }
+
           finalClusters.push({
             ...host,
-            text: `${host.text} ${pair[0].cluster.text} ${pair[1].cluster.text}`,
+            text: stackedText,
             extraSpans: extra,
-            fullBbox: unionRects([host.fullBbox, pair[0].cluster.fullBbox, pair[1].cluster.fullBbox]),
+            ...(suffixSpans ? { suffixSpans } : {}),
+            fullBbox: stackedFullBbox,
           });
           continue;
         }
@@ -720,6 +799,10 @@ export function buildVectorDimensionCandidates(
   }
 
   // 4. Parse each cluster into a structured dimension candidate & compute clipped highlightBbox
+  const smallPrimitives = options.smallPrimitives ?? [];
+  const hSegs = options.hSegs ?? [];
+  const vSegs = options.vSegs ?? [];
+
   for (const cluster of finalClusters) {
     // Check if this cluster sits inside a legacy plain-Rect GD&T feature control frame
     const singleNumeric =
@@ -745,32 +828,71 @@ export function buildVectorDimensionCandidates(
     }
 
     // Compute highlightBbox excluding leading [N] / ▽ prefix and trailing Chinese notes (Image 4 style!)
-    const highlightBbox = computeClippedHighlightRect(
+    let highlightBbox = computeClippedHighlightRect(
       cluster,
       parsed.bodyStartIndex,
       parsed.bodyEndIndex,
       gdtFrame,
     );
-
-    const excludedFromAuto = isExcludedFromAuto(
-      cluster.text,
-      cluster.fullBbox,
-      pageWidth,
-      pageHeight,
-      exclusionZones,
-    );
-
+    let fullBbox = gdtFrame ? unionRects([cluster.fullBbox, gdtFrame]) : { ...cluster.fullBbox };
+    let rawText = cluster.text;
     const dimension: MarkerDimension = {
       ...parsed.dimension,
       bbox: highlightBbox,
     };
 
+    // 4.5 Detect SolidWorks/CAD vector-drawn leading Ø symbol (e.g. Ø11.00 +0.08/0.00 THRU, Ø3.38±0.10 THRU)
+    // and wrapping reference parentheses ( 268.00 ) / basic dimension frame [ 176.94 ].
+    if (dimension.sourceKind !== 'gdt' && smallPrimitives.length) {
+      if (!dimension.featureSymbol) {
+        const diamRect = detectLeadingVectorDiameter(
+          highlightBbox,
+          cluster.orientation,
+          cluster.fontHeight,
+          smallPrimitives,
+        );
+        if (diamRect) {
+          dimension.featureSymbol = 'Ø';
+          if (!/^S?Ø/i.test(rawText.trim())) {
+            rawText = `Ø${rawText}`;
+            dimension.rawText = rawText;
+          }
+          const padDiam = expandRect(diamRect, 1.0);
+          highlightBbox = unionRects([highlightBbox, padDiam]);
+          fullBbox = unionRects([fullBbox, padDiam]);
+        }
+      }
+      const delim = detectWrappingVectorDelimiters(
+        highlightBbox,
+        cluster.orientation,
+        cluster.fontHeight,
+        smallPrimitives,
+        hSegs,
+        vSegs,
+      );
+      if (delim) {
+        const padDelim = expandRect(delim.bbox, 1.0);
+        highlightBbox = unionRects([highlightBbox, padDelim]);
+        fullBbox = unionRects([fullBbox, padDelim]);
+      }
+    }
+
+    dimension.bbox = { ...highlightBbox };
+
+    const excludedFromAuto = isExcludedFromAuto(
+      rawText,
+      fullBbox,
+      pageWidth,
+      pageHeight,
+      exclusionZones,
+    );
+
     candidates.push({
       id: `vec-p${pageNumber}-${++seq}`,
       page: pageNumber,
-      rawText: cluster.text,
+      rawText,
       dimension,
-      fullBbox: gdtFrame ? unionRects([cluster.fullBbox, gdtFrame]) : cluster.fullBbox,
+      fullBbox,
       highlightBbox,
       orientation: cluster.orientation,
       excludedFromAuto,
@@ -1021,7 +1143,7 @@ function detectNonDimensionZones(
 ): Rect[] {
   const zones: Rect[] = [];
 
-  // 1. Title block & unindicated tolerance table: strictly short table header cells in the bottom-right quadrant.
+  // 1a. Chinese Title block & unindicated tolerance table: strictly short table header cells in bottom-right quadrant.
   // Avoid matching long technical-requirement sentences on the left side that mention "未注尺寸/未注公差".
   const titleAnchors = spans.filter((s) => {
     const trimmed = s.str.trim();
@@ -1038,9 +1160,35 @@ function detectNonDimensionZones(
       if (a.bbox.x < minX) minX = a.bbox.x;
       if (a.bbox.y < minY) minY = a.bbox.y;
     }
-    // Keep top padding tight (4pt) so dimensions sitting directly above the title block (e.g. 1087.05) stay captured.
+    // Keep top padding tight (6pt) so dimensions sitting directly above the title block (e.g. 1087.05) stay captured.
     const left = Math.max(pageWidth * 0.36, minX - 28);
     const top = Math.max(pageHeight * 0.65, minY - 6);
+    zones.push({
+      x: left,
+      y: top,
+      width: pageWidth - left,
+      height: pageHeight - top,
+    });
+  }
+
+  // 1b. English ASME/ISO Title block & standard tolerance box in bottom-right quadrant
+  const enTitleAnchors = spans.filter((s) => {
+    const trimmed = s.str.trim();
+    if (trimmed.length > 46) return false;
+    if (s.bbox.x < pageWidth * 0.52 || s.bbox.y < pageHeight * 0.72) return false;
+    return /^(?:DO\s+NOT\s+SCALE\s+DRAWING!?|ALL\s+UNITS\s+ARE\s+(?:MM|IN(?:CHES)?)|TOLERANCES?\s+EXCEPT\s+AS\s+NOTED|UNLESS\s+OTHERWISE\s+NOTED|THIRD\s+ANGLE\s+PROJECTION|FIRST\s+ANGLE\s+PROJECTION|INTERPRET\s+THIS\s+DRAWING\s+PER\b|REMOVE\s+BURRS\b|PART\s+NUMBER\s*:?|DRAWING\s+NO\.?\s*:?|DRAWN\s+BY\s*:?|CHECKED\s+BY\s*:?|APPROVED\s+BY\s*:?|DESIGNED\s+BY\s*:?|PROJ\.?\s*ENG\s*:?|WEIGHT\s*:?|VOLUME\s*:?|MATERIAL\s*:?|FINISH\s*:?|DESCRIPTION\s*:?|SCALE\s*:?|SHEET\s*:?|SIZE\s*:?|REV(?:ISION)?\s*:?)$/i.test(
+      trimmed,
+    );
+  });
+  if (enTitleAnchors.length >= 3) {
+    let minX = pageWidth;
+    let minY = pageHeight;
+    for (const a of enTitleAnchors) {
+      if (a.bbox.x < minX) minX = a.bbox.x;
+      if (a.bbox.y < minY) minY = a.bbox.y;
+    }
+    const left = Math.max(pageWidth * 0.5, minX - 20);
+    const top = Math.max(pageHeight * 0.7, minY - 6);
     zones.push({
       x: left,
       y: top,
@@ -1054,7 +1202,8 @@ function detectNonDimensionZones(
     (s) =>
       s.str.trim().length <= 28 &&
       s.bbox.y <= pageHeight * 0.14 &&
-      /变更记录|REVISION\s*HISTORY/.test(s.str),
+      (/变更记录|REVISION\s*HISTORY/i.test(s.str) ||
+        (s.bbox.y <= pageHeight * 0.08 && /^REVISIONS?$/i.test(s.str.trim()))),
   );
   if (revAnchors.length) {
     const revStartY = Math.min(...revAnchors.map((a) => a.bbox.y));
@@ -1067,16 +1216,17 @@ function detectNonDimensionZones(
         s.bbox.y <= pageHeight * 0.15 &&
         s.bbox.x >= Math.max(0, revMinX - 180) &&
         s.bbox.x <= Math.min(pageWidth, revMaxX + 260) &&
-        (/\d{4}\/\d{1,2}\/\d{1,2}/.test(s.str) ||
-          /序号|修改内容|修改日期|版本|修改人|审核|初版|量产|公差调整|定位筋/.test(s.str)),
+        (/\d{1,4}[/-]\d{1,2}[/-]\d{1,4}/.test(s.str) ||
+          /序号|修改内容|修改日期|版本|修改人|审核|初版|量产|公差调整|定位筋|DESCRIPTION|ZONE|REV\.?|DATE|ECN|CN\d/i.test(s.str)),
     );
     const tableBottom = revRows.length
       ? Math.min(pageHeight * 0.16, Math.max(...revRows.map((r) => r.bbox.y + r.bbox.height)) + 4)
       : Math.min(pageHeight * 0.12, Math.max(...revAnchors.map((a) => a.bbox.y + a.bbox.height)) + 34);
+    const revZoneX = revMinX > pageWidth * 0.45 ? Math.max(0, Math.min(revMinX, ...revRows.map((r) => r.bbox.x)) - 24) : 0;
     zones.push({
-      x: 0,
+      x: revZoneX,
       y: 0,
-      width: pageWidth,
+      width: pageWidth - revZoneX,
       height: tableBottom,
     });
   }
@@ -1123,25 +1273,32 @@ function detectNonDimensionZones(
       ? Math.max(anchor.bbox.x + 60, nextColAnchor.bbox.x - 8)
       : Math.min(pageWidth, anchor.bbox.x + pageWidth * 0.46);
 
-    const proseCandidates = spans
+    // Anchor note lines to this column's left margin so an unrelated view caption far to the right
+    // (e.g. "FLAT PATTERN, ALL DIMENSIONS ARE REFERENCE ONLY" 1,000pt right of "NOTES CONT.:")
+    // is NEVER swallowed into the note exclusion zone!
+    const colIndentMaxX = Math.min(
+      colMaxRight,
+      anchor.bbox.x + Math.max(96, anchor.bbox.height * 6.5),
+    );
+    const leftAlignedProse = spans
       .filter(
         (s) =>
           s.orientation === 0 &&
           s.bbox.x >= colLeft &&
-          s.bbox.x <= colMaxRight &&
-          s.bbox.y >= anchor.bbox.y - 6 &&
+          s.bbox.x <= colIndentMaxX &&
+          s.bbox.y >= anchor.bbox.y - 3 &&
           isNoteProseText(s.str),
       )
       .sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
 
-    if (proseCandidates.length >= 2) {
+    if (leftAlignedProse.length >= 2) {
       // Follow consecutive note lines downward, stopping cleanly if a large vertical gap separates another view
       const avgH =
-        proseCandidates.reduce((acc, s) => acc + s.bbox.height, 0) / proseCandidates.length;
+        leftAlignedProse.reduce((acc, s) => acc + s.bbox.height, 0) / leftAlignedProse.length;
       const maxRowGap = Math.max(26, avgH * 4.0);
       const contiguous: VectorTextSpan[] = [];
       let prevBottom = anchor.bbox.y + anchor.bbox.height;
-      for (const s of proseCandidates) {
+      for (const s of leftAlignedProse) {
         if (s.bbox.y - prevBottom > maxRowGap) break;
         contiguous.push(s);
         if (s.bbox.y + s.bbox.height > prevBottom) {
@@ -1150,17 +1307,45 @@ function detectNonDimensionZones(
       }
 
       if (contiguous.length >= 2) {
-        const rectsToCover: Rect[] = [anchor.bbox, ...contiguous.map((p) => p.bbox)];
+        // Include immediate same-row inline continuations (e.g. split Chinese note spans) without jumping across empty view gaps
+        const inlineContinuations: VectorTextSpan[] = [];
+        const maxInlineGap = Math.max(70, avgH * 5.0);
+        for (const rowSpan of contiguous) {
+          const rcy = rowSpan.bbox.y + rowSpan.bbox.height / 2;
+          let rowRight = rowSpan.bbox.x + rowSpan.bbox.width;
+          const sameRowSpans = spans
+            .filter(
+              (s) =>
+                s.orientation === 0 &&
+                s !== rowSpan &&
+                s.bbox.x >= rowSpan.bbox.x &&
+                s.bbox.x <= colMaxRight &&
+                Math.abs(s.bbox.y + s.bbox.height / 2 - rcy) <= Math.max(4, avgH * 0.65),
+            )
+            .sort((a, b) => a.bbox.x - b.bbox.x);
+          for (const s of sameRowSpans) {
+            if (s.bbox.x - rowRight <= maxInlineGap) {
+              inlineContinuations.push(s);
+              if (s.bbox.x + s.bbox.width > rowRight) rowRight = s.bbox.x + s.bbox.width;
+            }
+          }
+        }
+
+        const rectsToCover: Rect[] = [
+          anchor.bbox,
+          ...contiguous.map((p) => p.bbox),
+          ...inlineContinuations.map((p) => p.bbox),
+        ];
 
         // Also cover any inline GD&T frames or list bullets sitting on the exact same rows as the note prose
         // (e.g. "(6) UNLESS OTHERWISE SPECIFIED ALL SURFACE TOLERANCE: [⌓ | 1.0 | A | BⓂ | CⓂ]")
-        const blockTop = Math.min(...rectsToCover.map((r) => r.y)) - 4;
+        const blockTop = Math.min(...rectsToCover.map((r) => r.y)) - 1.5;
         const blockBottom = Math.max(...rectsToCover.map((r) => r.y + r.height)) + 4;
         const blockMaxRight = Math.max(...rectsToCover.map((r) => r.x + r.width));
 
         for (const frame of structuredFrames) {
           const fcy = frame.bbox.y + frame.bbox.height / 2;
-          if (fcy < blockTop - 6 || fcy > blockBottom + maxRowGap * 0.65) continue;
+          if (fcy < blockTop - 4 || fcy > blockBottom + maxRowGap * 0.65) continue;
           if (frame.bbox.x < colLeft - 6 || frame.bbox.x > Math.min(colMaxRight + 90, blockMaxRight + 140)) {
             continue;
           }
@@ -1184,7 +1369,14 @@ function detectNonDimensionZones(
           }
         }
 
-        zones.push(expandRect(unionRects(rectsToCover), 6));
+        // Keep top padding tight (1.5pt) so dimensions sitting right above "NOTES:" (e.g. [176.94]) are NEVER swallowed!
+        const noteUnion = unionRects(rectsToCover);
+        zones.push({
+          x: noteUnion.x - 5,
+          y: noteUnion.y - 1.5,
+          width: noteUnion.width + 11,
+          height: noteUnion.height + 6.5,
+        });
         continue;
       }
     }
@@ -1278,9 +1470,9 @@ export async function analyzePdfPageVector(
 ): Promise<PageVectorAnalysis> {
   const viewport = page.getViewport({ scale: 1 });
   const viewportScale = Math.hypot(viewport.transform[0], viewport.transform[1]) || 1;
-  const [textContent, frames] = await Promise.all([
+  const [textContent, geom] = await Promise.all([
     page.getTextContent(),
-    extractVectorGdtFrames(page, viewport.transform),
+    extractPageVectorGeometry(page, viewport.transform, viewport.width, viewport.height),
   ]);
 
   const spans: VectorTextSpan[] = [];
@@ -1337,12 +1529,28 @@ export async function analyzePdfPageVector(
     viewport.width,
     viewport.height,
     spans,
-    frames,
+    geom.frames,
     standard,
-    options,
+    {
+      gdtBlank: options.gdtBlank,
+      smallPrimitives: geom.smallPrimitives,
+      hSegs: geom.hSegs,
+      vSegs: geom.vSegs,
+    },
   );
   const autoCandidates = allCandidates.filter((c) => !c.excludedFromAuto);
   const digitTextItemCount = spans.filter((s) => /\d/.test(normalizeAsciiDigits(s.str))).length;
+
+  // Collect non-dimension text boxes (THRU, SLOT, TYP, 0, A, 1:10, view labels, captions)
+  // so auto-placed balloons never sit on top of drawing annotations.
+  const nonDimensionTextBoxes: Rect[] = [];
+  for (const s of spans) {
+    if (s.bbox.width > viewport.width * 0.35 || s.bbox.height > 64) continue;
+    const insideAuto = autoCandidates.some((c) => rectContainsCenter(expandRect(c.highlightBbox, 1.5), s.bbox));
+    if (!insideAuto) {
+      nonDimensionTextBoxes.push(expandRect(s.bbox, 1.0));
+    }
+  }
 
   return {
     pageNumber,
@@ -1355,6 +1563,8 @@ export async function analyzePdfPageVector(
     isVectorPage: spans.length >= 3 && (digitTextItemCount >= 2 || allCandidates.length > 0),
     allCandidates,
     autoCandidates,
+    nonDimensionTextBoxes,
+    ...(geom.inkGrid ? { inkGrid: geom.inkGrid } : {}),
   };
 }
 
@@ -1583,9 +1793,10 @@ function estimateCompanionTagSize(c: VectorDimensionCandidate, circleSize: numbe
 }
 
 /**
- * Computes non-overlapping balloon marker positions for a list of auto-detected dimension candidates.
- * Guarantees balloons do not cover dimension text, leader lines never cut through sibling dimension
- * boxes or cross other leaders, and each balloon reserves breathing room for its paired dimension tag.
+ * Computes compact, neatly aligned, non-overlapping balloon marker positions for auto-detected
+ * dimension candidates. Keeps balloons close to their dimension text with short orthogonal
+ * leader lines, aligns ordinate rows/columns onto a single clean outward rail, avoids part-body
+ * geometry and non-dimension labels (THRU/SLOT/TYP/0/A), and prevents leader crossings.
  */
 export function buildAutoBalloonMarkers(
   candidates: VectorDimensionCandidate[],
@@ -1595,21 +1806,35 @@ export function buildAutoBalloonMarkers(
   startNumber: number,
   existingMarkersOnPage: Marker[],
   createId: () => string,
+  layoutOptions: AutoBalloonLayoutOptions = {},
 ): Marker[] {
   if (!candidates.length) return [];
 
-  // Sort candidates in clean reading order (top-to-bottom bands of ~26pt, left-to-right within band)
+  // Sort candidates in clean reading order (top-to-bottom bands of ~26pt, left-to-right within band,
+  // and strictly top-to-bottom when vertically stacked in the same column).
   const ordered = [...candidates].sort((a, b) => {
     const bandA = Math.floor(a.highlightBbox.y / 26);
     const bandB = Math.floor(b.highlightBbox.y / 26);
     if (bandA !== bandB) return bandA - bandB;
+    if (
+      Math.abs(a.highlightBbox.x - b.highlightBbox.x) < 10 &&
+      Math.abs(a.highlightBbox.y - b.highlightBbox.y) >= 4
+    ) {
+      return a.highlightBbox.y - b.highlightBbox.y;
+    }
     return a.highlightBbox.x - b.highlightBbox.x;
   });
 
   const effectiveStyle: MarkerStyle = style;
   const radius = Math.max(5, effectiveStyle.size / 2);
-  const minCenterGap = radius * 2 + 4.5;
+  const minBalloonGap = Math.max(1.8, Math.min(3.5, radius * 0.28));
+  const minCenterGap = radius * 2 + minBalloonGap;
+  const baseGap = Math.max(2.4, Math.min(4.8, radius * 0.4));
+  const baseDist = radius + baseGap;
   const tagGap = Math.max(1.8, effectiveStyle.size * 0.16);
+  const reserveTagSpace = Boolean(layoutOptions.reserveTagSpace);
+  const textObstacles = layoutOptions.textObstacles ?? [];
+  const inkGrid = layoutOptions.inkGrid;
 
   const fixedExisting = existingMarkersOnPage.map((m) => ({
     x: m.x,
@@ -1621,6 +1846,206 @@ export function buildAutoBalloonMarkers(
       : null,
   }));
 
+  const captureBoxes = ordered.map((c) => expandRect(c.highlightBbox, 1.0));
+  const fullBoxes = ordered.map((c) => expandRect(c.fullBbox, 1.2));
+  const existingBoxes = fixedExisting
+    .map((e) => e.bbox)
+    .filter((b): b is Rect => b !== null);
+
+  // Compute global dimension centroid as fallback outward heuristic when no inkGrid is available
+  const allCx = ordered.reduce((s, c) => s + c.highlightBbox.x + c.highlightBbox.width / 2, 0) / ordered.length;
+  const allCy = ordered.reduce((s, c) => s + c.highlightBbox.y + c.highlightBbox.height / 2, 0) / ordered.length;
+
+  // Helper to score local congestion (drawing ink + non-dimension text + sibling boxes + bounds)
+  const scoreSpotCongestion = (px: number, py: number, selfIdx: number): number => {
+    let score = 0;
+    if (px < radius + 3 || px > pageWidth - radius - 3 || py < radius + 3 || py > pageHeight - radius - 3) {
+      score += 200;
+    }
+    const cr: Rect = {
+      x: px - radius - 1.0,
+      y: py - radius - 1.0,
+      width: (radius + 1.0) * 2,
+      height: (radius + 1.0) * 2,
+    };
+    if (inkGrid) {
+      score += sampleInkGridDensity(inkGrid, cr) * 55;
+    }
+    for (const tb of textObstacles) {
+      if (rectsIntersect(cr, tb)) score += 90;
+    }
+    for (let oi = 0; oi < fullBoxes.length; oi++) {
+      if (oi === selfIdx) continue;
+      if (rectsIntersect(cr, fullBoxes[oi])) score += 160;
+    }
+    return score;
+  };
+
+  // Detect aligned dimension groups so ordinate ladders & parallel stacks place ALL balloons
+  // cleanly on ONE consistent outward rail instead of zigzagging into the part body!
+  type GroupSidePref = {
+    side: 'up' | 'dn' | 'lt' | 'rt';
+    railCoord: number;
+  };
+  const groupPrefs = new Map<number, GroupSidePref>();
+
+  // A. Horizontal rows of vertical dimensions (e.g. top/bottom ordinate ladders 60.3..944.2, 17.7..887.7)
+  {
+    const vertIndices: number[] = [];
+    for (let i = 0; i < ordered.length; i++) {
+      if (ordered[i].orientation === 90 || ordered[i].orientation === 270) vertIndices.push(i);
+    }
+    const rowVisited = new Uint8Array(ordered.length);
+    for (const seed of vertIndices) {
+      if (rowVisited[seed]) continue;
+      const sb = ordered[seed].highlightBbox;
+      const scy = sb.y + sb.height / 2;
+      const members = vertIndices
+        .filter((idx) => {
+          if (rowVisited[idx]) return false;
+          const b = ordered[idx].highlightBbox;
+          const cy = b.y + b.height / 2;
+          return (
+            Math.abs(cy - scy) <= Math.max(11, Math.min(sb.height, b.height) * 0.65) ||
+            Math.abs(b.y - sb.y) <= 8 ||
+            Math.abs(b.y + b.height - (sb.y + sb.height)) <= 8
+          );
+        })
+        .sort((a, b) => ordered[a].highlightBbox.x - ordered[b].highlightBbox.x);
+
+      // Split into horizontally contiguous runs (gap <= max(75, radius * 9))
+      const maxXGap = Math.max(75, radius * 9);
+      let run: number[] = [];
+      const flushRun = () => {
+        if (run.length >= 3) {
+          for (const idx of run) rowVisited[idx] = 1;
+          const rowTop = Math.min(...run.map((idx) => ordered[idx].highlightBbox.y));
+          const rowBot = Math.max(
+            ...run.map((idx) => ordered[idx].highlightBbox.y + ordered[idx].highlightBbox.height),
+          );
+          const railUp = rowTop - baseDist;
+          const railDn = rowBot + baseDist;
+          let scoreUp = 0;
+          let scoreDn = 0;
+          for (const idx of run) {
+            const b = ordered[idx].highlightBbox;
+            const cx = b.x + b.width / 2;
+            // Sample BOTH Tier 0 and slightly further out so thin whitespace before part body doesn't mislead
+            scoreUp +=
+              scoreSpotCongestion(cx, railUp, idx) +
+              scoreSpotCongestion(cx, railUp - radius * 1.4, idx) * 0.55;
+            scoreDn +=
+              scoreSpotCongestion(cx, railDn, idx) +
+              scoreSpotCongestion(cx, railDn + radius * 1.4, idx) * 0.55;
+          }
+          // Gentle outward bias from overall page dimension centroid
+          const rowMidY = (rowTop + rowBot) / 2;
+          if (rowMidY < allCy - 12) scoreUp -= run.length * 8;
+          else if (rowMidY > allCy + 12) scoreDn -= run.length * 8;
+
+          const bestSide: 'up' | 'dn' = scoreUp <= scoreDn ? 'up' : 'dn';
+          const railCoord = bestSide === 'up' ? railUp : railDn;
+          for (const idx of run) {
+            groupPrefs.set(idx, { side: bestSide, railCoord });
+          }
+        }
+        run = [];
+      };
+      for (const idx of members) {
+        if (!run.length) {
+          run.push(idx);
+        } else {
+          const prevB = ordered[run[run.length - 1]].highlightBbox;
+          const curB = ordered[idx].highlightBbox;
+          if (curB.x - (prevB.x + prevB.width) <= maxXGap) {
+            run.push(idx);
+          } else {
+            flushRun();
+            run.push(idx);
+          }
+        }
+      }
+      flushRun();
+    }
+  }
+
+  // B. Vertical stacks of horizontal dimensions (e.g. left ordinate column 20.3..35.9, 118.5..174.7)
+  {
+    const horizIndices: number[] = [];
+    for (let i = 0; i < ordered.length; i++) {
+      if (ordered[i].orientation === 0 || ordered[i].orientation === 180) horizIndices.push(i);
+    }
+    const colVisited = new Uint8Array(ordered.length);
+    const xAlignTol = Math.max(18, radius * 2.4);
+    const maxYGap = Math.max(26, radius * 3.6);
+    for (const seed of horizIndices) {
+      if (colVisited[seed]) continue;
+      const sb = ordered[seed].highlightBbox;
+      const sLeft = sb.x;
+      const sRight = sb.x + sb.width;
+      const members = horizIndices
+        .filter((idx) => {
+          if (colVisited[idx]) return false;
+          const b = ordered[idx].highlightBbox;
+          return (
+            Math.abs(b.x + b.width - sRight) <= xAlignTol ||
+            Math.abs(b.x - sLeft) <= xAlignTol
+          );
+        })
+        .sort((a, b) => ordered[a].highlightBbox.y - ordered[b].highlightBbox.y);
+
+      let run: number[] = [];
+      const flushRun = () => {
+        if (run.length >= 3) {
+          for (const idx of run) colVisited[idx] = 1;
+          const colLeft = Math.min(...run.map((idx) => ordered[idx].highlightBbox.x));
+          const colRight = Math.max(
+            ...run.map((idx) => ordered[idx].highlightBbox.x + ordered[idx].highlightBbox.width),
+          );
+          const railLt = colLeft - baseDist;
+          const railRt = colRight + baseDist;
+          let scoreLt = 0;
+          let scoreRt = 0;
+          for (const idx of run) {
+            const b = ordered[idx].highlightBbox;
+            const cy = b.y + b.height / 2;
+            scoreLt +=
+              scoreSpotCongestion(railLt, cy, idx) +
+              scoreSpotCongestion(railLt - minCenterGap, cy, idx) * 0.65;
+            scoreRt +=
+              scoreSpotCongestion(railRt, cy, idx) +
+              scoreSpotCongestion(railRt + minCenterGap, cy, idx) * 0.65;
+          }
+          const colMidX = (colLeft + colRight) / 2;
+          if (colMidX < allCx - 16) scoreLt -= run.length * 8;
+          else if (colMidX > allCx + 16) scoreRt -= run.length * 8;
+
+          const bestSide: 'lt' | 'rt' = scoreLt <= scoreRt ? 'lt' : 'rt';
+          const railCoord = bestSide === 'lt' ? railLt : railRt;
+          for (const idx of run) {
+            groupPrefs.set(idx, { side: bestSide, railCoord });
+          }
+        }
+        run = [];
+      };
+      for (const idx of members) {
+        if (!run.length) {
+          run.push(idx);
+        } else {
+          const prevB = ordered[run[run.length - 1]].highlightBbox;
+          const curB = ordered[idx].highlightBbox;
+          if (curB.y - (prevB.y + prevB.height) <= maxYGap) {
+            run.push(idx);
+          } else {
+            flushRun();
+            run.push(idx);
+          }
+        }
+      }
+      flushRun();
+    }
+  }
+
   const placed: Array<{
     x: number;
     y: number;
@@ -1631,66 +2056,101 @@ export function buildAutoBalloonMarkers(
     tagRect: Rect | null;
   }> = [];
 
-  const captureBoxes = ordered.map((c) => expandRect(c.highlightBbox, 1.2));
-  const fullBoxes = ordered.map((c) => expandRect(c.fullBbox, 1.4));
-  const existingBoxes = fixedExisting
-    .map((e) => e.bbox)
-    .filter((b): b is Rect => b !== null);
   const result: Marker[] = [];
   let num = startNumber;
 
   for (let ci = 0; ci < ordered.length; ci++) {
     const c = ordered[ci];
     const b = c.highlightBbox;
+    const fb = c.fullBbox;
     const cx = b.x + b.width / 2;
     const cy = b.y + b.height / 2;
     const isVertical = c.orientation === 90 || c.orientation === 270;
     const halfW = b.width / 2;
     const halfH = b.height / 2;
-    const tagSz = estimateCompanionTagSize(c, effectiveStyle.size);
+    const pref = groupPrefs.get(ci);
+    const tagSz = reserveTagSpace ? estimateCompanionTagSize(c, effectiveStyle.size) : null;
 
-    // Build strictly orthogonal (90° perpendicular) probe positions along the 4 cardinal sides.
-    // Every probe sits squarely within the box's horizontal or vertical projection band so leader
-    // lines are ALWAYS strictly vertical or strictly horizontal — NEVER slanted/diagonal.
-    const probes: Array<{ x: number; y: number; tier: number; axis: 'h' | 'v' }> = [];
-    const baseDist = radius + 4.5;
-    const distSteps = [0, radius * 1.05, radius * 2.1, radius * 3.2, radius * 4.5];
+    // Build strictly orthogonal (90° perpendicular) probe positions tightly hugging the dimension box.
+    // Compact distance tiers guarantee leaders stay short (<= ~2x balloon size) and NEVER shoot far away.
+    const probes: Array<{
+      x: number;
+      y: number;
+      tier: number;
+      axis: 'h' | 'v';
+      side: 'up' | 'dn' | 'lt' | 'rt';
+      alignedRail?: boolean;
+    }> = [];
+    const distSteps = [0, radius * 1.15, minCenterGap, minCenterGap + radius * 1.15];
+
+    // If this candidate belongs to an aligned ordinate row or vertical stack, offer its shared outward
+    // rail (Tier 0 & compact 2-column Tier 2) first so sibling balloons line up neatly!
+    if (pref) {
+      if (pref.side === 'up' || pref.side === 'dn') {
+        const sign = pref.side === 'up' ? -1 : 1;
+        probes.push({ x: cx, y: pref.railCoord, tier: 0, axis: 'v', side: pref.side, alignedRail: true });
+        probes.push({
+          x: cx,
+          y: pref.railCoord + sign * minCenterGap,
+          tier: 1.4,
+          axis: 'v',
+          side: pref.side,
+          alignedRail: true,
+        });
+      } else {
+        const sign = pref.side === 'lt' ? -1 : 1;
+        probes.push({ x: pref.railCoord, y: cy, tier: 0, axis: 'h', side: pref.side, alignedRail: true });
+        probes.push({
+          x: pref.railCoord + sign * minCenterGap,
+          y: cy,
+          tier: 1.4,
+          axis: 'h',
+          side: pref.side,
+          alignedRail: true,
+        });
+      }
+    }
 
     // Optional in-band anchor offsets along the box edge (still 100% strictly perpendicular!)
     const hEdgeAnchors: number[] =
-      b.width >= 16
-        ? [cx, b.x + b.width * 0.24, b.x + b.width * 0.76]
+      b.width >= 18
+        ? [cx, b.x + b.width * 0.25, b.x + b.width * 0.75]
         : [cx];
     const vEdgeAnchors: number[] =
-      b.height >= 16
-        ? [cy, b.y + b.height * 0.24, b.y + b.height * 0.76]
+      b.height >= 18
+        ? [cy, b.y + b.height * 0.25, b.y + b.height * 0.75]
         : [cy];
+
+    // Account for any extra fullBbox width/height (e.g. trailing THRU/SLOT suffix) so right/left
+    // Tier-0 probes naturally clear the suffix instead of sitting on top of it
+    const padRight = Math.max(0, fb.x + fb.width - (b.x + b.width));
+    const padLeft = Math.max(0, b.x - fb.x);
+    const padTop = Math.max(0, b.y - fb.y);
+    const padBot = Math.max(0, fb.y + fb.height - (b.y + b.height));
 
     for (let si = 0; si < distSteps.length; si++) {
       const d = baseDist + distSteps[si];
       if (!isVertical) {
-        // Horizontal text: Right & Left flanks first (cleanest on stacked ladders), then Above & Below
         for (let ai = 0; ai < vEdgeAnchors.length; ai++) {
           const ay = vEdgeAnchors[ai];
-          probes.push({ x: cx + halfW + d, y: ay, tier: si * 3 + ai * 0.15 + 0, axis: 'h' });
-          probes.push({ x: cx - halfW - d, y: ay, tier: si * 3 + ai * 0.15 + 0.08, axis: 'h' });
+          probes.push({ x: cx + halfW + padRight + d, y: ay, tier: si * 2.6 + ai * 0.12, axis: 'h', side: 'rt' });
+          probes.push({ x: cx - halfW - padLeft - d, y: ay, tier: si * 2.6 + ai * 0.12 + 0.05, axis: 'h', side: 'lt' });
         }
         for (let ai = 0; ai < hEdgeAnchors.length; ai++) {
           const ax = hEdgeAnchors[ai];
-          probes.push({ x: ax, y: cy - halfH - d, tier: si * 3 + 0.35 + ai * 0.12, axis: 'v' });
-          probes.push({ x: ax, y: cy + halfH + d, tier: si * 3 + 0.4 + ai * 0.12, axis: 'v' });
+          probes.push({ x: ax, y: cy - halfH - padTop - d, tier: si * 2.6 + 0.25 + ai * 0.12, axis: 'v', side: 'up' });
+          probes.push({ x: ax, y: cy + halfH + padBot + d, tier: si * 2.6 + 0.3 + ai * 0.12, axis: 'v', side: 'dn' });
         }
       } else {
-        // Vertical text: Above & Below first, then Left & Right flanks
         for (let ai = 0; ai < hEdgeAnchors.length; ai++) {
           const ax = hEdgeAnchors[ai];
-          probes.push({ x: ax, y: cy - halfH - d, tier: si * 3 + ai * 0.15 + 0, axis: 'v' });
-          probes.push({ x: ax, y: cy + halfH + d, tier: si * 3 + ai * 0.15 + 0.08, axis: 'v' });
+          probes.push({ x: ax, y: cy - halfH - padTop - d, tier: si * 2.6 + ai * 0.12, axis: 'v', side: 'up' });
+          probes.push({ x: ax, y: cy + halfH + padBot + d, tier: si * 2.6 + ai * 0.12 + 0.05, axis: 'v', side: 'dn' });
         }
         for (let ai = 0; ai < vEdgeAnchors.length; ai++) {
           const ay = vEdgeAnchors[ai];
-          probes.push({ x: cx + halfW + d, y: ay, tier: si * 3 + 0.35 + ai * 0.12, axis: 'h' });
-          probes.push({ x: cx - halfW - d, y: ay, tier: si * 3 + 0.4 + ai * 0.12, axis: 'h' });
+          probes.push({ x: cx + halfW + padRight + d, y: ay, tier: si * 2.6 + 0.25 + ai * 0.12, axis: 'h', side: 'rt' });
+          probes.push({ x: cx - halfW - padLeft - d, y: ay, tier: si * 2.6 + 0.3 + ai * 0.12, axis: 'h', side: 'lt' });
         }
       }
     }
@@ -1712,61 +2172,112 @@ export function buildAutoBalloonMarkers(
       const py = Math.max(radius + 3, Math.min(pageHeight - radius - 3, probe.y));
       const seg = computeLeaderLineSegment(px, py, radius, b);
       const leaderLen = seg ? Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1) : 0;
-      const excessLen = Math.max(0, leaderLen - radius * 2.0);
+      const excessLen = Math.max(0, leaderLen - radius * 2.6);
 
-      // Strongly favor keeping balloons tight & close to their own capture box
+      // Strongly favor tight, short leaders hugging the dimension box
       let penalty =
-        probe.tier * 10.5 +
-        leaderLen * 2.4 +
-        excessLen * 4.2;
-      if (outOfBounds) penalty += 320;
-      // Penalize any clamp-induced slant so strict horizontal/vertical placement always wins
-      if (seg && Math.abs(seg.x1 - seg.x2) > 0.25 && Math.abs(seg.y1 - seg.y2) > 0.25) {
-        penalty += 450;
-      }
-      const circleRect: Rect = {
-        x: px - radius - 1.5,
-        y: py - radius - 1.5,
-        width: (radius + 1.5) * 2,
-        height: (radius + 1.5) * 2,
-      };
+        probe.tier * 8.5 +
+        leaderLen * 2.6 +
+        excessLen * 6.5;
 
-      // 1. Balloon-to-balloon clearance
-      for (const p of fixedExisting) {
-        const d = Math.hypot(px - p.x, py - p.y);
-        const minSep = radius + p.r + 3.5;
-        if (d < minSep) penalty += (minSep - d) * 65;
-      }
-      for (const p of placed) {
-        const d = Math.hypot(px - p.x, py - p.y);
-        if (d < minCenterGap) penalty += (minCenterGap - d) * 65;
-        if (p.tagRect && rectsIntersect(circleRect, p.tagRect)) {
-          penalty += 95;
+      // Coherence bonus for staying on an aligned ordinate row / vertical stack's clean outward rail
+      if (pref) {
+        if (probe.side === pref.side) {
+          penalty -= probe.alignedRail ? 38 : 22;
+        } else {
+          penalty += 34;
         }
       }
 
-      // 2. Balloon must NOT overlap any dimension text box
-      for (let oi = 0; oi < fullBoxes.length; oi++) {
-        if (rectsIntersect(circleRect, fullBoxes[oi])) penalty += 220;
-      }
-      for (const eb of existingBoxes) {
-        if (rectsIntersect(circleRect, eb)) penalty += 220;
+      if (outOfBounds) penalty += 420;
+      // Penalize any clamp-induced slant so strict horizontal/vertical placement always wins
+      if (seg && Math.abs(seg.x1 - seg.x2) > 0.25 && Math.abs(seg.y1 - seg.y2) > 0.25) {
+        penalty += 520;
       }
 
-      // 3. Leader line MUST NOT cross through ANY other dimension's capture box or another leader!
+      const circleRect: Rect = {
+        x: px - radius - 1.2,
+        y: py - radius - 1.2,
+        width: (radius + 1.2) * 2,
+        height: (radius + 1.2) * 2,
+      };
+      const tightCircleRect: Rect = {
+        x: px - radius - 0.6,
+        y: py - radius - 0.6,
+        width: (radius + 0.6) * 2,
+        height: (radius + 0.6) * 2,
+      };
+
+      // 1. Balloon-to-balloon clearance & never sitting on another balloon's leader line
+      for (const p of fixedExisting) {
+        const d = Math.hypot(px - p.x, py - p.y);
+        const minSep = radius + p.r + minBalloonGap;
+        if (d < minSep) penalty += (minSep - d) * 85;
+        if (
+          p.leader &&
+          segmentIntersectsRect(p.leader.x1, p.leader.y1, p.leader.x2, p.leader.y2, tightCircleRect)
+        ) {
+          penalty += 260;
+        }
+      }
+      for (const p of placed) {
+        const d = Math.hypot(px - p.x, py - p.y);
+        if (d < minCenterGap) penalty += (minCenterGap - d) * 85;
+        if (
+          p.leader &&
+          segmentIntersectsRect(p.leader.x1, p.leader.y1, p.leader.x2, p.leader.y2, tightCircleRect)
+        ) {
+          penalty += 280;
+        }
+        if (reserveTagSpace && p.tagRect && rectsIntersect(circleRect, p.tagRect)) {
+          penalty += 18;
+        }
+      }
+
+      // 2. Balloon must NOT overlap any dimension box or non-dimension drawing text (THRU/SLOT/TYP/0/A)
+      for (let oi = 0; oi < fullBoxes.length; oi++) {
+        if (rectsIntersect(circleRect, fullBoxes[oi])) penalty += 260;
+      }
+      for (const eb of existingBoxes) {
+        if (rectsIntersect(circleRect, eb)) penalty += 240;
+      }
+      for (const tb of textObstacles) {
+        if (rectsIntersect(circleRect, tb)) penalty += 165;
+      }
+
+      // 3. Prefer open white space outside CAD part geometry via vector ink-density grid
+      if (inkGrid) {
+        penalty += sampleInkGridDensity(inkGrid, circleRect) * 44;
+      }
+
+      // 4. Leader line MUST NOT cross through ANY other dimension box, balloon circle, or leader!
       if (seg) {
         for (let oi = 0; oi < captureBoxes.length; oi++) {
           if (oi === ci) continue;
           if (segmentIntersectsRect(seg.x1, seg.y1, seg.x2, seg.y2, captureBoxes[oi])) {
-            penalty += 520;
+            penalty += 540;
           }
         }
         for (const eb of existingBoxes) {
           if (segmentIntersectsRect(seg.x1, seg.y1, seg.x2, seg.y2, eb)) {
-            penalty += 420;
+            penalty += 440;
+          }
+        }
+        for (const tb of textObstacles) {
+          if (segmentIntersectsRect(seg.x1, seg.y1, seg.x2, seg.y2, tb)) {
+            penalty += 85;
           }
         }
         for (const p of placed) {
+          const pRect: Rect = {
+            x: p.x - p.r - 0.6,
+            y: p.y - p.r - 0.6,
+            width: (p.r + 0.6) * 2,
+            height: (p.r + 0.6) * 2,
+          };
+          if (segmentIntersectsRect(seg.x1, seg.y1, seg.x2, seg.y2, pRect)) {
+            penalty += 280;
+          }
           if (
             p.leader &&
             segmentsIntersect(
@@ -1780,10 +2291,19 @@ export function buildAutoBalloonMarkers(
               p.leader.y2,
             )
           ) {
-            penalty += 180;
+            penalty += 260;
           }
         }
         for (const e of fixedExisting) {
+          const eRect: Rect = {
+            x: e.x - e.r - 0.6,
+            y: e.y - e.r - 0.6,
+            width: (e.r + 0.6) * 2,
+            height: (e.r + 0.6) * 2,
+          };
+          if (segmentIntersectsRect(seg.x1, seg.y1, seg.x2, seg.y2, eRect)) {
+            penalty += 240;
+          }
           if (
             e.leader &&
             segmentsIntersect(
@@ -1797,54 +2317,63 @@ export function buildAutoBalloonMarkers(
               e.leader.y2,
             )
           ) {
-            penalty += 150;
+            penalty += 220;
           }
         }
+        if (inkGrid && leaderLen > baseGap + 2) {
+          const midRect: Rect = {
+            x: (seg.x1 + seg.x2) / 2 - 2,
+            y: (seg.y1 + seg.y2) / 2 - 2,
+            width: 4,
+            height: 4,
+          };
+          penalty += sampleInkGridDensity(inkGrid, midRect) * 16;
+        }
       }
 
-      // 4. Evaluate companion tag slots glued to this balloon (Outward, Above, Below)
-      // Cap tag penalty so minor tag crowding never pushes a balloon far away from its dimension!
-      const tagSlots: Rect[] = [];
-      const dxBox = px - cx;
-      const dyBox = py - cy;
-      if (dxBox >= 0) {
-        tagSlots.push({ x: px + radius + tagGap, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height });
-      } else {
-        tagSlots.push({ x: px - radius - tagGap - tagSz.width, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height });
-      }
-      if (Math.abs(dyBox) > halfH) {
-        tagSlots.push(
-          dxBox >= 0
-            ? { x: px - radius - tagGap - tagSz.width, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height }
-            : { x: px + radius + tagGap, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height },
-        );
-      }
-      tagSlots.push({ x: px - tagSz.width / 2, y: py - radius - tagGap - tagSz.height, width: tagSz.width, height: tagSz.height });
-      tagSlots.push({ x: px - tagSz.width / 2, y: py + radius + tagGap, width: tagSz.width, height: tagSz.height });
-
-      let bestSlotPen = Infinity;
+      // 5. Optional companion tag clearance (ONLY when showDimensionLabels is enabled!)
       let chosenSlot: Rect | null = null;
-      for (let ti = 0; ti < tagSlots.length; ti++) {
-        const slot = tagSlots[ti];
-        let sp = ti * 3;
-        if (slot.x < 2 || slot.x + slot.width > pageWidth - 2 || slot.y < 2 || slot.y + slot.height > pageHeight - 2) {
-          sp += 60;
+      if (reserveTagSpace && tagSz) {
+        const tagSlots: Rect[] = [];
+        const dxBox = px - cx;
+        const dyBox = py - cy;
+        if (dxBox >= 0) {
+          tagSlots.push({ x: px + radius + tagGap, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height });
+        } else {
+          tagSlots.push({ x: px - radius - tagGap - tagSz.width, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height });
         }
-        for (let oi = 0; oi < captureBoxes.length; oi++) {
-          if (rectsIntersect(slot, captureBoxes[oi])) sp += 55;
+        if (Math.abs(dyBox) > halfH) {
+          tagSlots.push(
+            dxBox >= 0
+              ? { x: px - radius - tagGap - tagSz.width, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height }
+              : { x: px + radius + tagGap, y: py - tagSz.height / 2, width: tagSz.width, height: tagSz.height },
+          );
         }
-        for (const p of placed) {
-          const pr: Rect = { x: p.x - p.r - 1, y: p.y - p.r - 1, width: (p.r + 1) * 2, height: (p.r + 1) * 2 };
-          if (rectsIntersect(slot, pr)) sp += 70;
-          if (p.tagRect && rectsIntersect(slot, p.tagRect)) sp += 55;
-          if (p.leader && segmentIntersectsRect(p.leader.x1, p.leader.y1, p.leader.x2, p.leader.y2, slot)) sp += 40;
+        tagSlots.push({ x: px - tagSz.width / 2, y: py - radius - tagGap - tagSz.height, width: tagSz.width, height: tagSz.height });
+        tagSlots.push({ x: px - tagSz.width / 2, y: py + radius + tagGap, width: tagSz.width, height: tagSz.height });
+
+        let bestSlotPen = Infinity;
+        for (let ti = 0; ti < tagSlots.length; ti++) {
+          const slot = tagSlots[ti];
+          let sp = ti * 2;
+          if (slot.x < 2 || slot.x + slot.width > pageWidth - 2 || slot.y < 2 || slot.y + slot.height > pageHeight - 2) {
+            sp += 45;
+          }
+          for (let oi = 0; oi < captureBoxes.length; oi++) {
+            if (rectsIntersect(slot, captureBoxes[oi])) sp += 40;
+          }
+          for (const p of placed) {
+            const pr: Rect = { x: p.x - p.r - 1, y: p.y - p.r - 1, width: (p.r + 1) * 2, height: (p.r + 1) * 2 };
+            if (rectsIntersect(slot, pr)) sp += 45;
+            if (p.tagRect && rectsIntersect(slot, p.tagRect)) sp += 35;
+          }
+          if (sp < bestSlotPen) {
+            bestSlotPen = sp;
+            chosenSlot = slot;
+          }
         }
-        if (sp < bestSlotPen) {
-          bestSlotPen = sp;
-          chosenSlot = slot;
-        }
+        penalty += Math.min(18, bestSlotPen * 0.22);
       }
-      penalty += Math.min(34, bestSlotPen * 0.35);
 
       if (penalty < bestPenalty) {
         bestPenalty = penalty;
@@ -1854,7 +2383,6 @@ export function buildAutoBalloonMarkers(
         bestLeader = seg;
         bestTagRect = chosenSlot;
       }
-      if (bestPenalty < 18) break;
     }
 
     placed.push({
@@ -1877,9 +2405,10 @@ export function buildAutoBalloonMarkers(
     });
   }
 
-  // Axis-locked collision relaxation: only slides balloons outward along their orthogonal axis
-  // (never tilting horizontal/vertical leaders into diagonals) and never introducing crossings.
-  for (let iter = 0; iter < 10; iter++) {
+  // Bounded axis-locked collision relaxation: gently nudges any residual overlaps outward along
+  // their orthogonal axis while strictly capping max leader length so leaders NEVER grow long.
+  const maxRelaxLeader = Math.max(effectiveStyle.size * 2.1, 14);
+  for (let iter = 0; iter < 6; iter++) {
     let movedAny = false;
     for (let i = 0; i < placed.length; i++) {
       let fx = 0;
@@ -1895,7 +2424,7 @@ export function buildAutoBalloonMarkers(
         const dy = a.y - b.y;
         const d = Math.hypot(dx, dy) || 0.01;
         if (d < minCenterGap) {
-          const push = (minCenterGap - d) * 0.6;
+          const push = (minCenterGap - d) * 0.55;
           if (a.axis === 'h') {
             fx += (a.x >= ownCx ? 1 : -1) * push;
           } else {
@@ -1907,9 +2436,9 @@ export function buildAutoBalloonMarkers(
       for (const box of fullBoxes) {
         if (rectsIntersect(cr, box)) {
           if (a.axis === 'h') {
-            fx += (a.x >= ownCx ? 1 : -1) * 4;
+            fx += (a.x >= ownCx ? 1 : -1) * 3.5;
           } else {
-            fy += (a.y >= ownCy ? 1 : -1) * 4;
+            fy += (a.y >= ownCy ? 1 : -1) * 3.5;
           }
         }
       }
@@ -1917,17 +2446,52 @@ export function buildAutoBalloonMarkers(
         const nx = a.axis === 'h' ? Math.max(radius + 3, Math.min(pageWidth - radius - 3, a.x + fx)) : a.x;
         const ny = a.axis === 'v' ? Math.max(radius + 3, Math.min(pageHeight - radius - 3, a.y + fy)) : a.y;
         const nextSeg = computeLeaderLineSegment(nx, ny, radius, ownBox);
-        let createsCrossing = false;
+        const nextLen = nextSeg ? Math.hypot(nextSeg.x2 - nextSeg.x1, nextSeg.y2 - nextSeg.y1) : 0;
+        if (nextLen > maxRelaxLeader) continue;
+
+        let createsConflict = false;
         if (nextSeg) {
           for (let oi = 0; oi < captureBoxes.length; oi++) {
             if (oi === a.candIdx) continue;
             if (segmentIntersectsRect(nextSeg.x1, nextSeg.y1, nextSeg.x2, nextSeg.y2, captureBoxes[oi])) {
-              createsCrossing = true;
+              createsConflict = true;
               break;
             }
           }
+          if (!createsConflict) {
+            for (let j = 0; j < placed.length; j++) {
+              if (i === j) continue;
+              const other = placed[j];
+              const oRect: Rect = {
+                x: other.x - other.r - 0.5,
+                y: other.y - other.r - 0.5,
+                width: (other.r + 0.5) * 2,
+                height: (other.r + 0.5) * 2,
+              };
+              if (segmentIntersectsRect(nextSeg.x1, nextSeg.y1, nextSeg.x2, nextSeg.y2, oRect)) {
+                createsConflict = true;
+                break;
+              }
+              if (
+                other.leader &&
+                segmentsIntersect(
+                  nextSeg.x1,
+                  nextSeg.y1,
+                  nextSeg.x2,
+                  nextSeg.y2,
+                  other.leader.x1,
+                  other.leader.y1,
+                  other.leader.x2,
+                  other.leader.y2,
+                )
+              ) {
+                createsConflict = true;
+                break;
+              }
+            }
+          }
         }
-        if (!createsCrossing) {
+        if (!createsConflict) {
           a.x = nx;
           a.y = ny;
           a.leader = nextSeg;

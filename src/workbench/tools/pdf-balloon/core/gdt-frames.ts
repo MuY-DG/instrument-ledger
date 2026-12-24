@@ -8,6 +8,25 @@ import {
   type SimpleSegment,
 } from './gdt-symbols';
 
+export interface PageInkGrid {
+  cellSize: number;
+  cols: number;
+  rows: number;
+  /** Accumulated drawing-geometry stroke weight per cell (0..255) */
+  counts: Uint8Array;
+}
+
+export interface PageVectorGeometry {
+  frames: VectorGdtFrame[];
+  /** Compact vector primitives retained for local ROI detection of Ø prefixes and ( ) delimiters */
+  smallPrimitives: FrameVectorPrimitive[];
+  /** Merged horizontal & vertical axis segments for detecting wrapping basic-dimension [ ] boxes */
+  hSegs: AxisHSegment[];
+  vSegs: AxisVSegment[];
+  /** Coarse 2D drawing-geometry ink grid for placing balloons in open white space */
+  inkGrid?: PageInkGrid;
+}
+
 export interface VectorGdtFrame {
   /** Outer bounding box of the entire GD&T feature control frame in viewport scale=1 coords */
   bbox: Rect;
@@ -571,23 +590,312 @@ export function detectVectorGdtFramesFromPrimitives(
 }
 
 /**
- * Extracts multi-compartment GD&T feature control frames from a PDF.js page operator list
- * and classifies Compartment 0 vector strokes into the exact 14 ISO/ASME special symbols
- * plus optional Compartment 1 vector Ø diameter zones.
- *
- * Splits batched CAD `constructPath` commands into individual `moveTo` subpaths so even
- * SolidWorks / AutoCAD PDFs that pack thousands of page lines into one giant `constructPath`
- * are parsed with 100% accuracy.
+ * Samples normalized drawing-geometry ink density (0..1) inside `rect` on `inkGrid`.
+ * Returns 0 in open white space and approaches 1 over dense CAD part geometry.
  */
-export async function extractVectorGdtFrames(
+export function sampleInkGridDensity(inkGrid: PageInkGrid | undefined, rect: Rect): number {
+  if (!inkGrid || inkGrid.cols <= 0 || inkGrid.rows <= 0) return 0;
+  const cs = inkGrid.cellSize;
+  const c0 = Math.max(0, Math.floor(rect.x / cs));
+  const c1 = Math.min(inkGrid.cols - 1, Math.floor((rect.x + rect.width) / cs));
+  const r0 = Math.max(0, Math.floor(rect.y / cs));
+  const r1 = Math.min(inkGrid.rows - 1, Math.floor((rect.y + rect.height) / cs));
+  if (c1 < c0 || r1 < r0) return 0;
+  let sum = 0;
+  let cells = 0;
+  for (let r = r0; r <= r1; r++) {
+    const rowOff = r * inkGrid.cols;
+    for (let c = c0; c <= c1; c++) {
+      sum += Math.min(8, inkGrid.counts[rowOff + c]);
+      cells++;
+    }
+  }
+  if (!cells) return 0;
+  return Math.min(1, sum / (cells * 4.5));
+}
+
+/**
+ * Detects a standalone vector-drawn Ø diameter symbol immediately preceding a normal
+ * dimension text span (e.g. SolidWorks drawing Ø as circle + diagonal slash to the left
+ * of "11.00 +0.08/0.00 THRU" or "3.38±0.10 THRU").
+ */
+export function detectLeadingVectorDiameter(
+  textBbox: Rect,
+  orientation: 0 | 90 | 180 | 270,
+  fontHeight: number,
+  primitives: readonly FrameVectorPrimitive[],
+): Rect | null {
+  if (!primitives.length || (orientation !== 0 && orientation !== 270)) return null;
+  const fh = Math.max(4, fontHeight);
+  const roi: Rect =
+    orientation === 0
+      ? {
+          x: textBbox.x - fh * 1.65,
+          y: textBbox.y - fh * 0.45,
+          width: fh * 1.9,
+          height: textBbox.height + fh * 0.9,
+        }
+      : {
+          x: textBbox.x - fh * 0.45,
+          y: textBbox.y + textBbox.height - fh * 0.25,
+          width: textBbox.width + fh * 0.9,
+          height: fh * 1.9,
+        };
+
+  const rx1 = roi.x + roi.width;
+  const ry1 = roi.y + roi.height;
+  const maxPrimSpan = fh * 1.45;
+  const nearby: FrameVectorPrimitive[] = [];
+  for (const p of primitives) {
+    if (p.x2 < roi.x || p.x > rx1 || p.y2 < roi.y || p.y > ry1) continue;
+    if (p.x2 - p.x > maxPrimSpan || p.y2 - p.y > maxPrimSpan) continue;
+    nearby.push(p);
+  }
+  if (!nearby.length) return null;
+
+  const mergeMargin = Math.max(1.2, fh * 0.14);
+  const used = new Uint8Array(nearby.length);
+  let bestRect: Rect | null = null;
+  let bestGap = Infinity;
+
+  for (let i = 0; i < nearby.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const group: FrameVectorPrimitive[] = [nearby[i]];
+    let gx0 = nearby[i].x;
+    let gy0 = nearby[i].y;
+    let gx1 = nearby[i].x2;
+    let gy1 = nearby[i].y2;
+
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (let j = 0; j < nearby.length; j++) {
+        if (used[j]) continue;
+        const p = nearby[j];
+        if (
+          p.x <= gx1 + mergeMargin &&
+          p.x2 >= gx0 - mergeMargin &&
+          p.y <= gy1 + mergeMargin &&
+          p.y2 >= gy0 - mergeMargin
+        ) {
+          used[j] = 1;
+          group.push(p);
+          if (p.x < gx0) gx0 = p.x;
+          if (p.y < gy0) gy0 = p.y;
+          if (p.x2 > gx1) gx1 = p.x2;
+          if (p.y2 > gy1) gy1 = p.y2;
+          expanded = true;
+        }
+      }
+    }
+
+    const gw = gx1 - gx0;
+    const gh = gy1 - gy0;
+    const maxDim = Math.max(gw, gh);
+    if (maxDim < fh * 0.42 || maxDim > fh * 1.45) continue;
+
+    const gap =
+      orientation === 0
+        ? textBbox.x - gx1
+        : gy0 - (textBbox.y + textBbox.height);
+    if (gap < -fh * 0.25 || gap > fh * 0.85) continue;
+
+    // Cross-axis alignment check: Ø center must line up with text center
+    const crossOk =
+      orientation === 0
+        ? Math.abs((gy0 + gy1) / 2 - (textBbox.y + textBbox.height / 2)) <=
+          Math.max(fh * 0.65, textBbox.height * 0.55)
+        : Math.abs((gx0 + gx1) / 2 - (textBbox.x + textBbox.width / 2)) <=
+          Math.max(fh * 0.65, textBbox.width * 0.55);
+    if (!crossOk) continue;
+
+    const segs = group.flatMap((g) => g.segs);
+    if (isVectorGlyphDiameterSymbol(segs, orientation) && Math.abs(gap) < bestGap) {
+      bestGap = Math.abs(gap);
+      bestRect = { x: gx0, y: gy0, width: gw, height: gh };
+    }
+  }
+
+  return bestRect;
+}
+
+/**
+ * Detects vector-drawn reference parentheses `( 268.00 )` or tight basic-dimension frames `[ 176.94 ]`
+ * immediately wrapping a dimension box so capture highlights and balloon placement never clip or
+ * collide with the delimiters.
+ */
+export function detectWrappingVectorDelimiters(
+  textBbox: Rect,
+  orientation: 0 | 90 | 180 | 270,
+  fontHeight: number,
+  primitives: readonly FrameVectorPrimitive[],
+  hSegs: readonly AxisHSegment[] = [],
+  vSegs: readonly AxisVSegment[] = [],
+): { kind: 'parens' | 'basic'; bbox: Rect } | null {
+  if (orientation !== 0 && orientation !== 270) return null;
+  const fh = Math.max(4, fontHeight);
+
+  // 1. Symmetric vector reference parentheses ( ... )
+  if (primitives.length) {
+    if (orientation === 0) {
+      const cy = textBbox.y + textBbox.height / 2;
+      let leftParen: FrameVectorPrimitive | null = null;
+      let rightParen: FrameVectorPrimitive | null = null;
+      for (const p of primitives) {
+        if (p.segs.length < 4) continue;
+        const pw = p.x2 - p.x;
+        const ph = p.y2 - p.y;
+        if (pw > fh * 0.45 || ph < fh * 0.82 || ph > fh * 1.75) continue;
+        const pcy = (p.y + p.y2) / 2;
+        if (Math.abs(pcy - cy) > Math.max(fh * 0.45, textBbox.height * 0.45)) continue;
+        if (p.x2 >= textBbox.x - fh * 0.65 && p.x <= textBbox.x + 2.8) {
+          if (!leftParen || p.x2 > leftParen.x2) leftParen = p;
+        } else if (
+          p.x <= textBbox.x + textBbox.width + fh * 0.65 &&
+          p.x2 >= textBbox.x + textBbox.width - 2.8
+        ) {
+          if (!rightParen || p.x < rightParen.x) rightParen = p;
+        }
+      }
+      if (leftParen && rightParen) {
+        const minX = Math.min(leftParen.x, textBbox.x);
+        const maxX = Math.max(rightParen.x2, textBbox.x + textBbox.width);
+        const minY = Math.min(leftParen.y, rightParen.y, textBbox.y);
+        const maxY = Math.max(leftParen.y2, rightParen.y2, textBbox.y + textBbox.height);
+        return {
+          kind: 'parens',
+          bbox: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+        };
+      }
+    } else {
+      const cx = textBbox.x + textBbox.width / 2;
+      let botParen: FrameVectorPrimitive | null = null;
+      let topParen: FrameVectorPrimitive | null = null;
+      for (const p of primitives) {
+        if (p.segs.length < 4) continue;
+        const pw = p.x2 - p.x;
+        const ph = p.y2 - p.y;
+        if (ph > fh * 0.45 || pw < fh * 0.82 || pw > fh * 1.75) continue;
+        const pcx = (p.x + p.x2) / 2;
+        if (Math.abs(pcx - cx) > Math.max(fh * 0.45, textBbox.width * 0.45)) continue;
+        if (p.y2 >= textBbox.y - fh * 0.65 && p.y <= textBbox.y + 2.8) {
+          if (!topParen || p.y2 > topParen.y2) topParen = p;
+        } else if (
+          p.y <= textBbox.y + textBbox.height + fh * 0.65 &&
+          p.y2 >= textBbox.y + textBbox.height - 2.8
+        ) {
+          if (!botParen || p.y < botParen.y) botParen = p;
+        }
+      }
+      if (topParen && botParen) {
+        const minX = Math.min(topParen.x, botParen.x, textBbox.x);
+        const maxX = Math.max(topParen.x2, botParen.x2, textBbox.x + textBbox.width);
+        const minY = Math.min(topParen.y, textBbox.y);
+        const maxY = Math.max(botParen.y2, textBbox.y + textBbox.height);
+        return {
+          kind: 'parens',
+          bbox: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+        };
+      }
+    }
+  }
+
+  // 2. Tight basic-dimension box [ 176.94 ] formed by 4 enclosing axis segments
+  if (hSegs.length && vSegs.length) {
+    const padX = Math.max(3, fh * 0.72);
+    const padY = Math.max(3, fh * 0.55);
+    const x0 = textBbox.x;
+    const x1 = textBbox.x + textBbox.width;
+    const y0 = textBbox.y;
+    const y1 = textBbox.y + textBbox.height;
+
+    const topCandidates = hSegs.filter(
+      (h) =>
+        h.y >= y0 - padY &&
+        h.y <= y0 + 2.2 &&
+        h.x1 <= x0 + 2.2 &&
+        h.x2 >= x1 - 2.2 &&
+        h.x2 - h.x1 <= textBbox.width + padX * 2.4,
+    );
+    const botCandidates = hSegs.filter(
+      (h) =>
+        h.y >= y1 - 2.2 &&
+        h.y <= y1 + padY &&
+        h.x1 <= x0 + 2.2 &&
+        h.x2 >= x1 - 2.2 &&
+        h.x2 - h.x1 <= textBbox.width + padX * 2.4,
+    );
+    for (const th of topCandidates) {
+      for (const bh of botCandidates) {
+        if (Math.abs(th.x1 - bh.x1) > 1.8 || Math.abs(th.x2 - bh.x2) > 1.8) continue;
+        const bx0 = Math.min(th.x1, bh.x1);
+        const bx1 = Math.max(th.x2, bh.x2);
+        const by0 = th.y;
+        const by1 = bh.y;
+        const hasLeft = vSegs.some(
+          (v) => Math.abs(v.x - bx0) <= 1.6 && v.y1 <= by0 + 1.6 && v.y2 >= by1 - 1.6,
+        );
+        const hasRight = vSegs.some(
+          (v) => Math.abs(v.x - bx1) <= 1.6 && v.y1 <= by0 + 1.6 && v.y2 >= by1 - 1.6,
+        );
+        if (hasLeft && hasRight) {
+          return {
+            kind: 'basic',
+            bbox: { x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0 },
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts multi-compartment GD&T feature control frames, compact symbol primitives,
+ * axis segments, and a coarse drawing-geometry ink grid in a single PDF operator-list pass.
+ */
+export async function extractPageVectorGeometry(
   page: PDFPageProxy,
   viewportTransform: readonly number[],
+  pageWidth = 0,
+  pageHeight = 0,
   options: { region?: Rect } = {},
-): Promise<VectorGdtFrame[]> {
+): Promise<PageVectorGeometry> {
   const hSegs: AxisHSegment[] = [];
   const vSegs: AxisVSegment[] = [];
   const primitives: FrameVectorPrimitive[] = [];
   const region = options.region;
+
+  let inkGrid: PageInkGrid | undefined;
+  if (!region && pageWidth > 0 && pageHeight > 0) {
+    const cellSize = Math.max(6, Math.min(20, Math.round(Math.min(pageWidth, pageHeight) / 70)));
+    const cols = Math.max(1, Math.ceil(pageWidth / cellSize));
+    const rows = Math.max(1, Math.ceil(pageHeight / cellSize));
+    inkGrid = { cellSize, cols, rows, counts: new Uint8Array(cols * rows) };
+  }
+
+  const maxGridSegLen = Math.max(pageWidth, pageHeight) * 0.72;
+  const markGridSeg = (x1: number, y1: number, x2: number, y2: number) => {
+    if (!inkGrid) return;
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    if (len < 0.4 || len > maxGridSegLen) return;
+    const cs = inkGrid.cellSize;
+    const steps = Math.min(48, Math.max(1, Math.ceil(len / (cs * 0.7))));
+    let prevCell = -1;
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const c = Math.floor((x1 + (x2 - x1) * t) / cs);
+      const r = Math.floor((y1 + (y2 - y1) * t) / cs);
+      if (c < 0 || c >= inkGrid.cols || r < 0 || r >= inkGrid.rows) continue;
+      const idx = r * inkGrid.cols + c;
+      if (idx !== prevCell) {
+        if (inkGrid.counts[idx] < 255) inkGrid.counts[idx]++;
+        prevCell = idx;
+      }
+    }
+  };
 
   const registerAxisSeg = (x1: number, y1: number, x2: number, y2: number) => {
     const dx = Math.abs(x2 - x1);
@@ -632,6 +940,10 @@ export async function extractVectorGdtFrames(
       registerAxisSeg(p1[0], p1[1], p2[0], p2[1]);
       registerAxisSeg(p2[0], p2[1], p3[0], p3[1]);
       registerAxisSeg(p3[0], p3[1], p0[0], p0[1]);
+      markGridSeg(p0[0], p0[1], p1[0], p1[1]);
+      markGridSeg(p1[0], p1[1], p2[0], p2[1]);
+      markGridSeg(p2[0], p2[1], p3[0], p3[1]);
+      markGridSeg(p3[0], p3[1], p0[0], p0[1]);
     }
   };
 
@@ -665,11 +977,14 @@ export async function extractVectorGdtFrames(
 
     if (isFilled && subSegs.length <= 5 && ph <= 1.5 && pw >= 2.5 && pw <= 460) {
       hSegs.push({ y: (minY + maxY) / 2, x1: minX, x2: maxX });
+      markGridSeg(minX, (minY + maxY) / 2, maxX, (minY + maxY) / 2);
     } else if (isFilled && subSegs.length <= 5 && pw <= 1.5 && ph >= 2.5 && ph <= 460) {
       vSegs.push({ x: (minX + maxX) / 2, y1: minY, y2: maxY });
+      markGridSeg((minX + maxX) / 2, minY, (minX + maxX) / 2, maxY);
     } else {
       for (const [x1, y1, x2, y2] of subSegs) {
         registerAxisSeg(x1, y1, x2, y2);
+        markGridSeg(x1, y1, x2, y2);
       }
     }
 
@@ -865,5 +1180,28 @@ export async function extractVectorGdtFrames(
     // Non-fatal: return whatever frames were safely parsed
   }
 
-  return detectVectorGdtFramesFromPrimitives(hSegs, vSegs, primitives);
+  const mergedH = mergeAxisHSegments(hSegs);
+  const mergedV = mergeAxisVSegments(vSegs);
+  const frames = detectVectorGdtFramesFromPrimitives(mergedH, mergedV, primitives);
+  return {
+    frames,
+    smallPrimitives: primitives,
+    hSegs: mergedH,
+    vSegs: mergedV,
+    ...(inkGrid ? { inkGrid } : {}),
+  };
+}
+
+/**
+ * Extracts multi-compartment GD&T feature control frames from a PDF.js page operator list
+ * and classifies Compartment 0 vector strokes into the exact 14 ISO/ASME special symbols
+ * plus optional Compartment 1 vector Ø diameter zones.
+ */
+export async function extractVectorGdtFrames(
+  page: PDFPageProxy,
+  viewportTransform: readonly number[],
+  options: { region?: Rect } = {},
+): Promise<VectorGdtFrame[]> {
+  const geom = await extractPageVectorGeometry(page, viewportTransform, 0, 0, options);
+  return geom.frames;
 }
