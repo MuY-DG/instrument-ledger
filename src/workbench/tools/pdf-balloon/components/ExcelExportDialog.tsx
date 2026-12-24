@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { Download, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
 import type { Marker, MarkerDimension, PdfSession, ToleranceStandard } from '../types';
 import {
-  dimensionSourceLabel,
+  dimensionDetailedLabel,
   formatNumberCompact,
   recalculateMarkerDimension,
   resolveActiveToleranceStandard,
 } from '../core/tolerance-rules';
+import { GdtSymbolIcon } from './GdtSymbolIcon';
 import {
   resolveExcelImageFormat,
   type ExcelImageFormat,
@@ -383,7 +384,10 @@ export function ExcelExportDialog({
                     </td>
                     <td>
                       <span className={`dim-source-pill kind-${dim?.sourceKind ?? 'none'}`}>
-                        {dim ? dimensionSourceLabel(dim.sourceKind) : '未识别'}
+                        {dim?.sourceKind === 'gdt' && dim.gdtSymbol && (
+                          <GdtSymbolIcon symbol={dim.gdtSymbol} size={11} />
+                        )}
+                        <span>{dim ? dimensionDetailedLabel(dim) : '未识别'}</span>
                       </span>
                     </td>
                     <td className="excel-col-page">P{marker.page}</td>

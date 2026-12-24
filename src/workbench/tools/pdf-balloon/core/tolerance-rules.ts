@@ -1,10 +1,31 @@
 import type {
+  DimensionFeatureSymbol,
   DimensionSourceKind,
   MarkerDimension,
   Rect,
   ToleranceRange,
   ToleranceStandard,
 } from '../types';
+import {
+  CANONICAL_GDT_SYMBOLS,
+  GDT_CATEGORIES,
+  NORMAL_DIMENSION_SYMBOLS,
+  SPECIAL_TOLERANCE_SYMBOLS,
+  canonicalizeGdtSymbol,
+  getFeatureSymbolLabel,
+  getGdtSymbolMeta,
+  type GdtSymbolChar,
+} from './gdt-symbols';
+
+export {
+  CANONICAL_GDT_SYMBOLS,
+  GDT_CATEGORIES,
+  NORMAL_DIMENSION_SYMBOLS,
+  SPECIAL_TOLERANCE_SYMBOLS,
+  canonicalizeGdtSymbol,
+  getFeatureSymbolLabel,
+  getGdtSymbolMeta,
+};
 
 export const DEFAULT_STANDARD_ID = 'default-standard-v2';
 export const LEGACY_STANDARD_ID = 'builtin-standard-legacy';
@@ -38,28 +59,16 @@ export const BUILTIN_TOLERANCE_STANDARDS: ToleranceStandard[] = [
   },
 ];
 
+/** The 14 standard GD&T special tolerance symbols + accepted Unicode fallback aliases */
 export const GDT_SYMBOLS = [
-  '⏥', // Flatness 平面度
-  '▱', // Parallelogram flatness fallback
-  '⌖', // Position 位置度
-  '◎', // Concentricity 同轴度/同心度
-  '○', // Circularity 圆度
-  '⌭', // Cylindricity 圆柱度
-  '⏤', // Straightness 直线度
-  '⊥', // Perpendicularity 垂直度
-  '∥', // Parallelism 平行度
-  '∠', // Angularity 倾斜度
-  '↗', // Circular runout 圆跳动
-  '⌰', // Total runout 全跳动
-  '⌒', // Profile of a line 线轮廓度
-  '⌓', // Profile of a surface 面轮廓度
-  '⌯', // Symmetry 对称度
-  '⌴', // Counterbore
-  '⌵', // Countersink
-  '⏊', // Perpendicularity alt
+  ...CANONICAL_GDT_SYMBOLS,
+  '⎯',
+  '▱',
+  '⏊',
+  '‖',
+  '⊕',
+  '≡',
 ] as const;
-
-const GDT_SYMBOL_SET = new Set<string>(GDT_SYMBOLS);
 
 function roundMetric(value: number): number {
   const rounded = Math.round(value * 100000) / 100000;
@@ -161,8 +170,6 @@ export function lookupTolerance(
       return { tolPlus: r.tolPlus, tolMinus: r.tolMinus };
     }
   }
-  // If value meets or exceeds the top finite ceiling (e.g. d >= 2000 on 1000<=d<2000),
-  // gracefully fall back to the highest bracket rather than leaving tolerances blank.
   const top = sorted[sorted.length - 1];
   if (top && nominal >= top.min) {
     return { tolPlus: top.tolPlus, tolMinus: top.tolMinus };
@@ -179,7 +186,10 @@ export function normalizeAsciiDigits(input: string): string {
     .replace(/\uFF3B/g, '[')
     .replace(/\uFF3D/g, ']')
     .replace(/[\u00D7\uFF0A]/g, '*')
-    .replace(/[∅ΦφФø]/g, 'Ø')
+    .replace(/%%[cC]/g, 'Ø')
+    .replace(/[∅⌀ΦφϕФфø]/g, 'Ø')
+    // OCR often reads Ø as Greek θ right before digits
+    .replace(/θ(?=\s*\d)/g, 'Ø')
     .replace(/(\d)\s*[士土]\s*(\d)/g, '$1±$2')
     .replace(/\u00A0/g, ' ');
 }
@@ -202,6 +212,8 @@ const DISALLOWED_PATTERNS: RegExp[] = [
   /^\s*\d+\s*\/\s*\d+\s*$/,
   // Tolerance table interval formulas: 0≤d<6mm, 6<=d<30
   /[≤<>]\s*d\s*[≤<>]/i,
+  // Surface roughness callouts: Ra1.6, Rz6.3, Rt10 (must NOT be misparsed as Radius R!)
+  /^\s*R[aztpmq]\s*\d/i,
   // Engineering standards / electrical / material test units
   /(?:GB\/T|ISO\s*\d|UL\s*94|ROHS|SVHC|REACH|CP65|CPK|VDC|V\s*DC|MPA|KJ\/M|MΩ|Ω|MA\b|%RH|℃|°C|\d+\s*H\b|\d+\s*S\b)/i,
   // Section numbers like "1." or "12." followed by Chinese prose
@@ -214,14 +226,83 @@ function parseSignedNumber(token: string): number {
   return Object.is(v, -0) ? 0 : v;
 }
 
+function normalizeDatumString(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/[\u24C2\u24C1\u24C8\u24C5\u24BB\u24CA]/g, '')
+    .replace(/\((?:M|L|S|P|F|U)\)/gi, '')
+    .split(/[|\s,;/]+/)
+    .map((tok) => tok.trim().toUpperCase())
+    .filter((tok) => /^[A-Z]\d?(?:-[A-Z]\d?)?$/.test(tok));
+  if (!cleaned.length) return undefined;
+  return cleaned.join('|');
+}
+
+function parseGdtBody(
+  body: string,
+  options: {
+    rawText: string;
+    bodyStartIndex: number;
+    prefixTag?: string;
+    gdtSymbol: GdtSymbolChar;
+    gdtDatum?: string;
+    gdtDiameterZone?: boolean;
+    gdtBlank?: boolean;
+  },
+): ParsedDimensionResult | null {
+  const work = body.replace(/^\|+\s*/, '').replace(/\s*\|+$/, '').trim();
+  if (!work) return null;
+
+  // Allow GD&T tolerance values with:
+  // - optional S?Ø cylindrical/spherical tolerance zone
+  // - numeric tolerance value (optionally per-unit /100 or /25*25)
+  // - optional modifiers (Ⓜ, Ⓛ, Ⓢ, Ⓟ, Ⓕ, Ⓤ, (M), (L), (S), CZ, UZ, SZ)
+  // - optional datum references separated by whitespace or '|' (e.g. "A", "A B", "A|B|C", "A-B")
+  const match = work.match(
+    /^(S?Ø)?\s*(\d+(?:\.\d+)?)(?:\s*\/\s*\d+(?:\.\d+)?(?:\s*\*\s*\d+(?:\.\d+)?)?)?(?:\s*(?:[ⓂⓁⓈⓅⒻⓊ]|\([MLSPFU]\)|CZ|UZ|SZ))*(?:\s*[|\s]\s*([A-Z]\d?(?:-[A-Z]\d?)?(?:[ⓂⓁⓈ]|\([MLS]\))?(?:\s*[|\s]\s*[A-Z]\d?(?:-[A-Z]\d?)?(?:[ⓂⓁⓈ]|\([MLS]\))?)*))?$/i,
+  );
+  if (!match) return null;
+
+  const value = roundMetric(Number(match[2]));
+  if (!Number.isFinite(value) || value < 0 || value > 10000) return null;
+
+  const gdtDiameterZone = Boolean(options.gdtDiameterZone || match[1]);
+  const gdtDatum = normalizeDatumString(options.gdtDatum ?? match[3]);
+
+  return {
+    bodyStartIndex: options.bodyStartIndex,
+    bodyEndIndex: options.rawText.length,
+    dimension: {
+      rawText: options.rawText,
+      nominal: options.gdtBlank ? null : value,
+      tolPlus: options.gdtBlank ? null : 0,
+      tolMinus: options.gdtBlank ? null : value,
+      sourceKind: 'gdt',
+      ...(options.prefixTag ? { prefixTag: options.prefixTag } : {}),
+      gdtSymbol: options.gdtSymbol,
+      ...(gdtDiameterZone ? { gdtDiameterZone: true } : {}),
+      ...(gdtDatum ? { gdtDatum } : {}),
+    },
+  };
+}
+
 /**
  * Parse a drawing annotation string into structured MarkerDimension fields.
+ * - The 14 geometric tolerance symbols are classified as Special Symbols (`sourceKind: 'gdt'`).
+ * - `Ø` (直径) and `R` (半径) are classified as Normal Dimensions (`sourceKind: 'standard' | 'explicit'`)
+ *   with `featureSymbol: 'Ø' | 'R'` preserved for display while keeping `nominal` pure numeric.
  * Returns null if the text does not represent a valid engineering dimension or GD&T callout.
  */
 export function parseDimensionText(
   rawInput: string,
   standard: ToleranceStandard,
-  options: { forceGdt?: boolean; gdtSymbol?: string; gdtBlank?: boolean } = {},
+  options: {
+    forceGdt?: boolean;
+    gdtSymbol?: string;
+    gdtDatum?: string;
+    gdtDiameterZone?: boolean;
+    gdtBlank?: boolean;
+  } = {},
 ): ParsedDimensionResult | null {
   const rawText = rawInput.trim();
   if (!rawText) return null;
@@ -231,7 +312,7 @@ export function parseDimensionText(
     return null;
   }
 
-  // 1. Strip key-characteristic prefixes: [number] (e.g. [1], [3]), ▽, ▼ — completely ignored for rule matching.
+  // 1. Strip key-characteristic prefixes: [number] (e.g. [1], [3]), ▽, ▼
   let cursor = 0;
   const prefixes: string[] = [];
   while (cursor < normalized.length) {
@@ -256,54 +337,90 @@ export function parseDimensionText(
   let body = normalized.slice(cursor).trim();
   if (!body) return null;
 
-  // 2. Check GD&T special symbols (either explicit leading Unicode symbol or forced by vector frame detection)
-  let detectedGdtSymbol = options.gdtSymbol;
-  if (!detectedGdtSymbol && body.length > 0 && GDT_SYMBOL_SET.has(body[0])) {
-    detectedGdtSymbol = body[0];
-  }
-  // Handle em-dash / straightness bar ONLY when followed by whitespace + pure numeric value
-  if (!detectedGdtSymbol && /^—\s*Ø?\d/.test(body)) {
-    detectedGdtSymbol = '⏤';
-    body = body.slice(1).trim();
-  } else if (detectedGdtSymbol && body.length > 0 && GDT_SYMBOL_SET.has(body[0])) {
-    body = body.slice(1).trim();
+  // 2. Check the 14 GD&T Special Tolerance Symbols (explicit leading symbol or forced by control frame)
+  let detectedGdtSymbol: GdtSymbolChar | null = options.gdtSymbol
+    ? canonicalizeGdtSymbol(options.gdtSymbol, { allowLooseAliases: true })
+    : null;
+
+  if (!detectedGdtSymbol) {
+    const leadDouble = body.slice(0, 2);
+    if (leadDouble === '↗↗') {
+      detectedGdtSymbol = '⌰';
+      body = body.slice(2).trim();
+    } else if ((leadDouble === '//' || leadDouble === '||') && (options.forceGdt || /^(\/\/|\|\|)\s*\|/.test(body))) {
+      detectedGdtSymbol = '∥';
+      body = body.slice(2).trim();
+    } else if (/^[—─━⎯]\s*(?:\|\s*)?(?:S?Ø)?\d/.test(body)) {
+      detectedGdtSymbol = '⏤';
+      body = body.slice(1).trim();
+    } else {
+      const firstChar = Array.from(body)[0] ?? '';
+      const canonical = canonicalizeGdtSymbol(firstChar, { allowLooseAliases: options.forceGdt });
+      if (canonical) {
+        detectedGdtSymbol = canonical;
+        body = body.slice(firstChar.length).trim();
+      }
+    }
+  } else {
+    // Strip leading symbol if also present at start of body
+    const leadDouble = body.slice(0, 2);
+    if (leadDouble === '↗↗' || leadDouble === '//' || leadDouble === '||') {
+      body = body.slice(2).trim();
+    } else {
+      const firstChar = Array.from(body)[0] ?? '';
+      if (canonicalizeGdtSymbol(firstChar, { allowLooseAliases: true })) {
+        body = body.slice(firstChar.length).trim();
+      }
+    }
   }
 
   if (options.forceGdt || detectedGdtSymbol) {
-    const gdtValMatch = body.match(/^(?:S?Ø)?\s*(\d+(?:\.\d+)?)(?:\s*(?:[ⓂⓁⓈ]|[A-Z](?:\s+[A-Z])*))?$/);
-    if (gdtValMatch) {
-      const value = roundMetric(Number(gdtValMatch[1]));
-      if (Number.isFinite(value) && value >= 0) {
-        return {
-          bodyStartIndex,
-          bodyEndIndex: rawText.length,
-          dimension: {
-            rawText,
-            nominal: options.gdtBlank ? null : value,
-            tolPlus: options.gdtBlank ? null : 0,
-            tolMinus: options.gdtBlank ? null : value,
-            sourceKind: 'gdt',
-            ...(prefixTag ? { prefixTag } : {}),
-            gdtSymbol: detectedGdtSymbol ?? '⏥',
-          },
-        };
-      }
-    }
+    const gdtRes = parseGdtBody(body, {
+      rawText,
+      bodyStartIndex,
+      prefixTag,
+      gdtSymbol: detectedGdtSymbol ?? '⏥',
+      gdtDatum: options.gdtDatum,
+      gdtDiameterZone: options.gdtDiameterZone,
+      gdtBlank: options.gdtBlank,
+    });
+    if (gdtRes) return gdtRes;
     if (options.forceGdt) return null;
   }
 
-  // Strip outer reference parentheses e.g. "(R11.85)" or "(29±0.1)", and stray OCR border brackets
+  // Strip outer reference parentheses e.g. "(R11.85)", "(Ø20)", "(29±0.1)", and stray OCR border bars
   let work = body.replace(/[\]|]+$/g, '').trim();
   if (work.startsWith('(') && work.endsWith(')')) {
     work = work.slice(1, -1).trim();
   }
 
-  // 3. Strip optional reference tag + quantity multiplier + feature prefix
-  // Examples: "a 2*4-6.65", "a Ø3", "2*38-Ø3", "2*34-5.65", "16*Ø26", "8*30.8", "直径3", "R11.85"
-  work = work.replace(/^[a-z]\s+(?=(?:\d+\s*\*|Ø|直径|半径|R\d))/i, '');
-  work = work.replace(/^\d+\s*\*\s*\d+\s*-\s*/, '');
-  work = work.replace(/^\d+\s*\*\s*/, '');
-  work = work.replace(/^(?:S?Ø|SR|R|M|C(?=\d)|直径|半径|深度?|厚度?)\s*/i, '');
+  // Reject surface roughness (e.g. Ra1.6, Rz6.3) even inside parentheses
+  if (/^R[aztpmq]\s*\d/i.test(work)) return null;
+
+  // 3. Strip optional reference tag + quantity multiplier
+  // Examples: "a 2*4-6.65", "a Ø3", "2*38-Ø3", "2*34-5.65", "16*Ø26", "4-Ø10", "4xØ10", "4-R3", "2X R5"
+  work = work.replace(/^[a-z]\s+(?=(?:\d+\s*[*xX-]|S?Ø|SR|直径|半径|R\s*\d))/i, '');
+  work = work.replace(/^\d+\s*[*xX]\s*\d+\s*-\s*/, '');
+  work = work.replace(/^\d+\s*[*xX]\s*/, '');
+  work = work.replace(/^\d+\s*-\s*(?=(?:S?Ø|SR\s*\d|R\s*\d|M\d|C\d|直径|半径))/i, '');
+
+  // Extract & classify normal dimension feature prefix (Ø: 直径, R: 半径, SØ: 球径, SR: 球半径)
+  let featureSymbol: DimensionFeatureSymbol | undefined;
+  if (/^(?:SØ|球径)\s*(?=\d)/i.test(work)) {
+    featureSymbol = 'SØ';
+    work = work.replace(/^(?:SØ|球径)\s*/i, '');
+  } else if (/^(?:Ø|直径|DIA\.?)\s*(?=\d)/i.test(work)) {
+    featureSymbol = 'Ø';
+    work = work.replace(/^(?:Ø|直径|DIA\.?)\s*/i, '');
+  } else if (/^(?:SR|球半径)\s*(?=\d)/i.test(work)) {
+    featureSymbol = 'SR';
+    work = work.replace(/^(?:SR|球半径)\s*/i, '');
+  } else if (/^(?:R|半径|RAD\.?)\s*(?=\d)/i.test(work)) {
+    featureSymbol = 'R';
+    work = work.replace(/^(?:R|半径|RAD\.?)\s*/i, '');
+  } else {
+    work = work.replace(/^(?:M|C(?=\d)|深度?|厚度?|⌴|⌵)\s*/i, '');
+  }
 
   // 4. Explicit symmetric tolerance: nominal ± tol (trailing Chinese craft notes allowed & stripped)
   const symMatch = work.match(
@@ -324,6 +441,7 @@ export function parseDimensionText(
           tolMinus: tol,
           sourceKind: 'explicit',
           ...(prefixTag ? { prefixTag } : {}),
+          ...(featureSymbol ? { featureSymbol } : {}),
         },
       };
     }
@@ -340,7 +458,6 @@ export function parseDimensionText(
     if (Number.isFinite(nominal) && Number.isFinite(d1) && Number.isFinite(d2)) {
       const upper = Math.max(d1, d2);
       const lower = Math.min(d1, d2);
-      // Template checks MAX > B + C and MIN < B - D, so C = upper, D = -lower.
       const tolPlus = roundMetric(upper);
       const tolMinus = roundMetric(-lower);
       const coreEnd = computeAsymCoreEndIndex(rawText, bodyStartIndex, asymMatch[1], asymMatch[2], asymMatch[3]);
@@ -354,13 +471,16 @@ export function parseDimensionText(
           tolMinus,
           sourceKind: 'explicit',
           ...(prefixTag ? { prefixTag } : {}),
+          ...(featureSymbol ? { featureSymbol } : {}),
         },
       };
     }
   }
 
   // 6. Plain unindicated dimension: extract nominal & look up active tolerance standard
-  const plainMatch = work.match(/^(\d+(?:\.\d+)?)\s*(?:mm|°)?$/i);
+  const plainMatch = work.match(
+    /^(\d+(?:\.\d+)?)\s*(?:mm|°)?(?:\s*(?:MAX|MIN|TYP|THRU|贯穿|通孔))?$/i,
+  );
   if (plainMatch) {
     const nominal = roundMetric(Number(plainMatch[1]));
     if (!Number.isFinite(nominal) || nominal <= 0 || nominal > 100000) return null;
@@ -375,6 +495,7 @@ export function parseDimensionText(
         tolMinus: lookedUp ? lookedUp.tolMinus : null,
         sourceKind: 'standard',
         ...(prefixTag ? { prefixTag } : {}),
+        ...(featureSymbol ? { featureSymbol } : {}),
       },
     };
   }
@@ -456,11 +577,14 @@ export function formatDimensionSummary(dim?: MarkerDimension): string {
   const tm = dim.tolMinus;
   if (dim.sourceKind === 'gdt') {
     const sym = dim.gdtSymbol ? `${dim.gdtSymbol} ` : '';
-    return `${sym}${nom} (0/-${formatNumberCompact(tm ?? dim.nominal)})`;
+    const zone = dim.gdtDiameterZone ? 'Ø' : '';
+    const datum = dim.gdtDatum ? ` ${dim.gdtDatum}` : '';
+    return `${sym}${zone}${nom}${datum} (0/-${formatNumberCompact(tm ?? dim.nominal)})`;
   }
-  if (tp === null && tm === null) return nom;
+  const feat = dim.featureSymbol ?? '';
+  if (tp === null && tm === null) return `${feat}${nom}`;
   if (tp !== null && tm !== null && tp === tm && tp >= 0) {
-    return `${nom} ±${formatNumberCompact(tp)}`;
+    return `${feat}${nom} ±${formatNumberCompact(tp)}`;
   }
   const upperStr = tp === null ? '0' : tp >= 0 ? `+${formatNumberCompact(tp)}` : formatNumberCompact(tp);
   const lowerStr =
@@ -471,30 +595,56 @@ export function formatDimensionSummary(dim?: MarkerDimension): string {
         : tm > 0
           ? `-${formatNumberCompact(tm)}`
           : `+${formatNumberCompact(-tm)}`;
-  return `${nom} ${upperStr}/${lowerStr}`;
+  return `${feat}${nom} ${upperStr}/${lowerStr}`;
 }
 
 export interface FormattedDimensionParts {
   nominalText: string;
+  /** Pure numeric / Ø-prefixed value text WITHOUT the leading GD&T symbol (for SVG icon + text rendering) */
+  valueText: string;
   tolText: string;
   fullText: string;
   shortKindLabel: string;
+  gdtSymbol?: GdtSymbolChar;
+  gdtSymbolName?: string;
+  gdtDiameterZone?: boolean;
+  gdtDatum?: string;
+  featureSymbol?: DimensionFeatureSymbol;
 }
 
 export function formatDimensionParts(dim?: MarkerDimension): FormattedDimensionParts {
   if (!dim || dim.nominal === null) {
+    const canonicalSym =
+      dim?.sourceKind === 'gdt'
+        ? (canonicalizeGdtSymbol(dim.gdtSymbol, { allowLooseAliases: true }) ?? '⏥')
+        : undefined;
+    const meta = canonicalSym ? getGdtSymbolMeta(canonicalSym) : undefined;
     return {
-      nominalText: dim?.sourceKind === 'gdt' ? `${dim.gdtSymbol ?? '⏥'} 待填` : '',
+      nominalText: canonicalSym ? `${canonicalSym} 待填` : '',
+      valueText: canonicalSym ? '待填' : '',
       tolText: '',
-      fullText: dim?.sourceKind === 'gdt' ? `${dim.gdtSymbol ?? '⏥'} 待填` : '',
+      fullText: canonicalSym ? `${canonicalSym} 待填` : '',
       shortKindLabel: dim ? dimensionShortKindLabel(dim.sourceKind) : '未识别',
+      ...(canonicalSym ? { gdtSymbol: canonicalSym, gdtSymbolName: meta?.name } : {}),
     };
   }
   const nom = formatNumberCompact(dim.nominal);
   const tp = dim.tolPlus;
   const tm = dim.tolMinus;
-  const nominalText =
-    dim.sourceKind === 'gdt' && dim.gdtSymbol ? `${dim.gdtSymbol} ${nom}` : nom;
+  const canonicalSym =
+    dim.sourceKind === 'gdt'
+      ? (canonicalizeGdtSymbol(dim.gdtSymbol, { allowLooseAliases: true }) ?? '⏥')
+      : undefined;
+  const meta = canonicalSym ? getGdtSymbolMeta(canonicalSym) : undefined;
+  const feat = dim.sourceKind !== 'gdt' ? dim.featureSymbol : undefined;
+
+  const valueText =
+    dim.sourceKind === 'gdt'
+      ? `${dim.gdtDiameterZone ? 'Ø' : ''}${nom}`
+      : `${feat ?? ''}${nom}`;
+
+  const nominalText = canonicalSym ? `${canonicalSym} ${valueText}` : valueText;
+
   let tolText = '';
   if (dim.sourceKind === 'gdt') {
     tolText = `0 / -${formatNumberCompact(tm ?? dim.nominal)}`;
@@ -514,9 +664,14 @@ export function formatDimensionParts(dim?: MarkerDimension): FormattedDimensionP
   }
   return {
     nominalText,
+    valueText,
     tolText,
     fullText: tolText ? `${nominalText} ${tolText}` : nominalText,
     shortKindLabel: dimensionShortKindLabel(dim.sourceKind),
+    ...(canonicalSym ? { gdtSymbol: canonicalSym, gdtSymbolName: meta?.name } : {}),
+    ...(dim.gdtDiameterZone ? { gdtDiameterZone: true } : {}),
+    ...(dim.gdtDatum ? { gdtDatum: dim.gdtDatum } : {}),
+    ...(feat ? { featureSymbol: feat } : {}),
   };
 }
 
@@ -527,7 +682,7 @@ export function dimensionShortKindLabel(kind: DimensionSourceKind): string {
     case 'standard':
       return '约定';
     case 'gdt':
-      return '形位';
+      return '特殊';
     case 'manual':
       return '手动';
   }
@@ -540,10 +695,23 @@ export function dimensionSourceLabel(kind: DimensionSourceKind): string {
     case 'standard':
       return '未注约定';
     case 'gdt':
-      return '形位公差';
+      return '特殊符号';
     case 'manual':
       return '手动修改';
   }
+}
+
+export function dimensionDetailedLabel(dim?: MarkerDimension): string {
+  if (!dim) return '未识别';
+  if (dim.sourceKind === 'gdt') {
+    const meta = getGdtSymbolMeta(dim.gdtSymbol);
+    return meta ? `特殊 · ${meta.name}` : '特殊符号';
+  }
+  const base = dimensionSourceLabel(dim.sourceKind);
+  if (dim.featureSymbol) {
+    return `${getFeatureSymbolLabel(dim.featureSymbol)} · ${base}`;
+  }
+  return base;
 }
 
 export function normalizeRect(value: unknown): Rect | undefined {
@@ -581,6 +749,18 @@ export function normalizeMarkerDimension(value: unknown): MarkerDimension | unde
   const tolMinus = typeof v.tolMinus === 'number' && Number.isFinite(v.tolMinus) ? v.tolMinus : null;
   const rawText = typeof v.rawText === 'string' ? v.rawText : '';
   const bbox = normalizeRect(v.bbox);
+  const featureSymbol: DimensionFeatureSymbol | undefined =
+    v.featureSymbol === 'Ø' ||
+    v.featureSymbol === 'R' ||
+    v.featureSymbol === 'SØ' ||
+    v.featureSymbol === 'SR'
+      ? v.featureSymbol
+      : undefined;
+  const gdtSymbol =
+    typeof v.gdtSymbol === 'string' && v.gdtSymbol
+      ? (canonicalizeGdtSymbol(v.gdtSymbol, { allowLooseAliases: true }) ?? v.gdtSymbol)
+      : undefined;
+  const gdtDatum = typeof v.gdtDatum === 'string' && v.gdtDatum.trim() ? v.gdtDatum.trim() : undefined;
   return {
     rawText,
     nominal,
@@ -588,7 +768,10 @@ export function normalizeMarkerDimension(value: unknown): MarkerDimension | unde
     tolMinus,
     sourceKind,
     ...(typeof v.prefixTag === 'string' && v.prefixTag ? { prefixTag: v.prefixTag } : {}),
-    ...(typeof v.gdtSymbol === 'string' && v.gdtSymbol ? { gdtSymbol: v.gdtSymbol } : {}),
+    ...(featureSymbol ? { featureSymbol } : {}),
+    ...(gdtSymbol ? { gdtSymbol } : {}),
+    ...(v.gdtDiameterZone === true ? { gdtDiameterZone: true } : {}),
+    ...(gdtDatum ? { gdtDatum } : {}),
     ...(bbox ? { bbox } : {}),
     ...(v.ocrPending === true ? { ocrPending: true } : {}),
   };

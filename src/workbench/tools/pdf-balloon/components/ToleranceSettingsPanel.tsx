@@ -3,9 +3,13 @@ import { Plus, Trash2, Copy, Check, RotateCcw } from 'lucide-react';
 import type { ToleranceRange, ToleranceStandard } from '../types';
 import {
   DEFAULT_STANDARD_ID,
+  GDT_CATEGORIES,
+  NORMAL_DIMENSION_SYMBOLS,
+  SPECIAL_TOLERANCE_SYMBOLS,
   cloneToleranceStandard,
   getDefaultToleranceStandards,
 } from '../core/tolerance-rules';
+import { GdtSymbolIcon } from './GdtSymbolIcon';
 
 interface Props {
   standards: ToleranceStandard[];
@@ -127,11 +131,71 @@ export function ToleranceSettingsPanel({
             onClick={() => onGdtBlankModeChange(!gdtBlankMode)}
           >
             <span className="settings-row-copy">
-              <strong>形位公差 / 特殊符号留空待填</strong>
+              <strong>特殊符号（14 项几何公差）留空待填</strong>
               <small>关闭时按「上公差 = 0、下公差 = 本身」自动填充；开启后留空由人工补录</small>
             </span>
             <span className="toggle-switch" aria-hidden="true" />
           </button>
+        </div>
+      </section>
+
+      <section className="settings-group" aria-labelledby="settings-symbol-classification">
+        <h4 id="settings-symbol-classification">符号归类与图纸精准识别</h4>
+        <div className="settings-card symbol-catalog-card">
+          <div className="symbol-catalog-block">
+            <div className="symbol-catalog-title">
+              <span>普通尺寸符号</span>
+              <small>按普通尺寸归类（走自带公差或未注公差约定）</small>
+            </div>
+            <div className="normal-symbol-grid">
+              {NORMAL_DIMENSION_SYMBOLS.map((item) => (
+                <div key={item.symbol} className="normal-symbol-card">
+                  <span className="normal-symbol-glyph">{item.symbol}</span>
+                  <div className="normal-symbol-copy">
+                    <strong>
+                      {item.name}
+                      <span className="symbol-class-pill is-normal">{item.classification}</span>
+                    </strong>
+                    <small>{item.description}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="symbol-catalog-divider" />
+
+          <div className="symbol-catalog-block">
+            <div className="symbol-catalog-title">
+              <span>
+                特殊符号
+                <span className="symbol-class-pill is-special">14 项几何公差</span>
+              </span>
+              <small>自动识别矢量公差框格、CAD 符号字体与扫描图框格，紫色高亮标注</small>
+            </div>
+            <div className="special-symbol-groups">
+              {GDT_CATEGORIES.map((category) => {
+                const items = SPECIAL_TOLERANCE_SYMBOLS.filter((s) => s.category === category);
+                return (
+                  <div key={category} className="special-symbol-cat-row">
+                    <span className="special-symbol-cat-label">{category}</span>
+                    <div className="special-symbol-chips">
+                      {items.map((item) => (
+                        <span
+                          key={item.symbol}
+                          className="special-symbol-chip"
+                          title={`${item.name}（${item.category} · ${item.featureType}）\n需要基准：${item.datumRequirement}\n控制：${item.controls}\n案例：${item.example}`}
+                        >
+                          <GdtSymbolIcon symbol={item.symbol} size={13} />
+                          <span className="special-symbol-name">{item.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -326,7 +390,7 @@ export function ToleranceSettingsPanel({
             </div>
 
             <div className="tolerance-table-footer">
-              <small>自带 ± / + - 公差不走此规则；[数字] 与 ▽ 前缀自动忽略；特殊形位符号上公差=0、下公差=本身。</small>
+              <small>Ø（直径）与 R（半径）归类为普通尺寸，按自带公差或未注约定计算；14 项特殊符号上公差=0、下公差=本身；[数字] 与 ▽ 前缀自动忽略。</small>
               <button type="button" className="settings-text-button" onClick={addRangeRow}>
                 <Plus size={13} />
                 添加分段

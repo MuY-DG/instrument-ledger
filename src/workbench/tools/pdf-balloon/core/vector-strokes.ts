@@ -2,6 +2,8 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFPageProxy } from 'pdfjs-dist';
 import type { Rect } from '../types';
 import type { OcrTextBox } from './ocr-provider';
+import { extractVectorGdtFrames, type VectorGdtFrame } from './gdt-frames';
+import { isVectorGlyphDiameterSymbol } from './gdt-symbols';
 
 export type StrokeSegment = [number, number, number, number];
 
@@ -28,6 +30,10 @@ export interface VectorStrokeGlyph {
   h: number;
   hasCurve: boolean;
   segCount: number;
+  /** Geometrically identified symbol (e.g. 'Ø' diameter) bypassing PP-OCRv4's missing Ø dict entry */
+  knownSymbol?: 'Ø';
+  /** Optional GD&T frame compartment tag so runs never cross compartment dividers */
+  gdtCompartmentKey?: string;
 }
 
 export interface VectorStrokeWordRun {
@@ -56,6 +62,8 @@ export interface VectorStrokePageSummary {
   glyphs: VectorStrokeGlyph[];
   runs: VectorStrokeWordRun[];
   horizontalColons: HorizontalColonMarker[];
+  /** Multi-compartment vector GD&T feature control frames detected on this page */
+  gdtFrames: VectorGdtFrame[];
   /**
    * True when the page is predominantly vector drawings containing clustered
    * stroked/outlined text runs (e.g. AutoCAD SHX fonts) rather than a raster scan.
@@ -187,12 +195,16 @@ export async function extractVectorStrokeSummary(
   options: { region?: Rect } = {},
 ): Promise<VectorStrokePageSummary> {
   const vp = page.getViewport({ scale: 1 });
-  const opList = await page.getOperatorList();
+  const [opList, gdtFrames] = await Promise.all([
+    page.getOperatorList(),
+    extractVectorGdtFrames(page, vp.transform, { region: options.region }),
+  ]);
   const region = options.region;
 
   let curM: number[] = [1, 0, 0, 1, 0, 0];
   const stack: number[][] = [];
   const candidateStrokes: CandidateVectorStroke[] = [];
+  const deferredClosedCircles: CandidateVectorStroke[] = [];
   let totalPathCount = 0;
   let imageOpCount = 0;
 
@@ -404,9 +416,25 @@ export async function extractVectorStrokeSummary(
       if (segs.length === 1 && maxSegLen > 14.5) continue;
       // Strip filled CAD dimension arrowheads (small 3-4 vertex solid triangles)
       if (isFilled && !hasCurve && segs.length <= 4 && minDim < 4.5 && maxDim > 2.2) continue;
-      // Strip closed circular part holes / dowel pins drawn with bezier curves
+      // Defer small closed bezier circles instead of blindly deleting them:
+      // we KEEP circles crossed by a diagonal slash (that's a 'Ø' diameter glyph!) or inside a GD&T frame,
+      // while still stripping unslashed mechanical bolt holes / dowel pins.
       if (hasCurve && !isFilled && w >= 1.6 && h >= 1.6 && minDim / maxDim >= 0.85) {
-        if (isClosed || Math.hypot(cx - sx, cy - sy) < 0.8) continue;
+        if (isClosed || Math.hypot(cx - sx, cy - sy) < 0.8) {
+          deferredClosedCircles.push({
+            opIdx: i,
+            segs,
+            x: minX,
+            y: minY,
+            x2: maxX,
+            y2: maxY,
+            w,
+            h,
+            isFilled,
+            hasCurve,
+          });
+          continue;
+        }
       }
 
       candidateStrokes.push({
@@ -424,7 +452,80 @@ export async function extractVectorStrokeSummary(
     }
   }
 
-  const glyphs = buildVectorStrokeGlyphs(candidateStrokes);
+  // Rescue deferred closed circles that have a diagonal slash through them ('Ø' diameter symbol!)
+  // or sit inside a GD&T tolerance compartment (e.g. 'Ø0.2' inside Compartment 1)
+  for (const circle of deferredClosedCircles) {
+    const cx = (circle.x + circle.x2) / 2;
+    const cy = (circle.y + circle.y2) / 2;
+    const hasSlash = candidateStrokes.some((s) => {
+      if (s.segs.length > 3 || s.hasCurve) return false;
+      if (s.x2 < circle.x - 1 || s.x > circle.x2 + 1 || s.y2 < circle.y - 1 || s.y > circle.y2 + 1) {
+        return false;
+      }
+      return s.segs.some(([x1, y1, x2, y2]) => {
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        if (len < Math.min(circle.w, circle.h) * 0.72) return false;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const ang = (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
+        if (ang < 20 || ang > 82) return false;
+        const t = Math.max(0, Math.min(1, ((cx - x1) * dx + (cy - y1) * dy) / (len * len)));
+        const d = Math.hypot(cx - (x1 + t * dx), cy - (y1 + t * dy));
+        return d <= Math.max(circle.w, circle.h) * 0.28;
+      });
+    });
+    if (hasSlash) {
+      candidateStrokes.push(circle);
+    }
+  }
+
+  // Strip strokes strictly inside Compartment 0 of any classified vector GD&T frame
+  // (Compartment 0's symbol is already geometrically classified by extractVectorGdtFrames)
+  const filteredStrokes = gdtFrames.length
+    ? candidateStrokes.filter((s) => {
+        const mx = (s.x + s.x2) / 2;
+        const my = (s.y + s.y2) / 2;
+        for (const f of gdtFrames) {
+          if (!f.detectedSymbol && !f.hasSymbolStrokes) continue;
+          const c0 = f.compartments[0];
+          if (
+            c0 &&
+            mx >= c0.x - 0.5 &&
+            mx <= c0.x + c0.width + 0.5 &&
+            my >= c0.y - 0.5 &&
+            my <= c0.y + c0.height + 0.5
+          ) {
+            return false;
+          }
+        }
+        return true;
+      })
+    : candidateStrokes;
+
+  const glyphs = buildVectorStrokeGlyphs(filteredStrokes);
+
+  // Tag glyphs residing inside GD&T tolerance / datum compartments so word runs never cross dividers
+  if (gdtFrames.length) {
+    for (let fi = 0; fi < gdtFrames.length; fi++) {
+      const frame = gdtFrames[fi];
+      for (let ci = 1; ci < frame.compartments.length; ci++) {
+        const comp = frame.compartments[ci];
+        for (const g of glyphs) {
+          const gx = (g.x + g.x2) / 2;
+          const gy = (g.y + g.y2) / 2;
+          if (
+            gx >= comp.x - 0.6 &&
+            gx <= comp.x + comp.width + 0.6 &&
+            gy >= comp.y - 0.6 &&
+            gy <= comp.y + comp.height + 0.6
+          ) {
+            g.gdtCompartmentKey = `f${fi}-c${ci}`;
+          }
+        }
+      }
+    }
+  }
+
   const horizontalColons = findHorizontalColonMarkers(glyphs);
   const allRuns = buildVectorStrokeWordRuns(glyphs);
   const runs = filterLikelyTextRuns(allRuns);
@@ -433,7 +534,7 @@ export async function extractVectorStrokeSummary(
   // multiple clustered text runs, and is not a raster scan image.
   const isOutlinedVectorPage =
     totalPathCount >= 60 &&
-    runs.length >= 3 &&
+    (runs.length >= 3 || gdtFrames.length >= 1) &&
     (imageOpCount === 0 || totalPathCount >= 300);
 
   return {
@@ -441,10 +542,11 @@ export async function extractVectorStrokeSummary(
     height: vp.height,
     totalPathCount,
     imageOpCount,
-    candidateStrokes,
+    candidateStrokes: filteredStrokes,
     glyphs,
     runs,
     horizontalColons,
+    gdtFrames,
     isOutlinedVectorPage,
   };
 }
@@ -562,7 +664,20 @@ export function buildVectorStrokeGlyphs(strokes: CandidateVectorStroke[]): Vecto
     if (!mergedAny) break;
   }
 
-  return glyphs.filter((_, i) => active[i] === 1);
+  const finalized = glyphs.filter((_, i) => active[i] === 1);
+  // Geometrically tag 'Ø' diameter glyphs so CRNN never corrupts Ø into '0'/'8'/'Q'
+  for (const g of finalized) {
+    if (g.segCount >= 5 && g.w >= 1.8 && g.h >= 2.2 && Math.max(g.w, g.h) <= 16.5) {
+      const allSegs = g.strokes.flatMap((s) => s.segs);
+      if (
+        isVectorGlyphDiameterSymbol(allSegs, 0) ||
+        isVectorGlyphDiameterSymbol(allSegs, 270)
+      ) {
+        g.knownSymbol = 'Ø';
+      }
+    }
+  }
+  return finalized;
 }
 
 /**
@@ -635,6 +750,7 @@ export function buildVectorStrokeWordRuns(glyphs: VectorStrokeGlyph[]): VectorSt
     const baseH = seed.h;
 
     const canAbsorb = (g: VectorStrokeGlyph): boolean => {
+      if (g.gdtCompartmentKey !== seed.gdtCompartmentKey) return false;
       const isFull = g.h >= baseH * 0.56 && g.h <= baseH * 1.38;
       if (isFull) {
         if (g.w > g.h * 1.42 && g.w >= 5.5) return false;
@@ -736,6 +852,7 @@ export function buildVectorStrokeWordRuns(glyphs: VectorStrokeGlyph[]): VectorSt
     let tailY = seed.y2;
 
     const canAbsorbV = (g: VectorStrokeGlyph): boolean => {
+      if (g.gdtCompartmentKey !== seed.gdtCompartmentKey) return false;
       const isFull = g.w >= baseH * 0.56 && g.w <= baseH * 1.38;
       if (isFull) {
         if (g.h > g.w * 1.42 && g.h >= 5.5) return false;
@@ -813,12 +930,15 @@ export function buildVectorStrokeWordRuns(glyphs: VectorStrokeGlyph[]): VectorSt
     }
   }
 
-  // --- Pass 3: Standalone single-digit glyphs (e.g. unilateral '0' tolerance under '+0.15') ---
+  // --- Pass 3: Standalone single-digit / datum glyphs (e.g. unilateral '0' tolerance or GD&T datum 'A') ---
   for (let i = 0; i < glyphs.length; i++) {
     if (usedInH.has(i) || usedInV.has(i)) continue;
     const g = glyphs[i];
-    if (g.hasCurve || g.segCount < 3) continue;
-    if (g.h >= 5.5 && g.h <= 15 && g.w >= g.h * 0.24 && g.w <= g.h * 0.72) {
+    const inGdtCell = Boolean(g.gdtCompartmentKey);
+    if (!inGdtCell && (g.hasCurve || g.segCount < 3)) continue;
+    if (inGdtCell && g.segCount < 2) continue;
+    const maxAspect = inGdtCell ? 1.15 : 0.72;
+    if (g.h >= 4.5 && g.h <= 16 && g.w >= g.h * 0.22 && g.w <= g.h * maxAspect) {
       runs.push({
         angleDeg: 0,
         fontHeight: g.h,
@@ -826,7 +946,7 @@ export function buildVectorStrokeWordRuns(glyphs: VectorStrokeGlyph[]): VectorSt
         bbox: { x: g.x, y: g.y, width: g.w, height: g.h },
         single: true,
       });
-    } else if (g.w >= 5.5 && g.w <= 15 && g.h >= g.w * 0.24 && g.h <= g.w * 0.72) {
+    } else if (g.w >= 4.5 && g.w <= 16 && g.h >= g.w * 0.22 && g.h <= g.w * maxAspect) {
       runs.push({
         angleDeg: 270,
         fontHeight: g.w,
@@ -842,9 +962,25 @@ export function buildVectorStrokeWordRuns(glyphs: VectorStrokeGlyph[]): VectorSt
 
 function filterLikelyTextRuns(runs: VectorStrokeWordRun[]): VectorStrokeWordRun[] {
   return runs.filter((r) => {
-    const curveRatio = r.members.filter((m) => m.hasCurve).length / r.members.length;
+    const inGdtCell = r.members.some((m) => Boolean(m.gdtCompartmentKey));
+    if (inGdtCell) return true;
+    const hasKnownSym = r.members.some((m) => Boolean(m.knownSymbol));
+    if (hasKnownSym) return true;
     if (r.single && r.members[0].hasCurve) return false;
-    if (curveRatio > 0.65 && r.members.length <= 3) return false;
+
+    const curveRatio = r.members.filter((m) => m.hasCurve).length / r.members.length;
+    if (curveRatio > 0.65 && r.members.length <= 3) {
+      // Preserve real curved short dimensions like "R3", "R5", "Ø8", "0.2", "3.5"
+      // (multi-segment/filled text glyphs) while still dropping simple 1-stroke part fillet arcs.
+      const looksLikeSimplePartArcs = r.members.every(
+        (m) =>
+          m.hasCurve &&
+          m.strokes.length === 1 &&
+          !m.strokes[0].isFilled &&
+          m.segCount <= 6,
+      );
+      if (looksLikeSimplePartArcs) return false;
+    }
     return true;
   });
 }
@@ -943,6 +1079,15 @@ export function postProcessVectorStrokeRec(
   const minor = Math.min(run.bbox.width, run.bbox.height);
 
   if (run.single) {
+    const inGdtCell = Boolean(run.members[0]?.gdtCompartmentKey);
+    if (inGdtCell && /^[A-Z]$/i.test(text) && rec.confidence >= 0.45) {
+      return {
+        text: text.toUpperCase(),
+        bbox: { ...run.bbox },
+        confidence: rec.confidence,
+        angleDeg: run.angleDeg,
+      };
+    }
     if (/^[oO0]$/.test(text) && rec.confidence >= 0.45) {
       text = '0';
       return {
@@ -953,10 +1098,10 @@ export function postProcessVectorStrokeRec(
       };
     }
     if (
-      rec.confidence >= 0.85 &&
+      rec.confidence >= (inGdtCell ? 0.6 : 0.85) &&
       /^[1-9]$/.test(text) &&
-      minor >= 3.2 &&
-      major <= 11.5
+      minor >= 2.6 &&
+      major <= 12.5
     ) {
       return {
         text,

@@ -1,6 +1,15 @@
-import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFPageProxy } from 'pdfjs-dist';
 import type { Marker, MarkerDimension, MarkerStyle, Rect, ToleranceStandard } from '../types';
+import {
+  extractVectorGdtFrames,
+  type VectorGdtFrame,
+} from './gdt-frames';
+import {
+  canonicalizeGdtSymbol,
+  decodeCadGdtFontText,
+  isGdtFontName,
+  type GdtSymbolChar,
+} from './gdt-symbols';
 import {
   normalizeAsciiDigits,
   parseDimensionText,
@@ -107,10 +116,6 @@ function multiplyMatrix(m: readonly number[], n: readonly number[]): number[] {
     m[0] * n[4] + m[2] * n[5] + m[4],
     m[1] * n[4] + m[3] * n[5] + m[5],
   ];
-}
-
-function applyPoint(m: readonly number[], x: number, y: number): [number, number] {
-  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
 function unionRects(rects: Rect[]): Rect {
@@ -256,172 +261,13 @@ function spanSubRect(span: VectorTextSpan, startFrac: number, endFrac: number): 
   };
 }
 
-/**
- * Extracts small rectangular vector boxes from PDF operator list that may be GD&T feature control frames.
- */
-async function extractVectorControlFrames(
-  page: PDFPageProxy,
-  viewportTransform: readonly number[],
-): Promise<Rect[]> {
-  const frames: Rect[] = [];
-  const hSegments: Array<{ y: number; x1: number; x2: number }> = [];
-  const vSegments: Array<{ x: number; y1: number; y2: number }> = [];
-
-  try {
-    const { fnArray, argsArray } = await page.getOperatorList();
-    let matrix = [1, 0, 0, 1, 0, 0];
-    const stack: number[][] = [];
-    const registerRect = (x: number, y: number, w: number, h: number) => {
-      const m = multiplyMatrix(viewportTransform, matrix);
-      const p1 = applyPoint(m, x, y);
-      const p2 = applyPoint(m, x + w, y);
-      const p3 = applyPoint(m, x + w, y + h);
-      const p4 = applyPoint(m, x, y + h);
-      const minX = Math.min(p1[0], p2[0], p3[0], p4[0]);
-      const maxX = Math.max(p1[0], p2[0], p3[0], p4[0]);
-      const minY = Math.min(p1[1], p2[1], p3[1], p4[1]);
-      const maxY = Math.max(p1[1], p2[1], p3[1], p4[1]);
-      const rw = maxX - minX;
-      const rh = maxY - minY;
-      // GD&T control frame compartments are compact rectangles (typically 5..36pt tall)
-      if (
-        (rh >= 5 && rh <= 36 && rw >= 8 && rw <= 240) ||
-        (rw >= 5 && rw <= 36 && rh >= 8 && rh <= 240)
-      ) {
-        frames.push({ x: minX, y: minY, width: rw, height: rh });
-      }
-    };
-
-    const registerSegment = (ax: number, ay: number, bx: number, by: number) => {
-      const m = multiplyMatrix(viewportTransform, matrix);
-      const p1 = applyPoint(m, ax, ay);
-      const p2 = applyPoint(m, bx, by);
-      const dx = Math.abs(p2[0] - p1[0]);
-      const dy = Math.abs(p2[1] - p1[1]);
-      if (dy < 0.8 && dx >= 7 && dx <= 220) {
-        hSegments.push({ y: (p1[1] + p2[1]) / 2, x1: Math.min(p1[0], p2[0]), x2: Math.max(p1[0], p2[0]) });
-      } else if (dx < 0.8 && dy >= 5 && dy <= 38) {
-        vSegments.push({ x: (p1[0] + p2[0]) / 2, y1: Math.min(p1[1], p2[1]), y2: Math.max(p1[1], p2[1]) });
-      }
-    };
-
-    for (let i = 0; i < fnArray.length; i++) {
-      const op = fnArray[i];
-      const a = argsArray[i];
-      if (op === OPS.save) {
-        stack.push(matrix);
-      } else if (op === OPS.restore || op === OPS.paintFormXObjectEnd) {
-        matrix = stack.pop() ?? matrix;
-      } else if (op === OPS.transform && Array.isArray(a) && a.length >= 6) {
-        matrix = multiplyMatrix(matrix, a);
-      } else if (op === OPS.paintFormXObjectBegin) {
-        stack.push(matrix);
-        if (Array.isArray(a?.[0])) matrix = multiplyMatrix(matrix, a[0]);
-      } else if (op === OPS.rectangle && Array.isArray(a) && a.length >= 4) {
-        registerRect(a[0], a[1], a[2], a[3]);
-      } else if (op === OPS.constructPath && Array.isArray(a) && a.length >= 2) {
-        const ops = a[0] as number[] | undefined;
-        const coords = a[1] as number[] | Float32Array | undefined;
-        if (!ops || !coords) continue;
-        let ci = 0;
-        let curPts: [number, number][] = [];
-        const flushPoly = () => {
-          for (let pi = 1; pi < curPts.length; pi++) {
-            registerSegment(curPts[pi - 1][0], curPts[pi - 1][1], curPts[pi][0], curPts[pi][1]);
-          }
-          if (curPts.length >= 4 && curPts.length <= 6) {
-            let minX = Infinity;
-            let maxX = -Infinity;
-            let minY = Infinity;
-            let maxY = -Infinity;
-            for (const [px, py] of curPts) {
-              if (px < minX) minX = px;
-              if (px > maxX) maxX = px;
-              if (py < minY) minY = py;
-              if (py > maxY) maxY = py;
-            }
-            const rw = maxX - minX;
-            const rh = maxY - minY;
-            if (rw > 2 && rh > 2) {
-              const onBorder = curPts.every(
-                ([px, py]) =>
-                  (Math.abs(px - minX) < 1.2 || Math.abs(px - maxX) < 1.2) &&
-                  (Math.abs(py - minY) < 1.2 || Math.abs(py - maxY) < 1.2),
-              );
-              if (onBorder) registerRect(minX, minY, rw, rh);
-            }
-          }
-          curPts = [];
-        };
-        for (const sub of ops) {
-          if (sub === OPS.moveTo) {
-            flushPoly();
-            curPts.push([coords[ci], coords[ci + 1]]);
-            ci += 2;
-          } else if (sub === OPS.lineTo) {
-            curPts.push([coords[ci], coords[ci + 1]]);
-            ci += 2;
-          } else if (sub === OPS.curveTo) {
-            ci += 6;
-            curPts = [];
-          } else if (sub === OPS.curveTo2 || sub === OPS.curveTo3) {
-            ci += 4;
-            curPts = [];
-          } else if (sub === OPS.closePath) {
-            if (curPts.length >= 3) curPts.push(curPts[0]);
-            flushPoly();
-          } else if (sub === OPS.rectangle) {
-            flushPoly();
-            registerRect(coords[ci], coords[ci + 1], coords[ci + 2], coords[ci + 3]);
-            ci += 4;
-          }
-        }
-        flushPoly();
-      }
-    }
-
-    // Reconstruct CAD GD&T feature control frames drawn as separate horizontal + vertical line segments
-    if (hSegments.length >= 2 && vSegments.length >= 3 && hSegments.length <= 4000) {
-      for (let i = 0; i < hSegments.length; i++) {
-        const top = hSegments[i];
-        const wTop = top.x2 - top.x1;
-        if (wTop < 16 || wTop > 180) continue;
-        for (let j = i + 1; j < hSegments.length; j++) {
-          const bot = hSegments[j];
-          const dy = Math.abs(bot.y - top.y);
-          if (dy < 6 || dy > 32) continue;
-          if (Math.abs(bot.x1 - top.x1) > 2.2 || Math.abs(bot.x2 - top.x2) > 2.2) continue;
-          const y1 = Math.min(top.y, bot.y);
-          const y2 = Math.max(top.y, bot.y);
-          const x1 = Math.min(top.x1, bot.x1);
-          const x2 = Math.max(top.x2, bot.x2);
-          // Count vertical bars spanning y1..y2 inside [x1, x2] — a 2-compartment GD&T frame has >=3 vertical bars
-          let verticalBars = 0;
-          for (const v of vSegments) {
-            if (
-              v.x >= x1 - 2 &&
-              v.x <= x2 + 2 &&
-              Math.abs(v.y1 - y1) <= 2.2 &&
-              Math.abs(v.y2 - y2) <= 2.2
-            ) {
-              verticalBars++;
-            }
-          }
-          if (verticalBars >= 3) {
-            frames.push({ x: x1, y: y1, width: x2 - x1, height: y2 - y1 });
-          }
-        }
-      }
-    }
-  } catch {
-    // Non-fatal: operator list inspection is a best-effort enhancer for vector GD&T frames.
-  }
-  return frames;
+function isStructuredGdtFrame(frame: Rect | VectorGdtFrame): frame is VectorGdtFrame {
+  return 'compartments' in frame && Array.isArray(frame.compartments);
 }
 
 /**
- * Checks whether a numeric text span sits inside a multi-compartment GD&T feature control frame
- * (even if the CAD exported the flatness/position symbol as pure strokes rather than Unicode).
+ * Checks whether a numeric text span sits inside a legacy plain-Rect GD&T frame
+ * (kept for compatibility with synthetic Rect[] unit tests).
  */
 function matchesGdtControlFrame(span: VectorTextSpan, frames: Rect[]): Rect | null {
   if (!frames.length) return null;
@@ -504,17 +350,153 @@ export function buildVectorDimensionCandidates(
   pageWidth: number,
   pageHeight: number,
   spans: VectorTextSpan[],
-  frames: Rect[],
+  frames: Array<Rect | VectorGdtFrame>,
   standard: ToleranceStandard,
   options: { gdtBlank?: boolean } = {},
 ): VectorDimensionCandidate[] {
   if (!spans.length) return [];
+
+  const structuredFrames: VectorGdtFrame[] = [];
+  const legacyFrames: Rect[] = [];
+  for (const f of frames) {
+    if (isStructuredGdtFrame(f)) structuredFrames.push(f);
+    else legacyFrames.push(f);
+  }
 
   // 1. Identify non-dimension zones (title block, revision history, technical notes) for Auto-Balloon filtering
   const exclusionZones = detectNonDimensionZones(spans, pageWidth, pageHeight);
 
   // 2. Group collinear inline spans along the same baseline (e.g. "[3]" + "1190.1±1.5", "▽" + "426.50")
   const used = new Set<number>();
+  const candidates: VectorDimensionCandidate[] = [];
+  let seq = 0;
+
+  // 1.5 Resolve structured multi-compartment vector GD&T frames first so every frame
+  // binds its exact classified 14-symbol code + Compartment 1 value + Datum compartments as ONE unit.
+  for (const frame of structuredFrames) {
+    if (frame.compartments.length < 2) continue;
+    const comp0 = expandRect(frame.compartments[0], 1.6);
+    const comp1 = expandRect(frame.compartments[1], 1.8);
+
+    const comp0Indices: number[] = [];
+    const comp1Indices: number[] = [];
+    const datumCompIndices: Array<{ compIdx: number; spanIndices: number[] }> = [];
+
+    for (let si = 0; si < spans.length; si++) {
+      if (used.has(si)) continue;
+      const sp = spans[si];
+      if (rectContainsCenter(comp0, sp.bbox)) {
+        comp0Indices.push(si);
+      } else if (rectContainsCenter(comp1, sp.bbox)) {
+        comp1Indices.push(si);
+      } else {
+        for (let ci = 2; ci < frame.compartments.length; ci++) {
+          if (rectContainsCenter(expandRect(frame.compartments[ci], 1.6), sp.bbox)) {
+            let bucket = datumCompIndices.find((b) => b.compIdx === ci);
+            if (!bucket) {
+              bucket = { compIdx: ci, spanIndices: [] };
+              datumCompIndices.push(bucket);
+            }
+            bucket.spanIndices.push(si);
+            break;
+          }
+        }
+      }
+    }
+
+    if (!comp1Indices.length) continue;
+
+    // Sort spans inside a compartment along frame reading order
+    const sortByReading = (idxs: number[]) =>
+      idxs.sort((ia, ib) => {
+        const a = spans[ia];
+        const b = spans[ib];
+        return frame.orientation === 270
+          ? b.bbox.y + b.bbox.height / 2 - (a.bbox.y + a.bbox.height / 2)
+          : a.bbox.x - b.bbox.x;
+      });
+
+    sortByReading(comp0Indices);
+    sortByReading(comp1Indices);
+
+    const comp0Text = comp0Indices.map((i) => spans[i].str.trim()).join('').trim();
+    // Reject table rows whose first cell holds a serial number or multi-char prose label (e.g. "1", "序号")
+    if (comp0Text && (/\d/.test(normalizeAsciiDigits(comp0Text)) || comp0Text.length > 2)) {
+      continue;
+    }
+
+    // Determine exact GD&T symbol: text symbol in Compartment 0 -> vector stroke classifier
+    let resolvedSymbol: GdtSymbolChar | null = comp0Text
+      ? canonicalizeGdtSymbol(comp0Text, { allowLooseAliases: true })
+      : null;
+    if (!resolvedSymbol && frame.detectedSymbol) {
+      resolvedSymbol = frame.detectedSymbol;
+    }
+    if (!resolvedSymbol && !frame.hasSymbolStrokes) {
+      continue;
+    }
+
+    const comp1Text = comp1Indices
+      .map((i) => spans[i].str.trim())
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    datumCompIndices.sort((a, b) => a.compIdx - b.compIdx);
+    const datumTokens: string[] = [];
+    for (const bucket of datumCompIndices) {
+      sortByReading(bucket.spanIndices);
+      const dt = bucket.spanIndices
+        .map((i) => spans[i].str.trim())
+        .join('')
+        .trim();
+      if (dt) datumTokens.push(dt);
+    }
+
+    const sym: GdtSymbolChar = resolvedSymbol ?? '⏥';
+    const rawCombined = datumTokens.length
+      ? `${sym} ${comp1Text} ${datumTokens.join(' ')}`
+      : `${sym} ${comp1Text}`;
+
+    const parsedGdt = parseDimensionText(rawCombined, standard, {
+      forceGdt: true,
+      gdtSymbol: sym,
+      gdtDatum: datumTokens.length ? datumTokens.join('|') : undefined,
+      gdtBlank: options.gdtBlank,
+    });
+    if (!parsedGdt) continue;
+
+    // Mark all spans inside this frame as consumed
+    for (const i of comp0Indices) used.add(i);
+    for (const i of comp1Indices) used.add(i);
+    for (const b of datumCompIndices) {
+      for (const i of b.spanIndices) used.add(i);
+    }
+
+    const highlightBbox = expandRect(frame.bbox, 1.5);
+    const excludedFromAuto = isExcludedFromAuto(
+      rawCombined,
+      frame.bbox,
+      pageWidth,
+      pageHeight,
+      exclusionZones,
+    );
+
+    candidates.push({
+      id: `vec-p${pageNumber}-${++seq}`,
+      page: pageNumber,
+      rawText: rawCombined,
+      dimension: {
+        ...parsedGdt.dimension,
+        bbox: highlightBbox,
+      },
+      fullBbox: highlightBbox,
+      highlightBbox,
+      orientation: frame.orientation,
+      excludedFromAuto,
+    });
+  }
+
   const inlineClusters: TextCluster[] = [];
 
   // Sort spans by orientation, then along baseline v, then reading coordinate u
@@ -546,14 +528,20 @@ export function buildVectorDimensionCandidates(
       const [nu, nv] = projectUV(next.ox, next.oy, first.ux, first.uy, first.vx, first.vy);
       const dv = Math.abs(nv - curV0);
       const gap = nu - tailU;
-      if (dv <= maxH * 0.35 && gap >= -maxH * 0.35 && gap <= maxH * 0.95) {
+      const prevTrim = group[group.length - 1].str.trim();
+      const prevNorm = normalizeAsciiDigits(prevTrim);
+      const prevIsPrefixSym =
+        /^(?:S?Ø|SR|R|直径|半径)$/.test(prevNorm) ||
+        Boolean(canonicalizeGdtSymbol(prevNorm, { allowLooseAliases: false }));
+      const maxGap = prevIsPrefixSym ? maxH * 1.45 : maxH * 0.95;
+      const maxDv = prevIsPrefixSym ? maxH * 0.45 : maxH * 0.35;
+      if (dv <= maxDv && gap >= -maxH * 0.35 && gap <= maxGap) {
         // Avoid merging two completely separate plain dimensions that happen to sit side-by-side
         const combinedPreview = `${group.map((g) => g.str).join('')}${gap > maxH * 0.25 ? ' ' : ''}${next.str}`;
-        const prevTrim = group[group.length - 1].str.trim();
         const nextTrim = next.str.trim();
         // A leading "[N]" is always a prefix of a new dimension (or balloon), never a suffix
         if (nextTrim.startsWith('[')) continue;
-        const prevIsPlainNum = /^\d+(?:\.\d+)?$/.test(normalizeAsciiDigits(prevTrim));
+        const prevIsPlainNum = /^\d+(?:\.\d+)?$/.test(prevNorm);
         const nextIsPlainNum = /^\d+(?:\.\d+)?$/.test(normalizeAsciiDigits(nextTrim));
         if (prevIsPlainNum && nextIsPlainNum && gap > maxH * 0.22) continue;
         if (combinedPreview.length > 48) continue;
@@ -604,13 +592,13 @@ export function buildVectorDimensionCandidates(
     // Consider clusters that look like a nominal without ±, OR nominal with one half-attached tolerance (e.g. OCR "[3]0.7-0")
     const looksLikeNominal =
       !hostNorm.includes('±') &&
-      /^(?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+\*(?:\d+-)?)?(?:S?Ø|SR|R|M|C)?\d+(?:\.\d+)?$/.test(
+      /^(?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?$/.test(
         hostNorm,
       );
     const halfTolMatch =
       !looksLikeNominal && !hostNorm.includes('±')
         ? hostNorm.match(
-            /^((?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+\*(?:\d+-)?)?(?:S?Ø|SR|R|M|C)?\d+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?)$/,
+            /^((?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?)\s*([+-]\d+(?:\.\d+)?)$/,
           )
         : null;
 
@@ -707,14 +695,11 @@ export function buildVectorDimensionCandidates(
   }
 
   // 4. Parse each cluster into a structured dimension candidate & compute clipped highlightBbox
-  const candidates: VectorDimensionCandidate[] = [];
-  let seq = 0;
-
   for (const cluster of finalClusters) {
-    // Check if this cluster sits inside a vector GD&T feature control frame
+    // Check if this cluster sits inside a legacy plain-Rect GD&T feature control frame
     const singleNumeric =
       cluster.spans.length === 1 && /^\s*(?:Ø)?\d+(?:\.\d+)?\s*$/.test(normalizeAsciiDigits(cluster.text));
-    const gdtFrame = singleNumeric ? matchesGdtControlFrame(cluster.spans[0], frames) : null;
+    const gdtFrame = singleNumeric ? matchesGdtControlFrame(cluster.spans[0], legacyFrames) : null;
 
     const parsed = parseDimensionText(cluster.text, standard, {
       forceGdt: Boolean(gdtFrame),
@@ -1115,7 +1100,7 @@ export async function analyzePdfPageVector(
   const viewportScale = Math.hypot(viewport.transform[0], viewport.transform[1]) || 1;
   const [textContent, frames] = await Promise.all([
     page.getTextContent(),
-    extractVectorControlFrames(page, viewport.transform),
+    extractVectorGdtFrames(page, viewport.transform),
   ]);
 
   const spans: VectorTextSpan[] = [];
@@ -1134,8 +1119,23 @@ export async function analyzePdfPageVector(
     const advance =
       item.width > 0 ? item.width * viewportScale : Math.max(fontHeight * 0.5, item.str.length * fontHeight * 0.52);
 
+    const fontFamily = textContent.styles?.[item.fontName]?.fontFamily;
+    let realFontName = item.fontName;
+    try {
+      if (page.commonObjs && page.commonObjs.has(item.fontName)) {
+        const fontObj = page.commonObjs.get(item.fontName) as { name?: string } | undefined;
+        if (fontObj?.name) realFontName = fontObj.name;
+      }
+    } catch {
+      // Ignore font object lookup failures
+    }
+
+    const decodedStr = isGdtFontName(realFontName, fontFamily)
+      ? decodeCadGdtFontText(item.str)
+      : item.str;
+
     const span: VectorTextSpan = {
-      str: item.str,
+      str: decodedStr,
       ox: tx[4],
       oy: tx[5],
       ux,
@@ -1145,7 +1145,7 @@ export async function analyzePdfPageVector(
       orientation: quantizeOrientation(ux, uy),
       advance,
       fontHeight,
-      fontFamily: textContent.styles?.[item.fontName]?.fontFamily,
+      fontFamily,
       bbox: { x: 0, y: 0, width: 1, height: 1 },
     };
     span.bbox = spanSubRect(span, 0, 1);
@@ -1386,13 +1386,18 @@ function estimateCompanionTagSize(c: VectorDimensionCandidate, circleSize: numbe
   const nom = c.dimension.nominal !== null ? String(c.dimension.nominal) : '0';
   const tp = c.dimension.tolPlus;
   const tm = c.dimension.tolMinus;
-  const tolStr =
-    tp !== null && tm !== null && tp === tm
+  const isGdt = c.dimension.sourceKind === 'gdt';
+  const prefixExtra = isGdt
+    ? 2.2 + (c.dimension.gdtDiameterZone ? 1 : 0) + (c.dimension.gdtDatum ? c.dimension.gdtDatum.length + 1 : 0)
+    : (c.dimension.featureSymbol?.length ?? 0);
+  const tolStr = isGdt
+    ? ` 0/-${tm ?? nom}`
+    : tp !== null && tm !== null && tp === tm
       ? ` ±${tp}`
       : tp !== null || tm !== null
         ? ` +${tp ?? 0}/-${tm ?? 0}`
         : '';
-  const textLen = nom.length + tolStr.length;
+  const textLen = prefixExtra + nom.length + tolStr.length;
   const width = textLen * 0.56 * fontPt + padX * 2 + 2;
   return { width, height };
 }

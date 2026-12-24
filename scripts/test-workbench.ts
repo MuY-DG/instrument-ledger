@@ -35,6 +35,10 @@ import {
   BUILTIN_TOLERANCE_STANDARDS,
   DEFAULT_STANDARD_ID,
   LEGACY_STANDARD_ID,
+  SPECIAL_TOLERANCE_SYMBOLS,
+  dimensionDetailedLabel,
+  dimensionSourceLabel,
+  formatDimensionParts,
   formatDimensionSummary,
   lookupTolerance,
   parseDimensionText,
@@ -42,10 +46,23 @@ import {
   resolveActiveToleranceStandard,
 } from "../src/workbench/tools/pdf-balloon/core/tolerance-rules";
 import {
+  classifyGdtSymbolFromStrokes,
+  decodeCadGdtFontText,
+  isVectorGlyphDiameterSymbol,
+  type GdtSymbolChar,
+  type SimpleSegment,
+} from "../src/workbench/tools/pdf-balloon/core/gdt-symbols";
+import { detectVectorGdtFramesFromPrimitives } from "../src/workbench/tools/pdf-balloon/core/gdt-frames";
+import {
+  detectRasterGdtFrames,
+  hasLeadingDiameterGlyphInRgba,
+} from "../src/workbench/tools/pdf-balloon/core/gdt-raster";
+import {
   deleteAndRenumberMarkers,
   renumberMarkersSequential,
 } from "../src/workbench/tools/pdf-balloon/core/renumber";
 import {
+  analyzePdfPageVector,
   bindMarkersToCandidatesExclusive,
   buildAutoBalloonMarkers,
   buildVectorDimensionCandidates,
@@ -1532,7 +1549,392 @@ async function main() {
   const excelCt = await excelZip.file("[Content_Types].xml")!.async("string");
   assert.ok(excelCt.includes('Extension="png"'), "[Content_Types].xml must register png extension");
 
-  console.log("✅ PDF Balloon Phase 1 & Phase 2 (tolerance rules, exclusive 1-to-1 binding, Page 2 zone filter, non-overlapping layout, RapidOCR dedup/clustering, SHX vector-stroke de-line/clustering, renumber & verbatim CMM Excel export) passed");
+  // 9n. 14 Special Tolerance Symbols (GD&T) + Normal Ø (直径) & R (半径) classification, parsing & CAD recognition
+  assert.equal(SPECIAL_TOLERANCE_SYMBOLS.length, 14, "Must register all 14 standard GD&T special tolerance symbols");
+  assert.equal(dimensionSourceLabel("gdt"), "特殊符号");
+
+  // Parse all 14 GD&T special symbols (with Ø tolerance zones, modifiers, and datums)
+  const gdtCases: Array<[string, GdtSymbolChar, number, boolean, string | undefined]> = [
+    ["⏤ 0.02", "⏤", 0.02, false, undefined],
+    ["⏥ 0.05", "⏥", 0.05, false, undefined],
+    ["○ 0.01", "○", 0.01, false, undefined],
+    ["⌭ 0.03", "⌭", 0.03, false, undefined],
+    ["⊥ 0.05 A", "⊥", 0.05, false, "A"],
+    ["∥ 0.04 A", "∥", 0.04, false, "A"],
+    ["∠ 0.08 A", "∠", 0.08, false, "A"],
+    ["⌖ | Ø0.2 Ⓜ | A | B", "⌖", 0.2, true, "A|B"],
+    ["◎ Ø0.05 A", "◎", 0.05, true, "A"],
+    ["⌯ 0.06 A-B", "⌯", 0.06, false, "A-B"],
+    ["↗ 0.03 A", "↗", 0.03, false, "A"],
+    ["⌰ 0.05 A", "⌰", 0.05, false, "A"],
+    ["⌒ 0.1", "⌒", 0.1, false, undefined],
+    ["⌓ 0.15 A B", "⌓", 0.15, false, "A|B"],
+  ];
+  for (const [text, expectedSym, expectedNom, expectedZone, expectedDatum] of gdtCases) {
+    const res = parseDimensionText(text, newStd);
+    assert.ok(res, `Failed to parse GD&T special callout: ${text}`);
+    assert.equal(res.dimension.sourceKind, "gdt", `${text} must classify as special symbol (gdt)`);
+    assert.equal(res.dimension.gdtSymbol, expectedSym, `Wrong canonical symbol for ${text}`);
+    assert.equal(res.dimension.nominal, expectedNom, `Wrong nominal for ${text}`);
+    assert.equal(res.dimension.tolPlus, 0, `GD&T +Tol must be 0 for ${text}`);
+    assert.equal(res.dimension.tolMinus, expectedNom, `GD&T -Tol must equal value for ${text}`);
+    assert.equal(Boolean(res.dimension.gdtDiameterZone), expectedZone, `Wrong Ø zone flag for ${text}`);
+    assert.equal(res.dimension.gdtDatum, expectedDatum, `Wrong datum for ${text}`);
+  }
+  // CAD GDT font decoding (AMGDT / gdt.shx / AIGDT)
+  assert.equal(decodeCadGdtFontText("jn"), "⌖Ø");
+  assert.equal(decodeCadGdtFontText("c"), "⏥");
+  assert.equal(decodeCadGdtFontText("b"), "⊥");
+  assert.equal(decodeCadGdtFontText("t"), "⌰");
+
+  // Ø (直径) & R (半径) classified as NORMAL dimensions (never 'gdt') with preserved featureSymbol
+  const normalFeatureCases: Array<[string, "Ø" | "R" | "SØ" | "SR", number, "standard" | "explicit"]> = [
+    ["Ø26", "Ø", 26, "standard"],
+    ["16*Ø26", "Ø", 26, "standard"],
+    ["4-Ø10", "Ø", 10, "standard"],
+    ["4X Ø8.5", "Ø", 8.5, "standard"],
+    ["Φ12.5±0.1", "Ø", 12.5, "explicit"],
+    ["⌀20 +0.1 -0", "Ø", 20, "explicit"],
+    ["直径3", "Ø", 3, "standard"],
+    ["R11.85", "R", 11.85, "standard"],
+    ["(R11.85)", "R", 11.85, "standard"],
+    ["4-R3", "R", 3, "standard"],
+    ["2×R5±0.1", "R", 5, "explicit"],
+    ["半径5", "R", 5, "standard"],
+    ["SR10", "SR", 10, "standard"],
+    ["SØ15", "SØ", 15, "standard"],
+  ];
+  for (const [text, expectedFeat, expectedNom, expectedKind] of normalFeatureCases) {
+    const res = parseDimensionText(text, newStd);
+    assert.ok(res, `Failed to parse normal feature dimension: ${text}`);
+    assert.equal(res.dimension.sourceKind, expectedKind, `${text} must be normal (${expectedKind}), NOT gdt`);
+    assert.equal(res.dimension.featureSymbol, expectedFeat, `Wrong featureSymbol for ${text}`);
+    assert.equal(res.dimension.nominal, expectedNom, `Wrong nominal for ${text}`);
+  }
+  assert.equal(parseDimensionText("Ra1.6", newStd), null, "Surface roughness Ra1.6 must NOT be misparsed as Radius R");
+  assert.equal(parseDimensionText("Rz6.3", newStd), null, "Surface roughness Rz6.3 must NOT be misparsed as Radius R");
+  assert.ok(formatDimensionSummary(parseDimensionText("4-Ø10", newStd)!.dimension).startsWith("Ø10 "));
+  assert.ok(formatDimensionSummary(parseDimensionText("4-R3", newStd)!.dimension).startsWith("R3 "));
+  assert.equal(dimensionDetailedLabel(parseDimensionText("Ø26", newStd)!.dimension), "直径 · 未注约定");
+  assert.equal(dimensionDetailedLabel(parseDimensionText("R5±0.1", newStd)!.dimension), "半径 · 自带公差");
+  assert.equal(dimensionDetailedLabel(parseDimensionText("⌖ Ø0.2 A", newStd)!.dimension), "特殊 · 位置度");
+  assert.equal(formatDimensionParts(parseDimensionText("⌖ Ø0.2 A", newStd)!.dimension).gdtDatum, "A");
+
+  // 9o. Geometric 14-Symbol Classifier (independent CAD strokes in 0° & 270°, plus real pdf-lib -> pdfjs-dist & raster tests!)
+  const makeCircle = (cx: number, cy: number, r: number, n = 24): SimpleSegment[] =>
+    Array.from({ length: n }, (_, k) => {
+      const a0 = (k / n) * Math.PI * 2;
+      const a1 = ((k + 1) / n) * Math.PI * 2;
+      return [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r, cx + Math.cos(a1) * r, cy + Math.sin(a1) * r];
+    });
+  const makeArch = (cx: number, cy: number, r: number, n = 16): SimpleSegment[] =>
+    Array.from({ length: n }, (_, k) => {
+      const a0 = Math.PI + (k / n) * Math.PI;
+      const a1 = Math.PI + ((k + 1) / n) * Math.PI;
+      return [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r, cx + Math.cos(a1) * r, cy + Math.sin(a1) * r];
+    });
+
+  // Independent CAD-style vector definitions for all 14 symbols (centered in a 14x14pt compartment)
+  const cadSymbolStrokes: Array<[GdtSymbolChar, SimpleSegment[], string]> = [
+    ["⏤", [[2, 7, 12, 7]], "straightness"],
+    ["⏥", [[1.5, 10, 9.5, 10], [9.5, 10, 12.5, 4], [12.5, 4, 4.5, 4], [4.5, 4, 1.5, 10]], "flatness"],
+    ["○", makeCircle(7, 7, 4.5), "circularity"],
+    ["⌭", [...makeCircle(7, 7, 2.7), [1.8, 11.5, 4.8, 2.5], [9.2, 11.5, 12.2, 2.5]], "cylindricity"],
+    ["⊥", [[2, 11.5, 12, 11.5], [7, 11.5, 7, 2.5]], "perpendicularity"],
+    ["∥", [[4, 11.5, 6.5, 2.5], [7.5, 11.5, 10, 2.5]], "parallelism-slanted"],
+    ["∥", [[5.2, 11.5, 5.2, 2.5], [8.8, 11.5, 8.8, 2.5]], "parallelism-vertical"],
+    ["∠", [[2, 11, 12, 11], [2, 11, 10.5, 3]], "angularity"],
+    ["⌖", [...makeCircle(7, 7, 3.2), [1.8, 7, 12.2, 7], [7, 1.8, 7, 12.2]], "position"],
+    ["◎", [...makeCircle(7, 7, 4.8), ...makeCircle(7, 7, 2.3)], "concentricity"],
+    ["⌯", [[4.2, 4, 9.8, 4], [2, 7, 12, 7], [4.2, 10, 9.8, 10]], "symmetry-iso"],
+    ["⌯", [[2.5, 4, 11.5, 4], [2.5, 7, 11.5, 7], [2.5, 10, 11.5, 10]], "symmetry-equal"],
+    ["↗", [[3.2, 11.5, 10.5, 2.5], [10.5, 2.5, 7.0, 4.0], [10.5, 2.5, 10.6, 6.2]], "circular-runout"],
+    [
+      "⌰",
+      [
+        [1.8, 11.5, 8.2, 11.5],
+        [1.8, 11.5, 6.5, 2.5],
+        [6.5, 2.5, 4.0, 4.5],
+        [6.5, 2.5, 7.0, 5.6],
+        [8.2, 11.5, 12.8, 2.5],
+        [12.8, 2.5, 10.2, 4.5],
+        [12.8, 2.5, 13.0, 5.6],
+      ],
+      "total-runout",
+    ],
+    ["⌒", makeArch(7, 9.5, 4.8), "profile-line"],
+    ["⌓", [...makeArch(7, 9.5, 4.8), [2.2, 9.5, 11.8, 9.5]], "profile-surface"],
+  ];
+
+  for (const [expected, segs, label] of cadSymbolStrokes) {
+    const cls0 = classifyGdtSymbolFromStrokes(segs, 0);
+    assert.equal(cls0?.symbol, expected, `Horizontal 0° stroke classifier failed on ${label} (got ${cls0?.symbol})`);
+    // Rotate into 270° vertical CAD orientation ((x,y) -> (y, -x)) and verify classifier recovers exact symbol!
+    const segs270: SimpleSegment[] = segs.map(([x1, y1, x2, y2]) => [y1, -x1, y2, -x2]);
+    const cls270 = classifyGdtSymbolFromStrokes(segs270, 270);
+    assert.equal(cls270?.symbol, expected, `Vertical 270° stroke classifier failed on ${label} (got ${cls270?.symbol})`);
+  }
+
+  // Real PDF-lib -> PDF.js 6.5.438 end-to-end vector GD&T frame + Ø + R extraction test!
+  const { StandardFonts, rgb } = await import("pdf-lib");
+  const gdtPdf = await PDFDocument.create();
+  const gdtPage = gdtPdf.addPage([842, 595]);
+  const helv = await gdtPdf.embedFont(StandardFonts.Helvetica);
+
+  // Draw all 14 real vector GD&T feature control frames on the page (PDF y-up coordinates!)
+  const gdtPdfExpected: Array<{ sym: GdtSymbolChar; val: string; datum?: string }> = [
+    { sym: "⏤", val: "0.02" },
+    { sym: "⏥", val: "0.05" },
+    { sym: "○", val: "0.01" },
+    { sym: "⌭", val: "0.03" },
+    { sym: "⊥", val: "0.04", datum: "A" },
+    { sym: "∥", val: "0.02", datum: "A" },
+    { sym: "∠", val: "0.08", datum: "A" },
+    { sym: "⌖", val: "0.2", datum: "A" },
+    { sym: "◎", val: "0.05", datum: "A" },
+    { sym: "⌯", val: "0.06", datum: "A" },
+    { sym: "↗", val: "0.03", datum: "A" },
+    { sym: "⌰", val: "0.07", datum: "A" },
+    { sym: "⌒", val: "0.1" },
+    { sym: "⌓", val: "0.15", datum: "A" },
+  ];
+  const primaryStrokeBySym = new Map<GdtSymbolChar, SimpleSegment[]>();
+  for (const [sym, segs] of cadSymbolStrokes) {
+    if (!primaryStrokeBySym.has(sym)) primaryStrokeBySym.set(sym, segs);
+  }
+  const pageH = 595;
+  gdtPdfExpected.forEach((item, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const fx = 60 + col * 240;
+    const fyTop = 60 + row * 48; // viewport y-down top
+    const fh = 16;
+    const w0 = 16;
+    const w1 = 36;
+    const w2 = item.datum ? 16 : 0;
+    const totalW = w0 + w1 + w2;
+    const toPdfY = (vy: number) => pageH - vy;
+
+    // Draw frame outer & compartment dividers using separate line segments (just like AutoCAD!)
+    const drawSegPdf = (ax: number, ay: number, bx: number, by: number) => {
+      gdtPage.drawLine({
+        start: { x: ax, y: toPdfY(ay) },
+        end: { x: bx, y: toPdfY(by) },
+        thickness: 0.7,
+        color: rgb(0, 0, 0),
+      });
+    };
+    drawSegPdf(fx, fyTop, fx + totalW, fyTop);
+    drawSegPdf(fx, fyTop + fh, fx + totalW, fyTop + fh);
+    drawSegPdf(fx, fyTop, fx, fyTop + fh);
+    drawSegPdf(fx + w0, fyTop, fx + w0, fyTop + fh);
+    drawSegPdf(fx + w0 + w1, fyTop, fx + w0 + w1, fyTop + fh);
+    if (w2 > 0) drawSegPdf(fx + totalW, fyTop, fx + totalW, fyTop + fh);
+
+    // Draw Compartment 0 vector symbol
+    const symSegs = primaryStrokeBySym.get(item.sym)!;
+    for (const [sx1, sy1, sx2, sy2] of symSegs) {
+      drawSegPdf(fx + 1 + sx1, fyTop + 1 + sy1, fx + 1 + sx2, fyTop + 1 + sy2);
+    }
+
+    // Draw Compartment 1 numeric value text & optional Compartment 2 datum letter
+    gdtPage.drawText(item.val, {
+      x: fx + w0 + 6,
+      y: toPdfY(fyTop + fh - 4),
+      size: 9,
+      font: helv,
+      color: rgb(0, 0, 0),
+    });
+    if (item.datum) {
+      gdtPage.drawText(item.datum, {
+        x: fx + w0 + w1 + 5,
+        y: toPdfY(fyTop + fh - 4),
+        size: 9,
+        font: helv,
+        color: rgb(0, 0, 0),
+      });
+    }
+  });
+  // Also add normal Ø & R dimensions on the same PDF page
+  gdtPage.drawText("4-Ø10", { x: 560, y: pageH - 80, size: 10, font: helv });
+  gdtPage.drawText("R11.85", { x: 560, y: pageH - 120, size: 10, font: helv });
+  gdtPage.drawText("Ø26±0.1", { x: 560, y: pageH - 160, size: 10, font: helv });
+
+  const gdtPdfBytes = await gdtPdf.save();
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const loadingTask = pdfjs.getDocument({ data: gdtPdfBytes, useSystemFonts: false, disableFontFace: true });
+  const loadedPdf = await loadingTask.promise;
+  const loadedPage = await loadedPdf.getPage(1);
+  const realAnalysis = await analyzePdfPageVector(loadedPage, 1, newStd);
+  await loadingTask.destroy();
+
+  const detectedGdtCands = realAnalysis.allCandidates.filter((c) => c.dimension.sourceKind === "gdt");
+  assert.equal(detectedGdtCands.length, 14, `Expected all 14 real vector GD&T frames from PDF.js 6.5.438, got ${detectedGdtCands.length}`);
+  for (const exp of gdtPdfExpected) {
+    const found = detectedGdtCands.find(
+      (c) => c.dimension.gdtSymbol === exp.sym && c.dimension.nominal === Number(exp.val),
+    );
+    assert.ok(
+      found,
+      `Real PDF.js vector analysis missed GD&T symbol ${exp.sym} (${exp.val}). Found: ${detectedGdtCands.map((c) => `${c.dimension.gdtSymbol}:${c.dimension.nominal}`).join(", ")}`,
+    );
+    assert.equal(found.dimension.gdtDatum, exp.datum, `Wrong datum on real PDF GD&T frame ${exp.sym}`);
+  }
+  const realDiam10 = realAnalysis.allCandidates.find((c) => c.dimension.nominal === 10 && c.dimension.featureSymbol === "Ø");
+  const realRad1185 = realAnalysis.allCandidates.find((c) => c.dimension.nominal === 11.85 && c.dimension.featureSymbol === "R");
+  const realDiam26 = realAnalysis.allCandidates.find((c) => c.dimension.nominal === 26 && c.dimension.featureSymbol === "Ø");
+  assert.ok(realDiam10 && realDiam10.dimension.sourceKind === "standard", "4-Ø10 must be recognized as normal Ø diameter");
+  assert.ok(realRad1185 && realRad1185.dimension.sourceKind === "standard", "R11.85 must be recognized as normal R radius");
+  assert.ok(realDiam26 && realDiam26.dimension.sourceKind === "explicit", "Ø26±0.1 must be recognized as explicit Ø diameter");
+
+  // Raster GD&T frame detection + 14-symbol classification + leading Ø pixel verification
+  const drawRasterSeg = (img: { data: Uint8Array; width: number; height: number }, x1: number, y1: number, x2: number, y2: number, r = 0.9) => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) * 2));
+    for (let s = 0; s <= steps; s++) {
+      const px = x1 + ((x2 - x1) * s) / steps;
+      const py = y1 + ((y2 - y1) * s) / steps;
+      for (let dy = -Math.ceil(r); dy <= Math.ceil(r); dy++) {
+        for (let dx = -Math.ceil(r); dx <= Math.ceil(r); dx++) {
+          if (dx * dx + dy * dy > (r + 0.35) * (r + 0.35)) continue;
+          const ix = Math.round(px + dx);
+          const iy = Math.round(py + dy);
+          if (ix >= 0 && ix < img.width && iy >= 0 && iy < img.height) {
+            setPx(img, ix, iy, 15, 15, 15);
+          }
+        }
+      }
+    }
+  };
+  for (const [expected, segs, label] of cadSymbolStrokes) {
+    const rImg = mkRgba(140, 56);
+    // Draw a 2-compartment raster GD&T frame: x=10..126, y=10..44 (H=34, comp0=34px, comp1=82px)
+    drawRasterSeg(rImg, 10, 10, 126, 10, 0.8);
+    drawRasterSeg(rImg, 10, 44, 126, 44, 0.8);
+    drawRasterSeg(rImg, 10, 10, 10, 44, 0.8);
+    drawRasterSeg(rImg, 44, 10, 44, 44, 0.8);
+    drawRasterSeg(rImg, 126, 10, 126, 44, 0.8);
+    // Draw symbol inside Compartment 0 (scale 14x14 -> 24x24 inside 15..39)
+    for (const [sx1, sy1, sx2, sy2] of segs) {
+      drawRasterSeg(rImg, 15 + (sx1 / 14) * 24, 15 + (sy1 / 14) * 24, 15 + (sx2 / 14) * 24, 15 + (sy2 / 14) * 24, 0.9);
+    }
+    // Draw dummy digit ink inside Compartment 1
+    drawRasterSeg(rImg, 56, 18, 56, 36, 1.0);
+    drawRasterSeg(rImg, 72, 18, 84, 36, 1.0);
+
+    const rFrames = detectRasterGdtFrames(rImg);
+    assert.equal(rFrames.length, 1, `Raster GD&T frame detector missed frame for ${label}`);
+    assert.equal(
+      rFrames[0].detectedSymbol,
+      expected,
+      `Raster GD&T 14-symbol classifier failed on ${label} (got ${rFrames[0].detectedSymbol})`,
+    );
+  }
+
+  // Leading 'Ø' raster verifier: distinguishes Ø26 from plain 026
+  const diamCrop = mkRgba(64, 32);
+  for (const [x1, y1, x2, y2] of makeCircle(16, 16, 8, 28)) drawRasterSeg(diamCrop, x1, y1, x2, y2, 0.9);
+  drawRasterSeg(diamCrop, 9, 27, 23, 5, 0.9); // diagonal slash of Ø
+  drawRasterSeg(diamCrop, 36, 8, 48, 24, 0.9); // next digit
+  assert.equal(hasLeadingDiameterGlyphInRgba(diamCrop), true, "Leading Ø raster crop must be verified as diameter");
+
+  const zeroCrop = mkRgba(64, 32);
+  for (const [x1, y1, x2, y2] of makeCircle(16, 16, 8, 28)) drawRasterSeg(zeroCrop, x1 * 0.72 + 4.5, y1, x2 * 0.72 + 4.5, y2, 0.9);
+  drawRasterSeg(zeroCrop, 36, 8, 48, 24, 0.9);
+  assert.equal(hasLeadingDiameterGlyphInRgba(zeroCrop), false, "Plain leading '0' without slash must NOT be misclassified as Ø");
+
+  // Vector-stroke 'Ø' glyph detection (circle + diagonal slash -> knownSymbol === 'Ø', plain circle -> undefined)
+  const diamVecSegs: SimpleSegment[] = [...makeCircle(10, 10, 4, 20), [7, 15, 13, 5]];
+  assert.equal(isVectorGlyphDiameterSymbol(diamVecSegs, 0), true, "Vector circle + diagonal slash must classify as Ø");
+  assert.equal(isVectorGlyphDiameterSymbol(makeCircle(10, 10, 4, 20), 0), false, "Plain vector circle must NOT classify as Ø");
+  const diamGlyphs = buildVectorStrokeGlyphs([
+    { opIdx: 100, segs: makeCircle(10, 10, 4, 20), x: 6, y: 6, x2: 14, y2: 14, w: 8, h: 8, isFilled: false, hasCurve: true },
+    { opIdx: 101, segs: [[7, 15, 13, 5]], x: 7, y: 5, x2: 13, y2: 15, w: 6, h: 10, isFilled: false, hasCurve: false },
+  ]);
+  assert.equal(diamGlyphs.length, 1);
+  assert.equal(diamGlyphs[0].knownSymbol, "Ø", "Merged circle+slash SHX stroke glyph must be tagged knownSymbol='Ø'");
+
+  // Verify detectVectorGdtFramesFromPrimitives catches stacked 2-row frames too
+  const stackedFrames = detectVectorGdtFramesFromPrimitives(
+    [
+      { y: 100, x1: 50, x2: 120 },
+      { y: 116, x1: 50, x2: 120 },
+      { y: 132, x1: 50, x2: 120 },
+    ],
+    [
+      { x: 50, y1: 100, y2: 132 },
+      { x: 66, y1: 100, y2: 132 },
+      { x: 104, y1: 100, y2: 132 },
+      { x: 120, y1: 100, y2: 132 },
+    ],
+    [
+      {
+        segs: primaryStrokeBySym.get("⌖")!.map(([a, b, c, d]) => [51 + a, 101 + b, 51 + c, 101 + d]),
+        x: 52, y: 102, x2: 64, y2: 114, isFilled: false,
+      },
+      {
+        segs: primaryStrokeBySym.get("⊥")!.map(([a, b, c, d]) => [51 + a, 117 + b, 51 + c, 117 + d]),
+        x: 52, y: 118, x2: 64, y2: 130, isFilled: false,
+      },
+    ],
+  );
+  assert.equal(stackedFrames.length, 2, "Stacked 2-row composite GD&T frame must reconstruct both rows");
+  const stackedSyms = new Set(stackedFrames.map((f) => f.detectedSymbol));
+  assert.ok(stackedSyms.has("⌖") && stackedSyms.has("⊥"), "Both stacked GD&T rows must classify exact symbols");
+
+  // Editable PDF roundtrip preserves featureSymbol (Ø / R) & GD&T symbol + datum + zone
+  const richPdfBytes = await writePdf(
+    baseBytes,
+    [
+      {
+        ...DEFAULT_STYLE,
+        id: "rich-gdt",
+        page: 1,
+        x: 100,
+        y: 120,
+        number: 1,
+        pdfX: 100,
+        pdfY: 722,
+        pdfScale: 1,
+        rotation: 0,
+        dimension: parseDimensionText("⌖ | Ø0.2 | A | B", newStd)!.dimension,
+      },
+      {
+        ...DEFAULT_STYLE,
+        id: "rich-diam",
+        page: 1,
+        x: 200,
+        y: 120,
+        number: 2,
+        pdfX: 200,
+        pdfY: 722,
+        pdfScale: 1,
+        rotation: 0,
+        dimension: parseDimensionText("4-Ø10", newStd)!.dimension,
+      },
+      {
+        ...DEFAULT_STYLE,
+        id: "rich-rad",
+        page: 1,
+        x: 300,
+        y: 120,
+        number: 3,
+        pdfX: 300,
+        pdfY: 722,
+        pdfScale: 1,
+        rotation: 0,
+        dimension: parseDimensionText("R11.85", newStd)!.dimension,
+      },
+    ],
+    { editable: true, nextNumber: 4 },
+  );
+  const richRead = await readEditablePdf(richPdfBytes);
+  assert.equal(richRead.markers?.[0].dimension?.gdtSymbol, "⌖");
+  assert.equal(richRead.markers?.[0].dimension?.gdtDiameterZone, true);
+  assert.equal(richRead.markers?.[0].dimension?.gdtDatum, "A|B");
+  assert.equal(richRead.markers?.[1].dimension?.featureSymbol, "Ø");
+  assert.equal(richRead.markers?.[2].dimension?.featureSymbol, "R");
+
+  console.log("✅ PDF Balloon Phase 1, Phase 2 & GD&T 14-Symbol / Ø / R Recognition (vector PDF.js 6.5.438, raster GD&T frames, SHX Ø detection, tolerance rules & CMM Excel export) passed");
 }
 
 main().catch((err) => {

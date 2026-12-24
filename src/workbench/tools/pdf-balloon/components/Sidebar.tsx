@@ -11,10 +11,13 @@ import {
 } from 'lucide-react';
 import type { Marker, PdfSession, ToleranceStandard } from '../types';
 import {
-  dimensionSourceLabel,
+  dimensionDetailedLabel,
+  formatDimensionParts,
   formatNumberCompact,
+  getGdtSymbolMeta,
   recalculateMarkerDimension,
 } from '../core/tolerance-rules';
+import { GdtSymbolIcon } from './GdtSymbolIcon';
 import { PageCanvas } from './PageCanvas';
 
 export const Sidebar = memo(function Sidebar({
@@ -154,20 +157,21 @@ export const Sidebar = memo(function Sidebar({
           : undefined;
         const hasNominal =
           resolvedDim?.nominal !== null && resolvedDim?.nominal !== undefined;
-        const nominalDisplay = hasNominal
-          ? `${resolvedDim?.sourceKind === 'gdt' && resolvedDim.gdtSymbol ? `${resolvedDim.gdtSymbol} ` : ''}${formatNumberCompact(resolvedDim!.nominal)}`
-          : resolvedDim?.sourceKind === 'gdt'
-            ? `${resolvedDim.gdtSymbol ?? '⏥'} 待填`
-            : '';
+        const parts = formatDimensionParts(resolvedDim);
+        const gdtMeta =
+          resolvedDim?.sourceKind === 'gdt' ? getGdtSymbolMeta(parts.gdtSymbol) : undefined;
+        const nominalDisplay = parts.nominalText;
         const tolPlusDisplay = formatNumberCompact(resolvedDim?.tolPlus);
         const tolMinusDisplay = formatNumberCompact(resolvedDim?.tolMinus);
         const rowTooltip = [
           `序号 #${a.number}`,
+          resolvedDim ? dimensionDetailedLabel(resolvedDim) : '未识别',
+          gdtMeta ? `${gdtMeta.category} · ${gdtMeta.featureType}` : null,
+          parts.gdtDatum ? `基准 ${parts.gdtDatum}` : null,
           nominalDisplay ? `尺寸 ${nominalDisplay}` : '未识别尺寸',
           tolPlusDisplay || tolMinusDisplay
             ? `公差 +${tolPlusDisplay || '0'} / -${tolMinusDisplay || '0'}`
             : null,
-          resolvedDim ? dimensionSourceLabel(resolvedDim.sourceKind) : null,
           `第 ${a.page} 页`,
           resolvedDim?.rawText ? `原文：${resolvedDim.rawText}` : null,
           '双击编辑',
@@ -179,6 +183,7 @@ export const Sidebar = memo(function Sidebar({
           marker: a,
           sourceKind: resolvedDim?.sourceKind ?? 'none',
           hasNominal,
+          parts,
           nominalDisplay,
           tolPlusDisplay,
           tolMinusDisplay,
@@ -363,6 +368,7 @@ export const Sidebar = memo(function Sidebar({
                   marker: a,
                   sourceKind,
                   hasNominal,
+                  parts,
                   nominalDisplay,
                   tolPlusDisplay,
                   tolMinusDisplay,
@@ -407,7 +413,23 @@ export const Sidebar = memo(function Sidebar({
                     >
                       <td className="col-serial">{a.number}</td>
                       <td className={`col-nominal kind-${sourceKind}`}>
-                        {nominalDisplay || <span className="marker-table-empty">—</span>}
+                        {parts.gdtSymbol ? (
+                          <span className="marker-nominal-inline">
+                            <GdtSymbolIcon
+                              symbol={parts.gdtSymbol}
+                              size={12}
+                              title={parts.gdtSymbolName}
+                            />
+                            <span>{parts.valueText}</span>
+                            {parts.gdtDatum && (
+                              <span className="marker-datum-badge">{parts.gdtDatum}</span>
+                            )}
+                          </span>
+                        ) : nominalDisplay ? (
+                          nominalDisplay
+                        ) : (
+                          <span className="marker-table-empty">—</span>
+                        )}
                       </td>
                       <td className="col-tol">
                         {tolPlusDisplay || <span className="marker-table-empty">—</span>}

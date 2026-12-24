@@ -19,6 +19,7 @@ import {
   postProcessVectorStrokeRec,
   rasterizeWordRunUpright,
   type VectorStrokePageSummary,
+  type VectorStrokeWordRun,
 } from './vector-strokes';
 
 function getOcrWasmUrl(): string {
@@ -214,10 +215,32 @@ async function extractNativeContextTextBoxes(page: PDFPageProxy): Promise<OcrTex
   return boxes;
 }
 
+function makeSubRun(base: VectorStrokeWordRun, members: VectorStrokeWordRun['members']): VectorStrokeWordRun {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const m of members) {
+    if (m.x < minX) minX = m.x;
+    if (m.y < minY) minY = m.y;
+    if (m.x2 > maxX) maxX = m.x2;
+    if (m.y2 > maxY) maxY = m.y2;
+  }
+  return {
+    angleDeg: base.angleDeg,
+    fontHeight: base.fontHeight,
+    members,
+    bbox: { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) },
+    ...(members.length === 1 ? { single: true } : {}),
+  };
+}
+
 /**
  * Recognizes clustered vector-stroke word runs (e.g. AutoCAD SHX / outlined CAD fonts)
  * by rasterizing each isolated run upright with thickened anti-aliased strokes and
  * feeding directly into PP-OCRv4 CRNN (bypassing DBNet line-clutter and dense merge issues).
+ * Geometrically verified 'Ø' glyphs are spliced around CRNN so PP-OCRv4's missing 'Ø' dict
+ * entry never corrupts diameter dimensions like "Ø26", "4-Ø10", or "Ø0.2".
  */
 async function recognizeVectorStrokeSummary(
   summary: VectorStrokePageSummary,
@@ -246,23 +269,99 @@ async function recognizeVectorStrokeSummary(
       );
     }
 
-    const lineInputs: RapidOcrLineInput[] = chunkRuns.map((run) => {
-      const strip = rasterizeWordRunUpright(run);
-      return {
-        width: strip.width,
-        height: strip.height,
-        rgba: strip.data,
-        bbox: run.bbox,
-        angleDeg: run.angleDeg,
-      };
-    });
+    // Build CRNN line inputs, splitting out geometrically verified 'Ø' glyphs so CRNN reads pure digits cleanly
+    interface RunPlan {
+      run: VectorStrokeWordRun;
+      diamIndex: number;
+      prefixInputIdx: number;
+      suffixInputIdx: number;
+      wholeInputIdx: number;
+    }
+    const lineInputs: RapidOcrLineInput[] = [];
+    const plans: RunPlan[] = [];
+
+    for (const run of chunkRuns) {
+      const diamIdx = run.members.findIndex((m) => m.knownSymbol === 'Ø');
+      if (diamIdx >= 0 && run.members.length >= 2) {
+        const prefixMembers = run.members.slice(0, diamIdx);
+        const suffixMembers = run.members.slice(diamIdx + 1);
+        let prefixInputIdx = -1;
+        let suffixInputIdx = -1;
+        if (prefixMembers.length > 0) {
+          const pr = makeSubRun(run, prefixMembers);
+          const strip = rasterizeWordRunUpright(pr);
+          prefixInputIdx = lineInputs.length;
+          lineInputs.push({
+            width: strip.width,
+            height: strip.height,
+            rgba: strip.data,
+            bbox: pr.bbox,
+            angleDeg: run.angleDeg,
+          });
+        }
+        if (suffixMembers.length > 0) {
+          const sr = makeSubRun(run, suffixMembers);
+          const strip = rasterizeWordRunUpright(sr);
+          suffixInputIdx = lineInputs.length;
+          lineInputs.push({
+            width: strip.width,
+            height: strip.height,
+            rgba: strip.data,
+            bbox: sr.bbox,
+            angleDeg: run.angleDeg,
+          });
+        }
+        plans.push({
+          run,
+          diamIndex: diamIdx,
+          prefixInputIdx,
+          suffixInputIdx,
+          wholeInputIdx: -1,
+        });
+      } else {
+        const strip = rasterizeWordRunUpright(run);
+        const wholeInputIdx = lineInputs.length;
+        lineInputs.push({
+          width: strip.width,
+          height: strip.height,
+          rgba: strip.data,
+          bbox: run.bbox,
+          angleDeg: run.angleDeg,
+        });
+        plans.push({
+          run,
+          diamIndex: -1,
+          prefixInputIdx: -1,
+          suffixInputIdx: -1,
+          wholeInputIdx,
+        });
+      }
+    }
 
     const rawBoxes = await callOcrRecLines(modelId, lineInputs, options.signal);
-    for (let i = 0; i < chunkRuns.length; i++) {
-      const raw = rawBoxes[i];
-      if (!raw) continue;
-      const processed = postProcessVectorStrokeRec(chunkRuns[i], raw);
-      if (processed) recognized.push(processed);
+    for (const plan of plans) {
+      if (plan.wholeInputIdx >= 0) {
+        const raw = rawBoxes[plan.wholeInputIdx];
+        if (!raw) continue;
+        const processed = postProcessVectorStrokeRec(plan.run, raw);
+        if (processed) recognized.push(processed);
+      } else {
+        const prefRaw = plan.prefixInputIdx >= 0 ? rawBoxes[plan.prefixInputIdx] : undefined;
+        const suffRaw = plan.suffixInputIdx >= 0 ? rawBoxes[plan.suffixInputIdx] : undefined;
+        const suffText = suffRaw?.text.trim() ?? '';
+        const prefText = prefRaw?.text.trim() ?? '';
+        if (!suffText) continue;
+        const conf = prefRaw
+          ? Math.min(prefRaw.confidence, suffRaw?.confidence ?? 0)
+          : (suffRaw?.confidence ?? 0);
+        if (conf < 0.45) continue;
+        recognized.push({
+          text: `${prefText}Ø${suffText}`,
+          bbox: { ...plan.run.bbox },
+          confidence: conf,
+          angleDeg: plan.run.angleDeg,
+        });
+      }
     }
   }
 
@@ -352,7 +451,7 @@ export async function runRapidOcrOnRegion(
             pageInfo.width,
             pageInfo.height,
             vectorSpans,
-            [],
+            strokeSummary.gdtFrames,
             standard,
             { gdtBlank: options.gdtBlank },
           );
@@ -500,7 +599,7 @@ export async function runRapidOcrOnFullPage(
         pageInfo.width,
         pageInfo.height,
         spans,
-        [],
+        strokeSummary.gdtFrames,
         standard,
         { gdtBlank: options.gdtBlank },
       );

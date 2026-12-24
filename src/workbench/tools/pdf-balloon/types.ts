@@ -36,8 +36,11 @@ export interface ToleranceStandard {
 
 export type DimensionSourceKind = 'explicit' | 'standard' | 'gdt' | 'manual';
 
+/** Normal dimension feature prefix symbols (Ø = 直径, R = 半径, plus spherical SØ / SR) */
+export type DimensionFeatureSymbol = 'Ø' | 'R' | 'SØ' | 'SR';
+
 export interface MarkerDimension {
-  /** Raw extracted drawing text (e.g. "[3]1190.1±1.5", "16*Ø26", "⏥ 3.5") */
+  /** Raw extracted drawing text (e.g. "[3]1190.1±1.5", "16*Ø26", "R11.85", "⌖ Ø0.2 A B") */
   rawText: string;
   /** Pure numeric nominal value (written to Excel DIMENSION column B) */
   nominal: number | null;
@@ -49,8 +52,14 @@ export interface MarkerDimension {
   sourceKind: DimensionSourceKind;
   /** Stripped key-characteristic prefix if present (e.g. "[3]", "▽", "▼") */
   prefixTag?: string;
-  /** Detected GD&T special symbol if applicable (e.g. "⏥", "⌖") */
+  /** Normal dimension prefix symbol when applicable (Ø: 直径, R: 半径, SØ: 球径, SR: 球半径) */
+  featureSymbol?: DimensionFeatureSymbol;
+  /** Detected GD&T special symbol (one of the 14 ISO/ASME geometric tolerance symbols, e.g. "⏥", "⌖") */
   gdtSymbol?: string;
+  /** True when a GD&T special tolerance specifies a cylindrical/spherical Ø tolerance zone (e.g. ⌖ Ø0.2) */
+  gdtDiameterZone?: boolean;
+  /** Parsed datum references for a GD&T special tolerance (e.g. "A", "A|B", "A-B") */
+  gdtDatum?: string;
   /** Highlight bounding box in PDF viewport scale=1 coordinates (excluding [N] prefix) */
   bbox?: Rect;
   /** Reserved for Phase 2 region OCR fallback */

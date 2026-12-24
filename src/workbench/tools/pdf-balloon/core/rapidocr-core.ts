@@ -1,6 +1,10 @@
 import type * as OrtNamespace from 'onnxruntime-web';
 import type { Rect } from '../types';
 import type { OcrTextBox } from './ocr-provider';
+import {
+  detectRasterGdtFrames,
+  hasLeadingDiameterGlyphInRgba,
+} from './gdt-raster';
 
 export interface RgbaImage {
   data: Uint8ClampedArray | Uint8Array;
@@ -422,9 +426,98 @@ export async function recognizeLineRgba(
   };
 }
 
+function boxCenterInsideRect(box: Rect, container: Rect, pad = 2): boolean {
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  return (
+    cx >= container.x - pad &&
+    cx <= container.x + container.width + pad &&
+    cy >= container.y - pad &&
+    cy <= container.y + container.height + pad
+  );
+}
+
+/**
+ * Rescues leading 'Ø' (diameter) symbols that PP-OCRv4 misreads as '0', 'O', 'Q', or '8'
+ * (since 'Ø' is absent from ppocr_keys_v1.txt) by visually verifying the first glyph crop.
+ */
+function repairLeadingDiameterOcrText(text: string, uprightCrop: RgbaImage): string {
+  const t = text.trim();
+  if (!t) return t;
+  // Impossible leading zero on a dimension (e.g. "026", "08.5", "00.2", "00.05") or O/Q before digits
+  if (/^(?:0\d|O\d|Q\d|80\.)/.test(t) && hasLeadingDiameterGlyphInRgba(uprightCrop)) {
+    return `Ø${t.slice(1)}`;
+  }
+  return t;
+}
+
+/**
+ * Detects multi-compartment GD&T feature control frames directly in raster pixels,
+ * classifies Compartment 0 among the 14 special symbols, runs CRNN cleanly on border-free
+ * Compartment 1 (and optional datum compartments), and returns unified GD&T OcrTextBoxes.
+ */
+async function recognizeRasterGdtFrameBoxes(
+  sessions: RapidOcrSessions,
+  cleaned: RgbaImage,
+): Promise<{ boxes: OcrTextBox[]; frameRects: Rect[] }> {
+  const rasterFrames = detectRasterGdtFrames(cleaned);
+  if (!rasterFrames.length) return { boxes: [], frameRects: [] };
+
+  const boxes: OcrTextBox[] = [];
+  const frameRects: Rect[] = [];
+
+  for (const frame of rasterFrames) {
+    const comp1Rect = frame.compartments[1];
+    if (!comp1Rect || comp1Rect.width < 3 || comp1Rect.height < 3) continue;
+
+    let comp1Crop = cropRgba(cleaned, comp1Rect.x, comp1Rect.y, comp1Rect.width, comp1Rect.height, 0);
+    if (frame.orientation === 270) {
+      comp1Crop = rotateRgba90CW(comp1Crop);
+    }
+    if (!hasMeaningfulDarkInk(comp1Crop)) continue;
+
+    const comp1Res = await recognizeLineRgba(sessions, padWhiteRgba(comp1Crop, 10, 8));
+    if (!comp1Res.text || comp1Res.confidence < 0.35) continue;
+
+    const valText = repairLeadingDiameterOcrText(comp1Res.text, comp1Crop)
+      .replace(/[∅⌀ΦφϕФфøθ]/g, 'Ø')
+      .trim();
+    if (!/^(?:S?Ø)?\s*\d+(?:\.\d+)?/.test(valText)) continue;
+
+    // Extract optional datum letters from compartments 2..K-1
+    const datums: string[] = [];
+    for (let k = 2; k < frame.compartments.length; k++) {
+      const cr = frame.compartments[k];
+      if (cr.width < 3 || cr.height < 3) continue;
+      let dc = cropRgba(cleaned, cr.x, cr.y, cr.width, cr.height, 0);
+      if (frame.orientation === 270) dc = rotateRgba90CW(dc);
+      if (!hasMeaningfulDarkInk(dc)) continue;
+      const dr = await recognizeLineRgba(sessions, padWhiteRgba(dc, 10, 8));
+      const tok = dr.text.trim().toUpperCase();
+      if (dr.confidence >= 0.4 && /^[A-Z]\d?(?:-[A-Z]\d?)?$/.test(tok)) {
+        datums.push(tok);
+      }
+    }
+
+    const fullText = datums.length
+      ? `${frame.detectedSymbol} ${valText} ${datums.join(' ')}`
+      : `${frame.detectedSymbol} ${valText}`;
+    boxes.push({
+      text: fullText,
+      bbox: frame.bbox,
+      confidence: Math.max(0.75, (frame.symbolConfidence + comp1Res.confidence) / 2),
+      angleDeg: frame.orientation,
+    });
+    frameRects.push(frame.bbox);
+  }
+
+  return { boxes, frameRects };
+}
+
 /**
  * Full PP-OCRv4 Det + Rec pipeline over a tile or page image.
- * Automatically rotates tall vertical text boxes 90° CW (standard CAD bottom-to-top dimensions).
+ * Automatically detects raster GD&T feature control frames (14 special symbols),
+ * rotates tall vertical text boxes 90° CW, and verifies leading Ø diameter glyphs.
  */
 export async function recognizeImageBoxes(
   sessions: RapidOcrSessions,
@@ -435,34 +528,40 @@ export async function recognizeImageBoxes(
   if (!hasMeaningfulDarkInk(cleaned)) return [];
 
   const minConf = options.minConfidence ?? 0.45;
+  const gdtHit = await recognizeRasterGdtFrameBoxes(sessions, cleaned);
   const detBoxes = await detectTextBoxes(sessions, cleaned, {
     maxSideLen: options.maxSideLen ?? 960,
   });
 
-  const results: OcrTextBox[] = [];
+  const results: OcrTextBox[] = [...gdtHit.boxes];
   for (const box of detBoxes) {
+    if (gdtHit.frameRects.some((fr) => boxCenterInsideRect(box, fr, 2))) continue;
     const rawCrop = cropRgba(cleaned, box.x, box.y, box.width, box.height, 2);
     const isTall = box.height > box.width * 1.35;
     if (isTall) {
       // Try 90° CW first (standard bottom-to-top CAD vertical text), fallback to 90° CCW
-      const cw = padWhiteRgba(rotateRgba90CW(rawCrop), 8, 6);
+      const rotCw = rotateRgba90CW(rawCrop);
+      const cw = padWhiteRgba(rotCw, 8, 6);
       const resCw = await recognizeLineRgba(sessions, cw);
-      let best = { ...resCw, angleDeg: 270 };
+      let best = { ...resCw, angleDeg: 270, upright: rotCw };
       if (resCw.confidence < 0.72) {
-        const ccw = padWhiteRgba(rotateRgba90CCW(rawCrop), 8, 6);
+        const rotCcw = rotateRgba90CCW(rawCrop);
+        const ccw = padWhiteRgba(rotCcw, 8, 6);
         const resCcw = await recognizeLineRgba(sessions, ccw);
         if (resCcw.confidence > best.confidence + 0.05) {
-          best = { ...resCcw, angleDeg: 90 };
+          best = { ...resCcw, angleDeg: 90, upright: rotCcw };
         }
       }
       if (best.text && best.confidence >= minConf) {
-        results.push({ text: best.text, bbox: box, confidence: best.confidence, angleDeg: best.angleDeg });
+        const repaired = repairLeadingDiameterOcrText(best.text, best.upright);
+        results.push({ text: repaired, bbox: box, confidence: best.confidence, angleDeg: best.angleDeg });
       }
     } else {
       const padded = padWhiteRgba(rawCrop, 8, 6);
       const res = await recognizeLineRgba(sessions, padded);
       if (res.text && res.confidence >= minConf) {
-        results.push({ text: res.text, bbox: box, confidence: res.confidence, angleDeg: 0 });
+        const repaired = repairLeadingDiameterOcrText(res.text, rawCrop);
+        results.push({ text: repaired, bbox: box, confidence: res.confidence, angleDeg: 0 });
       }
     }
   }
@@ -472,8 +571,9 @@ export async function recognizeImageBoxes(
 /**
  * Specialized region OCR for user-dragged marquee crops:
  * 1. Strips bright cyan/yellow CAD construction lines and aborts immediately on blank/border-only crops.
- * 2. Runs DBNet Det+Rec (preserving multi-dimension and stacked +0.3/-0 multi-line layouts).
- * 3. Only falls back to direct single-line Rec on compact tight crops when confidence >= 0.72 and
+ * 2. Detects raster GD&T feature control frames (all 14 special symbols + value + datums).
+ * 3. Runs DBNet Det+Rec (preserving multi-dimension and stacked +0.3/-0 multi-line layouts) + Ø verification.
+ * 4. Only falls back to direct single-line Rec on compact tight crops when confidence >= 0.72 and
  *    contains an actual digit or GD&T symbol — preventing phantom "二" / "一" hallucinations.
  */
 export async function recognizeRegionCrop(
@@ -485,7 +585,7 @@ export async function recognizeRegionCrop(
     return [];
   }
 
-  // Upscale small region crops so tiny vertical tolerances (+0.3 / -0) remain sharp for DBNet
+  // Upscale small region crops so tiny vertical tolerances (+0.3 / -0) and GD&T symbols remain sharp
   const minDim = Math.min(cleaned.width, cleaned.height);
   const maxDim = Math.max(cleaned.width, cleaned.height);
   const upScale = minDim < 120 && maxDim < 520 ? Math.min(2.4, 150 / Math.max(1, minDim)) : 1;
@@ -505,40 +605,47 @@ export async function recognizeRegionCrop(
   // Add white margin so DBNet doesn't clip edge digits
   const pad = Math.round(20 * upScale);
   const padded = padWhiteRgba(workImg, pad, pad);
+
+  const gdtHit = await recognizeRasterGdtFrameBoxes(sessions, padded);
   const detBoxes = await detectTextBoxes(sessions, padded, {
     maxSideLen: 1280,
     thresh: 0.24,
     boxThresh: 0.42,
   });
 
-  const detResults: OcrTextBox[] = [];
+  const detResults: OcrTextBox[] = [...gdtHit.boxes];
   for (const box of detBoxes) {
+    if (gdtHit.frameRects.some((fr) => boxCenterInsideRect(box, fr, 2))) continue;
     const rawCrop = cropRgba(padded, box.x, box.y, box.width, box.height, 2);
     if (!hasMeaningfulDarkInk(rawCrop)) continue;
     const isTall = box.height > box.width * 1.25;
     if (isTall) {
-      const cw = padWhiteRgba(rotateRgba90CW(rawCrop), 10, 8);
+      const rotCw = rotateRgba90CW(rawCrop);
+      const cw = padWhiteRgba(rotCw, 10, 8);
       const resCw = await recognizeLineRgba(sessions, cw);
-      let best = { ...resCw, angleDeg: 270 };
+      let best = { ...resCw, angleDeg: 270, upright: rotCw };
       if (resCw.confidence < 0.72) {
-        const ccw = padWhiteRgba(rotateRgba90CCW(rawCrop), 10, 8);
+        const rotCcw = rotateRgba90CCW(rawCrop);
+        const ccw = padWhiteRgba(rotCcw, 10, 8);
         const resCcw = await recognizeLineRgba(sessions, ccw);
         if (resCcw.confidence > best.confidence + 0.05) {
-          best = { ...resCcw, angleDeg: 90 };
+          best = { ...resCcw, angleDeg: 90, upright: rotCcw };
         }
       }
-      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(best.text);
+      const repaired = repairLeadingDiameterOcrText(best.text, best.upright);
+      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(repaired);
       const threshold = hasDigitOrGdt ? 0.42 : 0.68;
-      if (best.text && best.confidence >= threshold) {
-        detResults.push({ text: best.text, bbox: box, confidence: best.confidence, angleDeg: best.angleDeg });
+      if (repaired && best.confidence >= threshold) {
+        detResults.push({ text: repaired, bbox: box, confidence: best.confidence, angleDeg: best.angleDeg });
       }
     } else {
       const paddedCrop = padWhiteRgba(rawCrop, 10, 8);
       const res = await recognizeLineRgba(sessions, paddedCrop);
-      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(res.text);
+      const repaired = repairLeadingDiameterOcrText(res.text, rawCrop);
+      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(repaired);
       const threshold = hasDigitOrGdt ? 0.42 : 0.68;
-      if (res.text && res.confidence >= threshold) {
-        detResults.push({ text: res.text, bbox: box, confidence: res.confidence, angleDeg: 0 });
+      if (repaired && res.confidence >= threshold) {
+        detResults.push({ text: repaired, bbox: box, confidence: res.confidence, angleDeg: 0 });
       }
     }
   }
@@ -565,35 +672,38 @@ export async function recognizeRegionCrop(
     return [];
   }
 
-  const candidates: Array<{ text: string; confidence: number; angleDeg: number }> = [];
+  const candidates: Array<{ text: string; confidence: number; angleDeg: number; upright: RgbaImage }> = [];
   const isTall = cleaned.height > cleaned.width * 1.25;
 
   if (!isTall) {
     const r0 = await recognizeLineRgba(sessions, padWhiteRgba(cleaned, 10, 8));
-    candidates.push({ ...r0, angleDeg: 0 });
+    candidates.push({ ...r0, angleDeg: 0, upright: cleaned });
   }
   if (isTall || (candidates[0]?.confidence ?? 0) < 0.78) {
-    const rCw = await recognizeLineRgba(sessions, padWhiteRgba(rotateRgba90CW(cleaned), 10, 8));
-    candidates.push({ ...rCw, angleDeg: 270 });
-    const rCcw = await recognizeLineRgba(sessions, padWhiteRgba(rotateRgba90CCW(cleaned), 10, 8));
-    candidates.push({ ...rCcw, angleDeg: 90 });
+    const rotCw = rotateRgba90CW(cleaned);
+    const rCw = await recognizeLineRgba(sessions, padWhiteRgba(rotCw, 10, 8));
+    candidates.push({ ...rCw, angleDeg: 270, upright: rotCw });
+    const rotCcw = rotateRgba90CCW(cleaned);
+    const rCcw = await recognizeLineRgba(sessions, padWhiteRgba(rotCcw, 10, 8));
+    candidates.push({ ...rCcw, angleDeg: 90, upright: rotCcw });
   }
   if (isTall && candidates.every((c) => c.confidence < 0.75)) {
     const r0 = await recognizeLineRgba(sessions, padWhiteRgba(cleaned, 10, 8));
-    candidates.push({ ...r0, angleDeg: 0 });
+    candidates.push({ ...r0, angleDeg: 0, upright: cleaned });
   }
 
   candidates.sort((a, b) => b.confidence - a.confidence);
   const best = candidates[0];
+  const repairedBest = best ? repairLeadingDiameterOcrText(best.text, best.upright) : '';
   if (
     best &&
-    best.text &&
+    repairedBest &&
     best.confidence >= 0.72 &&
-    /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(best.text)
+    /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(repairedBest)
   ) {
     return [
       {
-        text: best.text,
+        text: repairedBest,
         bbox: { x: 0, y: 0, width: cleaned.width, height: cleaned.height },
         confidence: best.confidence,
         angleDeg: best.angleDeg,

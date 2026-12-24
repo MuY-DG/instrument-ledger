@@ -8352,3 +8352,519 @@
   border-color: rgba(96, 165, 250, 0.55);
   color: #93c5fd;
 }
+
+/* ============================================================================
+ * 14 Special Tolerance Symbols (GD&T) + Normal Ø/R Symbol Classification UI
+ * ========================================================================== */
+
+.folio-workbench .gdt-symbol-svg {
+  display: inline-block;
+  vertical-align: -0.16em;
+  flex-shrink: 0;
+}
+
+.folio-workbench .marker-nominal-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.folio-workbench .marker-datum-badge {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 0 3.5px;
+  border-radius: 3px;
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+}
+
+.folio-workbench .dimension-callout-gdt-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24em;
+}
+
+.folio-workbench .dimension-callout-datum {
+  padding: 0 0.22em;
+  border-left: 1px solid rgba(124, 58, 237, 0.35);
+  border-right: 1px solid rgba(124, 58, 237, 0.35);
+  font-weight: 700;
+}
+
+.folio-workbench .dimension-callout-tag.is-active .dimension-callout-datum {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.folio-workbench .dim-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Settings Panel: Symbol Classification Catalog */
+.folio-workbench .symbol-catalog-card {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.folio-workbench .symbol-catalog-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.folio-workbench .symbol-catalog-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.folio-workbench .symbol-catalog-title > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1f2f3f;
+}
+
+.folio-workbench .symbol-catalog-title > small {
+  font-size: 11px;
+  color: #6b7c8d;
+}
+
+.folio-workbench .symbol-class-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.folio-workbench .symbol-class-pill.is-normal {
+  background: #e6f2ff;
+  color: #1d5ca0;
+}
+
+.folio-workbench .symbol-class-pill.is-special {
+  background: #f3ecff;
+  color: #6d28d9;
+}
+
+.folio-workbench .normal-symbol-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.folio-workbench .normal-symbol-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.folio-workbench .normal-symbol-glyph {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: #e8f1fc;
+  color: #1d5ca0;
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.folio-workbench .normal-symbol-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.folio-workbench .normal-symbol-copy > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #1e293b;
+}
+
+.folio-workbench .normal-symbol-copy > small {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #64748b;
+}
+
+.folio-workbench .symbol-catalog-divider {
+  height: 1px;
+  background: #e8edf3;
+}
+
+.folio-workbench .special-symbol-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.folio-workbench .special-symbol-cat-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+
+.folio-workbench .special-symbol-cat-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6d28d9;
+  padding-top: 4px;
+}
+
+.folio-workbench .special-symbol-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.folio-workbench .special-symbol-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #faf7ff;
+  border: 1px solid #e4d8fd;
+  color: #4c1d95;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: default;
+}
+
+.folio-workbench .special-symbol-chip .special-symbol-name {
+  color: #3b2768;
+}
+
+/* Edit Marker Modal: 14-Symbol Picker & Normal Ø/R Prefix Selector */
+.folio-workbench .dialog.edit-marker-dialog {
+  width: min(500px, calc(100vw - 32px));
+}
+
+.folio-workbench .edit-symbol-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: #faf7ff;
+  border: 1px solid #e4d8fd;
+}
+
+.folio-workbench .edit-symbol-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.folio-workbench .edit-symbol-selected-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #6d28d9;
+}
+
+.folio-workbench .edit-symbol-picker {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.folio-workbench .edit-symbol-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 2px;
+  border-radius: 6px;
+  border: 1px solid #e4d8fd;
+  background: #ffffff;
+  color: #4c1d95;
+  cursor: pointer;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
+}
+
+.folio-workbench .edit-symbol-btn > span {
+  font-size: 9.5px;
+  line-height: 1.1;
+  color: #5b4b8a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.folio-workbench .edit-symbol-btn:hover {
+  background: #f3ecff;
+  border-color: #c4b5fd;
+}
+
+.folio-workbench .edit-symbol-btn.active {
+  background: #6d28d9;
+  border-color: #6d28d9;
+  color: #ffffff;
+}
+
+.folio-workbench .edit-symbol-btn.active > span {
+  color: #ede9fe;
+  font-weight: 600;
+}
+
+.folio-workbench .edit-gdt-extras {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.folio-workbench .edit-gdt-zone-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #4c1d95;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.folio-workbench .edit-gdt-zone-toggle input {
+  margin: 0;
+  accent-color: #6d28d9;
+}
+
+.folio-workbench .edit-gdt-datum-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  justify-content: flex-end;
+}
+
+.folio-workbench .edit-gdt-datum-field > label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #5b4b8a;
+  white-space: nowrap;
+}
+
+.folio-workbench .edit-gdt-datum-field > input {
+  width: 124px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #d6c8f9;
+  background: #ffffff;
+  color: #1f2937;
+}
+
+.folio-workbench .edit-feature-prefix-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.folio-workbench .edit-feature-prefix-row .dialog-label {
+  margin: 0;
+}
+
+.folio-workbench .edit-feature-prefix-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folio-workbench .edit-feature-prefix-group > button {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #d5dfe8;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.folio-workbench .edit-feature-prefix-group > button:hover {
+  background: #f1f5f9;
+}
+
+.folio-workbench .edit-feature-prefix-group > button.active {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* Dark theme overrides for Special Symbol & Ø/R Classification UI */
+.dark .folio-workbench .marker-datum-badge,
+.folio-workbench[data-folio-theme="dark"] .marker-datum-badge {
+  background: rgba(167, 139, 250, 0.2);
+  color: #ddd6fe;
+}
+
+.dark .folio-workbench .symbol-catalog-title > span,
+.folio-workbench[data-folio-theme="dark"] .symbol-catalog-title > span {
+  color: #f4f4f5;
+}
+
+.dark .folio-workbench .symbol-catalog-title > small,
+.folio-workbench[data-folio-theme="dark"] .symbol-catalog-title > small {
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .symbol-class-pill.is-normal,
+.folio-workbench[data-folio-theme="dark"] .symbol-class-pill.is-normal {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .symbol-class-pill.is-special,
+.folio-workbench[data-folio-theme="dark"] .symbol-class-pill.is-special {
+  background: rgba(139, 92, 246, 0.24);
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .normal-symbol-card,
+.folio-workbench[data-folio-theme="dark"] .normal-symbol-card {
+  background: #171922;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .folio-workbench .normal-symbol-glyph,
+.folio-workbench[data-folio-theme="dark"] .normal-symbol-glyph {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+.dark .folio-workbench .normal-symbol-copy > strong,
+.folio-workbench[data-folio-theme="dark"] .normal-symbol-copy > strong {
+  color: #f4f4f5;
+}
+
+.dark .folio-workbench .normal-symbol-copy > small,
+.folio-workbench[data-folio-theme="dark"] .normal-symbol-copy > small {
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .symbol-catalog-divider,
+.folio-workbench[data-folio-theme="dark"] .symbol-catalog-divider {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dark .folio-workbench .special-symbol-cat-label,
+.folio-workbench[data-folio-theme="dark"] .special-symbol-cat-label {
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .special-symbol-chip,
+.folio-workbench[data-folio-theme="dark"] .special-symbol-chip {
+  background: rgba(139, 92, 246, 0.14);
+  border-color: rgba(167, 139, 250, 0.28);
+  color: #ddd6fe;
+}
+
+.dark .folio-workbench .special-symbol-chip .special-symbol-name,
+.folio-workbench[data-folio-theme="dark"] .special-symbol-chip .special-symbol-name {
+  color: #e9d5ff;
+}
+
+.dark .folio-workbench .edit-symbol-section,
+.folio-workbench[data-folio-theme="dark"] .edit-symbol-section {
+  background: rgba(139, 92, 246, 0.1);
+  border-color: rgba(167, 139, 250, 0.28);
+}
+
+.dark .folio-workbench .edit-symbol-selected-name,
+.folio-workbench[data-folio-theme="dark"] .edit-symbol-selected-name,
+.dark .folio-workbench .edit-gdt-zone-toggle,
+.folio-workbench[data-folio-theme="dark"] .edit-gdt-zone-toggle,
+.dark .folio-workbench .edit-gdt-datum-field > label,
+.folio-workbench[data-folio-theme="dark"] .edit-gdt-datum-field > label {
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .edit-symbol-btn,
+.folio-workbench[data-folio-theme="dark"] .edit-symbol-btn {
+  background: #1a1c26;
+  border-color: rgba(167, 139, 250, 0.24);
+  color: #ddd6fe;
+}
+
+.dark .folio-workbench .edit-symbol-btn > span,
+.folio-workbench[data-folio-theme="dark"] .edit-symbol-btn > span {
+  color: #c4b5fd;
+}
+
+.dark .folio-workbench .edit-symbol-btn:hover,
+.folio-workbench[data-folio-theme="dark"] .edit-symbol-btn:hover {
+  background: rgba(139, 92, 246, 0.24);
+}
+
+.dark .folio-workbench .edit-symbol-btn.active,
+.folio-workbench[data-folio-theme="dark"] .edit-symbol-btn.active {
+  background: #7c3aed;
+  border-color: #8b5cf6;
+  color: #ffffff;
+}
+
+.dark .folio-workbench .edit-gdt-datum-field > input,
+.folio-workbench[data-folio-theme="dark"] .edit-gdt-datum-field > input {
+  background: #151720;
+  border-color: rgba(167, 139, 250, 0.35);
+  color: #f4f4f5;
+}
+
+.dark .folio-workbench .edit-feature-prefix-row,
+.folio-workbench[data-folio-theme="dark"] .edit-feature-prefix-row {
+  background: #171922;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .folio-workbench .edit-feature-prefix-group > button,
+.folio-workbench[data-folio-theme="dark"] .edit-feature-prefix-group > button {
+  background: #1f222e;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #d4d4d8;
+}
+
+.dark .folio-workbench .edit-feature-prefix-group > button.active,
+.folio-workbench[data-folio-theme="dark"] .edit-feature-prefix-group > button.active {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}

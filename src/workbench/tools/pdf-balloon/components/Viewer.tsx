@@ -24,14 +24,17 @@ import { clamp, nearestPage, pageLayout, visiblePages } from '../core/geometry';
 import type { PageSpacing } from '../core/geometry';
 import { markerBoxSize } from '../core/marker-size';
 import {
+  dimensionDetailedLabel,
   formatDimensionParts,
   recalculateMarkerDimension,
 } from '../core/tolerance-rules';
+import type { GdtSymbolChar } from '../core/gdt-symbols';
 import {
   computeLeaderLineSegment,
   segmentIntersectsRect,
   type LeaderLineSegment,
 } from '../core/vector-extract';
+import { GdtSymbolIcon } from './GdtSymbolIcon';
 import { PageCanvas } from './PageCanvas';
 import { MarkerGlyph } from './MarkerGlyph';
 
@@ -138,6 +141,12 @@ interface DimensionTagLayout {
   fontPt: number;
   padXPt: number;
   text: string;
+  valueText: string;
+  tolText: string;
+  gdtSymbol?: GdtSymbolChar;
+  gdtSymbolName?: string;
+  gdtDatum?: string;
+  detailedLabel: string;
   sourceKind: string;
 }
 
@@ -188,8 +197,12 @@ function computePageDimensionTags(
       ? recalculateMarkerDimension(m.dimension, activeStandard)
       : undefined;
     const parts = formatDimensionParts(resolvedDim);
-    const text = parts.tolText ? `${parts.nominalText} ${parts.tolText}` : parts.nominalText;
-    if (!text) continue;
+    const datumSuffix = parts.gdtDatum ? ` ${parts.gdtDatum}` : '';
+    const bodyText = parts.tolText
+      ? `${parts.valueText}${datumSuffix} ${parts.tolText}`
+      : `${parts.valueText}${datumSuffix}`;
+    const text = parts.gdtSymbol ? `${parts.gdtSymbol} ${bodyText}` : bodyText;
+    if (!parts.valueText) continue;
 
     // Scale tag directly proportional to this balloon's circle diameter
     const circlePt = Math.max(6, m.size > 0 ? m.size : m.textSize * 1.85);
@@ -197,11 +210,12 @@ function computePageDimensionTags(
     const fontPt = Math.max(4.2, circlePt * 0.48);
     const height = Math.max(6.5, circlePt * 0.88);
     const padXPt = Math.max(1.8, circlePt * 0.22);
-    let estUnits = 0;
-    for (const ch of text) {
+    let estUnits = parts.gdtSymbol ? 1.35 : 0;
+    for (const ch of bodyText) {
       if (ch === ' ') estUnits += 0.34;
-      else if (ch === '.' || ch === '/') estUnits += 0.36;
+      else if (ch === '.' || ch === '/' || ch === '|') estUnits += 0.36;
       else if (ch === '+' || ch === '-' || ch === '±') estUnits += 0.62;
+      else if (ch === 'Ø') estUnits += 0.72;
       else if (ch.charCodeAt(0) > 127) estUnits += 0.95;
       else estUnits += 0.58;
     }
@@ -301,6 +315,12 @@ function computePageDimensionTags(
       fontPt,
       padXPt,
       text,
+      valueText: parts.valueText,
+      tolText: parts.tolText,
+      gdtSymbol: parts.gdtSymbol,
+      gdtSymbolName: parts.gdtSymbolName,
+      gdtDatum: parts.gdtDatum,
+      detailedLabel: dimensionDetailedLabel(resolvedDim),
       sourceKind: resolvedDim?.sourceKind ?? 'manual',
     });
   }
@@ -1513,11 +1533,32 @@ export const Viewer = memo(
                               }}
                               title={
                                 a.dimension?.rawText
-                                  ? `序号 #${a.number} · 原文：${a.dimension.rawText}`
-                                  : `序号 #${a.number}`
+                                  ? `序号 #${a.number} · ${tagLayout.detailedLabel} · 原文：${a.dimension.rawText}`
+                                  : `序号 #${a.number} · ${tagLayout.detailedLabel}`
                               }
                             >
-                              <span className="dimension-callout-val">{tagLayout.text}</span>
+                              {tagLayout.gdtSymbol ? (
+                                <span className="dimension-callout-val dimension-callout-gdt-inner">
+                                  <GdtSymbolIcon
+                                    symbol={tagLayout.gdtSymbol}
+                                    size="1.08em"
+                                    title={tagLayout.gdtSymbolName}
+                                  />
+                                  <span>{tagLayout.valueText}</span>
+                                  {tagLayout.gdtDatum && (
+                                    <span className="dimension-callout-datum">
+                                      {tagLayout.gdtDatum}
+                                    </span>
+                                  )}
+                                  {tagLayout.tolText && (
+                                    <span className="dimension-callout-tol">
+                                      {tagLayout.tolText}
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="dimension-callout-val">{tagLayout.text}</span>
+                              )}
                             </div>
                           )}
                         </div>

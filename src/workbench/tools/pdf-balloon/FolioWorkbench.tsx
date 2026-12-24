@@ -40,6 +40,7 @@ import { isTauriEnvironment } from '@/lib/themeTransition';
 import type { WorkbenchToolProps } from '../../types';
 import { pickPdfFileInTauri, readLocalFileAsWebFile } from '../../desktopBridge';
 import type {
+  DimensionFeatureSymbol,
   DimensionSourceKind,
   DocumentView,
   Marker,
@@ -65,6 +66,8 @@ import {
   type PageVectorAnalysis,
 } from './core/vector-extract';
 import {
+  SPECIAL_TOLERANCE_SYMBOLS,
+  canonicalizeGdtSymbol,
   formatDimensionSummary,
   formatNumberCompact,
   lookupTolerance,
@@ -72,6 +75,8 @@ import {
   recalculateMarkerDimension,
   resolveActiveToleranceStandard,
 } from './core/tolerance-rules';
+import type { GdtSymbolChar } from './core/gdt-symbols';
+import { GdtSymbolIcon } from './components/GdtSymbolIcon';
 import {
   clearDrafts,
   draftContent,
@@ -309,7 +314,11 @@ export const FolioWorkbench = memo(function FolioWorkbench({
     [editTolPlus, setEditTolPlus] = useState(''),
     [editTolMinus, setEditTolMinus] = useState(''),
     [editSourceKind, setEditSourceKind] = useState<DimensionSourceKind>('manual'),
-    [editRawText, setEditRawText] = useState('');
+    [editRawText, setEditRawText] = useState(''),
+    [editGdtSymbol, setEditGdtSymbol] = useState<GdtSymbolChar>('⏥'),
+    [editGdtDiameterZone, setEditGdtDiameterZone] = useState(false),
+    [editGdtDatum, setEditGdtDatum] = useState(''),
+    [editFeatureSymbol, setEditFeatureSymbol] = useState<DimensionFeatureSymbol | ''>('');
 
   const activeStandard = useMemo(
     () =>
@@ -1745,6 +1754,8 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           keptOtherPages.length > 0 ? computeNextNumber(keptOtherPages) : 1;
         let ocrPagesUsed = 0;
         let gdtCount = 0;
+        let diamCount = 0;
+        let radiusCount = 0;
 
         const autoStyle = scaleLinkedStyle(
           defaults,
@@ -1785,6 +1796,12 @@ export const FolioWorkbench = memo(function FolioWorkbench({
             createId,
           );
           gdtCount += placed.filter((m) => m.dimension?.sourceKind === 'gdt').length;
+          diamCount += placed.filter(
+            (m) => m.dimension?.featureSymbol === 'Ø' || m.dimension?.featureSymbol === 'SØ',
+          ).length;
+          radiusCount += placed.filter(
+            (m) => m.dimension?.featureSymbol === 'R' || m.dimension?.featureSymbol === 'SR',
+          ).length;
           created.push(...placed);
           runningNumber += placed.length;
         }
@@ -1814,9 +1831,13 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         setSidebarOpen(true);
         setSidebarTab('markers');
 
+        const breakdown: string[] = [];
+        if (gdtCount) breakdown.push(`${gdtCount} 处特殊符号`);
+        if (diamCount) breakdown.push(`${diamCount} 处 Ø 直径`);
+        if (radiusCount) breakdown.push(`${radiusCount} 处 R 半径`);
         const summaryMsg =
           `自动识别完成：共标注 ${created.length} 处尺寸` +
-          (gdtCount ? `（含 ${gdtCount} 处形位公差）` : '') +
+          (breakdown.length ? `（含 ${breakdown.join('、')}）` : '') +
           (ocrPagesUsed ? ` · 已自动启用本地 RapidOCR 处理 ${ocrPagesUsed} 页扫描/转曲图纸` : '');
 
         if (preferences.revealAnimationEnabled && orderedNewlyCreated.length > 0) {
@@ -1955,6 +1976,12 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         setEditTolMinus(formatNumberCompact(resolved?.tolMinus));
         setEditSourceKind(resolved?.sourceKind ?? 'manual');
         setEditRawText(resolved?.rawText ?? '');
+        setEditGdtSymbol(
+          canonicalizeGdtSymbol(resolved?.gdtSymbol, { allowLooseAliases: true }) ?? '⏥',
+        );
+        setEditGdtDiameterZone(Boolean(resolved?.gdtDiameterZone));
+        setEditGdtDatum(resolved?.gdtDatum ?? '');
+        setEditFeatureSymbol(resolved?.featureSymbol ?? '');
       }
     },
     [history.current, activeStandard],
@@ -1984,18 +2011,38 @@ export const FolioWorkbench = memo(function FolioWorkbench({
     commit((items) =>
       items.map((a) => {
         if (a.id !== editing) return a;
-        const hasAnyDim = nom !== null || tp !== null || tm !== null || editRawText.trim() !== '';
+        const hasAnyDim =
+          nom !== null ||
+          tp !== null ||
+          tm !== null ||
+          editRawText.trim() !== '' ||
+          editSourceKind === 'gdt';
         if (!hasAnyDim) {
           const { dimension: _removed, ...rest } = a;
           return { ...rest, number: value };
         }
+        const cleanedDatum = editGdtDatum
+          .trim()
+          .toUpperCase()
+          .replace(/[\s,;/]+/g, '|')
+          .replace(/^\|+|\|+$/g, '');
         const nextDim: MarkerDimension = {
-          ...(a.dimension ?? {}),
+          ...(a.dimension?.prefixTag ? { prefixTag: a.dimension.prefixTag } : {}),
+          ...(a.dimension?.bbox ? { bbox: a.dimension.bbox } : {}),
           rawText: editRawText.trim() || a.dimension?.rawText || nomStr,
           nominal: nom,
           tolPlus: tp,
           tolMinus: tm,
           sourceKind: editSourceKind,
+          ...(editSourceKind === 'gdt'
+            ? {
+                gdtSymbol: editGdtSymbol,
+                ...(editGdtDiameterZone ? { gdtDiameterZone: true } : {}),
+                ...(cleanedDatum ? { gdtDatum: cleanedDatum } : {}),
+              }
+            : editFeatureSymbol
+              ? { featureSymbol: editFeatureSymbol }
+              : {}),
         };
         return { ...a, number: value, dimension: nextDim };
       }),
@@ -3423,13 +3470,91 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                   }
                 }}
               >
-                <option value="standard">按未注公差约定</option>
-                <option value="explicit">自带公差（不走规则）</option>
-                <option value="gdt">形位公差（+0 / -本身）</option>
+                <option value="standard">普通尺寸（按未注公差约定）</option>
+                <option value="explicit">普通尺寸（自带公差）</option>
+                <option value="gdt">特殊符号（形位公差 +0 / -本身）</option>
                 <option value="manual">手动覆写</option>
               </select>
             </div>
           </div>
+          {editSourceKind === 'gdt' ? (
+            <div className="edit-symbol-section">
+              <div className="edit-symbol-section-head">
+                <span className="dialog-label">特殊符号（14 项几何公差）</span>
+                <span className="edit-symbol-selected-name">
+                  {SPECIAL_TOLERANCE_SYMBOLS.find((s) => s.symbol === editGdtSymbol)?.name ?? '平面度'}
+                </span>
+              </div>
+              <div className="edit-symbol-picker" role="radiogroup" aria-label="选择特殊公差符号">
+                {SPECIAL_TOLERANCE_SYMBOLS.map((item) => {
+                  const chosen = editGdtSymbol === item.symbol;
+                  return (
+                    <button
+                      key={item.symbol}
+                      type="button"
+                      role="radio"
+                      aria-checked={chosen}
+                      className={`edit-symbol-btn ${chosen ? 'active' : ''}`}
+                      title={`${item.name}（${item.category} · ${item.featureType} · 基准：${item.datumRequirement}）`}
+                      onClick={() => setEditGdtSymbol(item.symbol)}
+                    >
+                      <GdtSymbolIcon symbol={item.symbol} size={14} />
+                      <span>{item.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="edit-gdt-extras">
+                <label className="edit-gdt-zone-toggle">
+                  <input
+                    type="checkbox"
+                    checked={editGdtDiameterZone}
+                    onChange={(e) => setEditGdtDiameterZone(e.target.checked)}
+                  />
+                  <span>Ø 圆柱公差带</span>
+                </label>
+                <div className="edit-gdt-datum-field">
+                  <label htmlFor="edit-gdt-datum">基准</label>
+                  <input
+                    id="edit-gdt-datum"
+                    type="text"
+                    placeholder="如 A 或 A|B"
+                    value={editGdtDatum}
+                    onChange={(e) => setEditGdtDatum(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') confirmNumber();
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="edit-feature-prefix-row">
+              <span className="dialog-label">普通尺寸符号</span>
+              <div className="edit-feature-prefix-group" role="radiogroup" aria-label="普通尺寸前缀符号">
+                {(
+                  [
+                    ['', '无前缀'],
+                    ['Ø', 'Ø 直径'],
+                    ['R', 'R 半径'],
+                    ...(editFeatureSymbol === 'SØ' ? ([['SØ', 'SØ 球径']] as const) : []),
+                    ...(editFeatureSymbol === 'SR' ? ([['SR', 'SR 球半径']] as const) : []),
+                  ] as ReadonlyArray<readonly [DimensionFeatureSymbol | '', string]>
+                ).map(([code, label]) => (
+                  <button
+                    key={code || 'none'}
+                    type="button"
+                    role="radio"
+                    aria-checked={editFeatureSymbol === code}
+                    className={editFeatureSymbol === code ? 'active' : ''}
+                    onClick={() => setEditFeatureSymbol(code)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="edit-marker-grid edit-marker-grid-3">
             <div className="edit-marker-field">
               <label className="dialog-label" htmlFor="edit-nominal">
@@ -3520,7 +3645,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                 }
               }}
             >
-              设为形位公差 (0 / -本身)
+              归类为特殊符号 (0 / -本身)
             </button>
             <button
               type="button"
@@ -3530,6 +3655,9 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                 setEditTolPlus('');
                 setEditTolMinus('');
                 setEditRawText('');
+                setEditGdtDatum('');
+                setEditGdtDiameterZone(false);
+                setEditFeatureSymbol('');
                 setEditSourceKind('manual');
               }}
             >
