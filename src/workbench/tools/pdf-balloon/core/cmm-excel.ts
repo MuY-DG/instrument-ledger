@@ -73,12 +73,20 @@ export function markersToCmmRows(markers: Marker[], standard: ToleranceStandard)
   });
 }
 
+function buildOutOfTolFormula(rowNum: number, measCol: 'F' | 'G' | 'H' | 'I' | 'J'): string {
+  const ref = `${measCol}${rowNum}`;
+  return (
+    `IF(COUNT($B${rowNum},${ref})&lt;2,&quot;&quot;,` +
+    `IF(ROUND(${ref}-($B${rowNum}+$C${rowNum}),6)&gt;0,ROUND(${ref}-($B${rowNum}+$C${rowNum}),6),` +
+    `IF(ROUND(${ref}-($B${rowNum}-$D${rowNum}),6)&lt;0,ROUND(${ref}-($B${rowNum}-$D${rowNum}),6),&quot;&quot;)))`
+  );
+}
+
 /**
- * Builds a single data row matching the verbatim styles and 100% original K / M:Q formulas
- * from 三坐标模板.xlsx (including exact ISBLANK(#REF!) structure as requested).
+ * Builds a single data row matching the verbatim styles and K / M:Q formulas
+ * from the updated 三坐标模板.xlsx (COUNT + ROUND(…, 6) OK/NG judgment & signed out-of-tolerance excess).
  */
 function buildDataRowXml(rowNum: number, row?: CmmExcelRow): string {
-  const si = rowNum - 3;
   const serialText = row ? String(row.serialNo) : String(rowNum - 2);
   const cellA = `<c r="A${rowNum}" s="21" t="inlineStr"><is><t>${escapeXml(serialText)}</t></is></c>`;
   const cellB =
@@ -93,15 +101,17 @@ function buildDataRowXml(rowNum: number, row?: CmmExcelRow): string {
     row && row.tolMinus !== null && Number.isFinite(row.tolMinus)
       ? `<c r="D${rowNum}" s="22"><v>${formatXmlNumber(row.tolMinus)}</v></c>`
       : `<c r="D${rowNum}" s="22"/>`;
-  // Shared string index 10 in original template is "L"
+  // Shared string index 10 in template is "L"
   const cellE =
     !row?.instrument || row.instrument === 'L'
       ? `<c r="E${rowNum}" s="22" t="s"><v>10</v></c>`
       : `<c r="E${rowNum}" s="22" t="inlineStr"><is><t>${escapeXml(row.instrument)}</t></is></c>`;
 
-  // 100% verbatim original K-column formula from 三坐标模板.xlsx, shifted from row 3 -> rowNum
+  // Verbatim K-column OK/NG judgment formula from 三坐标模板.xlsx (covers all 5 measurements F:J)
   const kFormula =
-    `IF(OR(ISBLANK(B${rowNum}),AND(ISBLANK(F${rowNum}),ISBLANK(#REF!),ISBLANK(G${rowNum}),ISBLANK(#REF!),ISBLANK(H${rowNum}),ISBLANK(#REF!),ISBLANK(I${rowNum}),ISBLANK(#REF!))),&quot;.&quot;,IF(OR(MAX(F${rowNum}:I${rowNum})&gt;B${rowNum}+C${rowNum},MIN(F${rowNum}:I${rowNum})&lt;B${rowNum}-D${rowNum}),&quot;NG&quot;,IF(OR(MAX(F${rowNum}:I${rowNum})=B${rowNum}+C${rowNum},MIN(F${rowNum}:I${rowNum})=B${rowNum}-D${rowNum}),&quot;OK&quot;,&quot;OK&quot;)))`;
+    `IF(OR(COUNT(B${rowNum})=0,COUNT(F${rowNum}:J${rowNum})=0),&quot;.&quot;,` +
+    `IF(OR(ROUND(MAX(F${rowNum}:J${rowNum})-(B${rowNum}+C${rowNum}),6)&gt;0,` +
+    `ROUND(MIN(F${rowNum}:J${rowNum})-(B${rowNum}-D${rowNum}),6)&lt;0),&quot;NG&quot;,&quot;OK&quot;))`;
 
   return (
     `<row r="${rowNum}" s="1" customFormat="1" ht="22" customHeight="1" spans="1:17">` +
@@ -117,11 +127,11 @@ function buildDataRowXml(rowNum: number, row?: CmmExcelRow): string {
     `<c r="J${rowNum}" s="23"/>` +
     `<c r="K${rowNum}" s="24" t="str"><f>${kFormula}</f><v>.</v></c>` +
     `<c r="L${rowNum}" s="25"/>` +
-    `<c r="M${rowNum}" s="23" t="str"><f t="shared" ref="M${rowNum}:Q${rowNum}" si="${si}">IF(F${rowNum}=0,&quot;&quot;,$B${rowNum}-F${rowNum})</f><v></v></c>` +
-    `<c r="N${rowNum}" s="23" t="str"><f t="shared" si="${si}"/><v></v></c>` +
-    `<c r="O${rowNum}" s="23" t="str"><f t="shared" si="${si}"/><v></v></c>` +
-    `<c r="P${rowNum}" s="23" t="str"><f t="shared" si="${si}"/><v></v></c>` +
-    `<c r="Q${rowNum}" s="26" t="str"><f t="shared" si="${si}"/><v></v></c>` +
+    `<c r="M${rowNum}" s="29" t="str"><f>${buildOutOfTolFormula(rowNum, 'F')}</f><v></v></c>` +
+    `<c r="N${rowNum}" s="29" t="str"><f>${buildOutOfTolFormula(rowNum, 'G')}</f><v></v></c>` +
+    `<c r="O${rowNum}" s="29" t="str"><f>${buildOutOfTolFormula(rowNum, 'H')}</f><v></v></c>` +
+    `<c r="P${rowNum}" s="29" t="str"><f>${buildOutOfTolFormula(rowNum, 'I')}</f><v></v></c>` +
+    `<c r="Q${rowNum}" s="30" t="str"><f>${buildOutOfTolFormula(rowNum, 'J')}</f><v></v></c>` +
     `</row>`
   );
 }
@@ -145,13 +155,13 @@ function buildFooterRowsXml(lastDataRow: number): string {
 function buildConditionalFormattingXml(lastDataRow: number): string {
   return (
     `<conditionalFormatting sqref="F3:J${lastDataRow}">` +
-    `<cfRule type="cellIs" dxfId="0" priority="1" operator="notBetween"><formula>$B3-$D3</formula><formula>$B3+$C3</formula></cfRule>` +
+    `<cfRule type="expression" dxfId="0" priority="1"><formula>AND(ISNUMBER(F3),ISNUMBER($B3),OR(ROUND(F3-($B3+$C3),6)&gt;0,ROUND(F3-($B3-$D3),6)&lt;0))</formula></cfRule>` +
     `</conditionalFormatting>` +
     `<conditionalFormatting sqref="K3:K${lastDataRow}">` +
     `<cfRule type="cellIs" dxfId="1" priority="2" stopIfTrue="1" operator="equal"><formula>&quot;NG&quot;</formula></cfRule>` +
     `</conditionalFormatting>` +
     `<conditionalFormatting sqref="M3:Q${lastDataRow}">` +
-    `<cfRule type="cellIs" dxfId="0" priority="3" stopIfTrue="1" operator="notBetween"><formula>-$D3</formula><formula>$C3</formula></cfRule>` +
+    `<cfRule type="expression" dxfId="0" priority="3" stopIfTrue="1"><formula>AND(ISNUMBER(M3),M3&lt;&gt;0)</formula></cfRule>` +
     `</conditionalFormatting>`
   );
 }
@@ -219,7 +229,8 @@ function buildDrawingXml(images: CmmEmbeddedImage[]): {
 
 /**
  * Generates an .xlsx binary buffer based verbatim on the company's 三坐标模板.xlsx,
- * preserving all styles, number formats (0.00_ ), page break setup, footers, and 100% original formulas.
+ * preserving all styles, number formats (0.00_ / +0.0000_ ), page break setup, footers,
+ * conditional formatting, and OK/NG + out-of-tolerance formulas.
  */
 export async function buildCmmExcelBytes(options: BuildCmmExcelOptions): Promise<Uint8Array> {
   const { default: JSZip } = await import('jszip');
@@ -259,9 +270,22 @@ export async function buildCmmExcelBytes(options: BuildCmmExcelOptions): Promise
 
   const footerRowsXml = buildFooterRowsXml(lastDataRow);
   const mergeCellsXml = origSheetXml.slice(mergeStartIdx, mergeEndIdx + '</mergeCells>'.length);
-  const autoFilterXml = `<autoFilter ref="A2:Q${lastDataRow + 2}" etc:filterBottomFollowUsedRange="0"/>`;
+  const autoFilterXml = `<autoFilter ref="A2:Q${lastDataRow + 2}" xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData" etc:filterBottomFollowUsedRange="0"><extLst/></autoFilter>`;
   const condFormatXml = buildConditionalFormattingXml(lastDataRow);
   let tailXml = origSheetXml.slice(pageMarginsIdx);
+
+  // Keep workbook's _xlnm._FilterDatabase definedName synchronized with expanded autoFilter range
+  const wbFile = zip.file('xl/workbook.xml');
+  if (wbFile) {
+    const wbXml = await wbFile.async('string');
+    const updatedWbXml = wbXml.replace(
+      /(<definedName name="_xlnm\._FilterDatabase"[^>]*>)L!\$A\$2:\$Q\$\d+(<\/definedName>)/,
+      (_, p1: string, p2: string) => `${p1}L!$A$2:$Q$${lastDataRow + 2}${p2}`,
+    );
+    if (updatedWbXml !== wbXml) {
+      zip.file('xl/workbook.xml', updatedWbXml);
+    }
+  }
 
   const images = options.embeddedImages?.filter((img) => img.bytes.byteLength > 0) ?? [];
   if (images.length > 0) {

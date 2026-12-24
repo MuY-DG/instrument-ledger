@@ -1058,7 +1058,7 @@ async function main() {
   assert.equal(dimPdfRead.markers?.[0].dimension?.tolPlus, 1.5);
   assert.equal(dimPdfRead.markers?.[0].dimension?.bbox?.width, 45);
 
-  // Verbatim CMM Excel export check (25 rows > 16 rows + 100% original K formula + embedded image)
+  // Verbatim CMM Excel export check (25 rows > 16 rows + new K/M:Q formulas, conditional formatting & embedded image)
   const excelTestMarkers: Marker[] = Array.from({ length: 25 }, (_, i) => ({
     ...DEFAULT_STYLE,
     id: `ex-${i + 1}`,
@@ -1082,12 +1082,53 @@ async function main() {
   const { default: JSZip } = await import("jszip");
   const cmmZip = await JSZip.loadAsync(cmmBytes);
   const sheetXml = await cmmZip.file("xl/worksheets/sheet1.xml")!.async("string");
+  const wbXml = await cmmZip.file("xl/workbook.xml")!.async("string");
+  const sstXml = await cmmZip.file("xl/sharedStrings.xml")!.async("string");
+  const stylesXml = await cmmZip.file("xl/styles.xml")!.async("string");
   const ctXml = await cmmZip.file("[Content_Types].xml")!.async("string");
+  // Verify updated header M1 ("超差值 (+超上限 / -低于下限)"), signed excess number format, and clean workbook.xml
+  assert.ok(sstXml.includes("超差值 (+超上限 / -低于下限)"), "Shared strings should include M1 out-of-tolerance header");
+  assert.ok(sheetXml.includes('<c r="M1" s="31" t="s"><v>30</v></c>'), "Header M1 should reference shared string 30 with style 31");
+  assert.ok(stylesXml.includes('numFmtId="178" formatCode="+0.0000_ ;-0.0000_ ;0.0000_ "'), "Styles should include signed 4-decimal excess format");
+  assert.ok(wbXml.includes('fullCalcOnLoad="1"'), "Workbook should set fullCalcOnLoad=1");
+  assert.ok(!wbXml.includes("#REF!"), "Workbook should not contain legacy #REF! definedName");
+  assert.ok(wbXml.includes('name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">L!$A$2:$Q$29</definedName>'), "FilterDatabase should expand with data rows");
   // Verify exact row values for row 3 (0.7 +0.3 / 0) and row 4 (GD&T 3.5 / 0 / 3.5)
   assert.ok(sheetXml.includes('<c r="B3" s="22"><v>0.7</v></c><c r="C3" s="22"><v>0.3</v></c><c r="D3" s="22"><v>0</v></c>'));
   assert.ok(sheetXml.includes('<c r="B4" s="22"><v>3.5</v></c><c r="C4" s="22"><v>0</v></c><c r="D4" s="22"><v>3.5</v></c>'));
-  // Verify 100% original K-column formula preserved verbatim on expanded row 27 (25th marker)
-  assert.ok(sheetXml.includes('ISBLANK(F27),ISBLANK(#REF!),ISBLANK(G27),ISBLANK(#REF!)'), "Original K formula must be preserved verbatim on expanded rows");
+  // Verify updated K-column formula (all 5 measurements F:J with ROUND(...,6)) and M:Q out-of-tolerance formulas on expanded row 27
+  assert.ok(!sheetXml.includes("#REF!"), "Sheet XML must not contain legacy #REF! formulas");
+  assert.ok(
+    sheetXml.includes(
+      '<c r="K27" s="24" t="str"><f>IF(OR(COUNT(B27)=0,COUNT(F27:J27)=0),&quot;.&quot;,IF(OR(ROUND(MAX(F27:J27)-(B27+C27),6)&gt;0,ROUND(MIN(F27:J27)-(B27-D27),6)&lt;0),&quot;NG&quot;,&quot;OK&quot;))</f><v>.</v></c>',
+    ),
+    "Updated K formula must be preserved verbatim on expanded rows",
+  );
+  assert.ok(
+    sheetXml.includes(
+      '<c r="M27" s="29" t="str"><f>IF(COUNT($B27,F27)&lt;2,&quot;&quot;,IF(ROUND(F27-($B27+$C27),6)&gt;0,ROUND(F27-($B27+$C27),6),IF(ROUND(F27-($B27-$D27),6)&lt;0,ROUND(F27-($B27-$D27),6),&quot;&quot;)))</f><v></v></c>',
+    ),
+    "Updated M out-of-tolerance formula with style 29 must be emitted on expanded rows",
+  );
+  assert.ok(
+    sheetXml.includes(
+      '<c r="Q27" s="30" t="str"><f>IF(COUNT($B27,J27)&lt;2,&quot;&quot;,IF(ROUND(J27-($B27+$C27),6)&gt;0,ROUND(J27-($B27+$C27),6),IF(ROUND(J27-($B27-$D27),6)&lt;0,ROUND(J27-($B27-$D27),6),&quot;&quot;)))</f><v></v></c>',
+    ),
+    "Updated Q out-of-tolerance formula with style 30 must be emitted on expanded rows",
+  );
+  // Verify updated expression-based conditional formatting ranges
+  assert.ok(
+    sheetXml.includes(
+      '<conditionalFormatting sqref="F3:J27"><cfRule type="expression" dxfId="0" priority="1"><formula>AND(ISNUMBER(F3),ISNUMBER($B3),OR(ROUND(F3-($B3+$C3),6)&gt;0,ROUND(F3-($B3-$D3),6)&lt;0))</formula></cfRule></conditionalFormatting>',
+    ),
+    "F3:J27 conditional formatting must match updated expression rule",
+  );
+  assert.ok(
+    sheetXml.includes(
+      '<conditionalFormatting sqref="M3:Q27"><cfRule type="expression" dxfId="0" priority="3" stopIfTrue="1"><formula>AND(ISNUMBER(M3),M3&lt;&gt;0)</formula></cfRule></conditionalFormatting>',
+    ),
+    "M3:Q27 conditional formatting must highlight non-zero out-of-tolerance values",
+  );
   // Verify footer shifted cleanly below row 27 (to row 28..32)
   assert.ok(sheetXml.includes('<row r="28" s="2" customFormat="1" ht="17.25"><c r="A28" s="2" t="s"><v>26</v></c></row>'));
   assert.ok(sheetXml.includes('<row r="32" s="2" customFormat="1" ht="17.25"><c r="A32" s="2" t="s"><v>29</v></c></row>'));

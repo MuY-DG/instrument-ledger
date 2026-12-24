@@ -321,7 +321,7 @@ export function ExcelExportDialog({
       <div className="excel-export-summary">
         <span>
           <FileSpreadsheet size={14} />
-          基于原版《三坐标模板.xlsx》，100% 保留原公式、0.00 格式与页脚说明
+          基于《三坐标模板.xlsx》，保留 OK/NG 判定、超差值公式、数字格式与页脚说明
         </span>
         <span>
           共 {sortedMarkers.length} 条序号 · 已识别 {recognizedCount} 条
