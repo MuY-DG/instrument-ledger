@@ -56,6 +56,7 @@ There are no preset credentials. Routine upgrades keep the local SQLite ledger, 
 | AQL sampling | Look up sampling plans and acceptance criteria using GB/T 2828.1 or ANSI/ASQ Z1.4. |
 | Cpk / SPC analysis | Calculate process capability metrics, plot control charts, and flag Nelson rule violations. |
 | Tolerance lookup | Look up ISO 2768 general tolerances and ISO 286 hole and shaft fits. Check batches of measured values against tolerance limits. |
+| Stock ledger | Track item names, real-time inventory, stock-in/out logs, recipients, and issue timestamps with low-stock alerts and Excel import/export. |
 
 ## 🔄 Updates
 

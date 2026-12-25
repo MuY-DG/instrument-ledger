@@ -162,11 +162,13 @@ export async function pickPdfFileInTauri(): Promise<File | null> {
 /**
  * Opens a native OS file picker for Excel / CSV / TXT measurement data files in Tauri mode.
  */
-export async function pickSpreadsheetFileInTauri(): Promise<File | null> {
+export async function pickSpreadsheetFileInTauri(
+  title = "导入实测数据表格 (Excel / CSV / TXT)"
+): Promise<File | null> {
   if (!isTauriEnvironment()) return null;
   const selected = await openDialog({
     multiple: false,
-    title: "导入实测数据表格 (Excel / CSV / TXT)",
+    title,
     filters: [
       { name: "表格与文本数据", extensions: ["xlsx", "csv", "tsv", "txt"] },
     ],

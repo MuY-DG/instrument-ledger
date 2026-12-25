@@ -34,6 +34,8 @@ import {
 import { loadInspectionHistory } from "./tools/aql-sampling/core/storage";
 import { loadSpcHistory } from "./tools/spc-cpk/core/storage";
 import { loadToleranceHistory } from "./tools/iso-tolerance/core/storage";
+import { loadStockLedgerHubStats } from "./tools/stock-ledger/core/storage";
+import type { StockLedgerHubStats } from "./tools/stock-ledger/types";
 
 interface WorkbenchHubProps {
   runningToolIds: string[];
@@ -51,6 +53,7 @@ const CATEGORIES: (WorkbenchToolCategory | "all")[] = [
   "sampling",
   "analysis",
   "tolerance",
+  "inventory",
 ];
 
 export const WorkbenchHub: React.FC<WorkbenchHubProps> = ({
@@ -72,6 +75,11 @@ export const WorkbenchHub: React.FC<WorkbenchHubProps> = ({
   const [aqlHistoryCount, setAqlHistoryCount] = useState<number>(0);
   const [spcHistoryCount, setSpcHistoryCount] = useState<number>(0);
   const [tolHistoryCount, setTolHistoryCount] = useState<number>(0);
+  const [stockStats, setStockStats] = useState<StockLedgerHubStats>({
+    itemCount: 0,
+    recordCount: 0,
+    lowStockCount: 0,
+  });
 
   const refreshCacheStats = useCallback(async () => {
     try {
@@ -86,6 +94,7 @@ export const WorkbenchHub: React.FC<WorkbenchHubProps> = ({
     setAqlHistoryCount(loadInspectionHistory().length);
     setSpcHistoryCount(loadSpcHistory().length);
     setTolHistoryCount(loadToleranceHistory().length);
+    setStockStats(loadStockLedgerHubStats());
   }, [runningToolIds.length]);
 
   useEffect(() => {
@@ -477,6 +486,20 @@ export const WorkbenchHub: React.FC<WorkbenchHubProps> = ({
                                 {tolHistoryCount > 0
                                   ? `${tolHistoryCount} 条本地公差检核归档 · ISO 2768 & ISO 286`
                                   : "ISO 2768-1/2 & ISO 286-1/2 (GB/T 1804/1800) 离线引擎"}
+                              </span>
+                            </span>
+                          )}
+                          {tool.id === "stock-ledger" && (
+                            <span className="inline-flex items-center gap-1 font-mono tabular-nums truncate">
+                              <FileText className="h-3 w-3 text-zinc-400 shrink-0" />
+                              <span className="truncate">
+                                {stockStats.itemCount > 0 || stockStats.recordCount > 0
+                                  ? `${stockStats.itemCount} 种物资 · ${stockStats.recordCount} 条出入库记录${
+                                      stockStats.lowStockCount > 0
+                                        ? ` · ${stockStats.lowStockCount} 项预警`
+                                        : ""
+                                    }`
+                                  : "名称、库存、入库/出库、领用人与领用时间本地台账"}
                               </span>
                             </span>
                           )}

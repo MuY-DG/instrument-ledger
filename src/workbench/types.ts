@@ -6,7 +6,8 @@ export type WorkbenchToolCategory =
   | "drawing"
   | "sampling"
   | "analysis"
-  | "tolerance";
+  | "tolerance"
+  | "inventory";
 
 export type WorkbenchToolStatus = "ready" | "planned";
 
@@ -78,5 +79,9 @@ export const WORKBENCH_CATEGORY_META: Record<
   tolerance: {
     label: "公差与标准",
     description: "未注公差、形位公差与配合速查",
+  },
+  inventory: {
+    label: "物资与台账",
+    description: "耗材、量具配件与备件的出入库登记、实时库存与领用追溯",
   },
 };

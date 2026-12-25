@@ -160,6 +160,23 @@ import {
   buildIso2768SummaryText,
   buildToleranceHistoryExcelBlob,
 } from "../src/workbench/tools/iso-tolerance/core/export";
+import {
+  computeStockLedger,
+  createEmptyLedgerState,
+  deleteStockItem,
+  deleteTransaction,
+  isTimestampInDateRange,
+  normalizeDateTimeString,
+  registerTransaction,
+  updateTransaction,
+  upsertStockItem,
+} from "../src/workbench/tools/stock-ledger/core/engine";
+import { createSampleStockLedgerState } from "../src/workbench/tools/stock-ledger/core/presets";
+import {
+  buildStockLedgerExcelBlob,
+  buildStockSummaryText,
+  importStockSpreadsheet,
+} from "../src/workbench/tools/stock-ledger/core/export";
 
 async function main() {
   // 1. Registry checks
@@ -2337,6 +2354,207 @@ async function main() {
   }
 
   console.log("✅ PDF Balloon Phase 1, Phase 2, GD&T 14-Symbol / Ø / R / T.S. / NOTES Recognition & Compact Aligned Balloon Layout passed");
+
+  // 16. Stock In/Out Ledger (物资出入库记录表) registry, engine, validation & Excel roundtrip audit
+  const stockTool = getWorkbenchToolById("stock-ledger");
+  assert.ok(
+    stockTool &&
+      stockTool.status === "ready" &&
+      stockTool.keepAlive &&
+      stockTool.category === "inventory" &&
+      typeof stockTool.load === "function",
+    "stock-ledger tool should be registered as ready under inventory category"
+  );
+
+  const fixedNow = new Date(2026, 11, 25, 10, 30, 0); // 2026-12-25 10:30
+  let sState = createEmptyLedgerState();
+
+  // Reject stock-out for non-existent item & missing recipient
+  const badOutUnknown = registerTransaction(
+    sState,
+    { itemName: "未知耗材", type: "out", quantity: 2, recipient: "张工" },
+    fixedNow
+  );
+  assert.equal(badOutUnknown.ok, false, "Stock-out of unknown item must fail");
+
+  // Auto-create item on stock-in
+  const in1 = registerTransaction(
+    sState,
+    {
+      itemName: "数显卡尺电池",
+      spec: "SR44",
+      unit: "粒",
+      type: "in",
+      quantity: 20,
+      recipient: "林库管",
+      department: "计量实验室",
+      occurredAt: "2026-12-20 09:00",
+      note: "首批入库",
+    },
+    fixedNow
+  );
+  assert.equal(in1.ok, true);
+  if (!in1.ok) throw new Error(in1.error);
+  assert.equal(in1.createdItem, true);
+  sState = in1.state;
+  const batteryId = in1.item.id;
+
+  // Reject stock-out without recipient
+  const badOutNoRecipient = registerTransaction(
+    sState,
+    { itemId: batteryId, type: "out", quantity: 3, recipient: "   " },
+    fixedNow
+  );
+  assert.equal(badOutNoRecipient.ok, false, "Stock-out without recipient must fail");
+
+  // Reject over-withdrawal
+  const badOutOver = registerTransaction(
+    sState,
+    { itemId: batteryId, type: "out", quantity: 25, recipient: "张工" },
+    fixedNow
+  );
+  assert.equal(badOutOver.ok, false, "Stock-out exceeding current stock must fail");
+
+  // Valid stock-outs + another stock-in (including backdated check for chronological running balance)
+  const out1 = registerTransaction(
+    sState,
+    {
+      itemId: batteryId,
+      type: "out",
+      quantity: 6,
+      recipient: "张工",
+      department: "IQC",
+      occurredAt: "2026-12-25 09:15",
+      note: "换电池",
+    },
+    fixedNow
+  );
+  assert.equal(out1.ok, true);
+  if (!out1.ok) throw new Error(out1.error);
+  sState = out1.state;
+
+  const out2 = registerTransaction(
+    sState,
+    {
+      itemId: batteryId,
+      type: "out",
+      quantity: 10,
+      recipient: "李敏",
+      department: "OQC",
+      occurredAt: "2026-12-22 14:00", // chronologically BEFORE out1!
+    },
+    fixedNow
+  );
+  assert.equal(out2.ok, true);
+  if (!out2.ok) throw new Error(out2.error);
+  sState = out2.state;
+
+  // Update item minStock = 5 and rename -> should trigger low stock (4 <= 5) and propagate name
+  const upItem = upsertStockItem(
+    sState,
+    {
+      id: batteryId,
+      name: "数显卡尺纽扣电池 SR44",
+      spec: "1.55V",
+      unit: "粒",
+      category: "量具配件",
+      location: "A-01",
+      initialStock: 0,
+      minStock: 5,
+      note: "",
+    },
+    fixedNow
+  );
+  assert.equal(upItem.ok, true);
+  if (!upItem.ok) throw new Error(upItem.error);
+  sState = upItem.state;
+
+  const ledgerView = computeStockLedger(sState, fixedNow);
+  const batteryComputed = ledgerView.itemsById.get(batteryId)!;
+  assert.equal(batteryComputed.currentStock, 4);
+  assert.equal(batteryComputed.totalIn, 20);
+  assert.equal(batteryComputed.totalOut, 16);
+  assert.equal(batteryComputed.status, "low");
+  assert.equal(batteryComputed.lastRecipient, "张工");
+  assert.equal(batteryComputed.lastOutAt, "2026-12-25 09:15");
+  assert.equal(ledgerView.summary.todayOutQty, 6);
+  assert.equal(ledgerView.summary.lowStockCount, 1);
+  assert.equal(ledgerView.recipients.length, 2);
+
+  // Verify chronological running balance:
+  // 2026-12-20 (+20 -> 20), 2026-12-22 (-10 -> 10), 2026-12-25 (-6 -> 4)
+  // Display order is newest-first:
+  assert.equal(ledgerView.transactions[0].occurredAt, "2026-12-25 09:15");
+  assert.equal(ledgerView.transactions[0].balanceBefore, 10);
+  assert.equal(ledgerView.transactions[0].balanceAfter, 4);
+  assert.equal(ledgerView.transactions[0].itemName, "数显卡尺纽扣电池 SR44");
+  assert.equal(ledgerView.transactions[1].occurredAt, "2026-12-22 14:00");
+  assert.equal(ledgerView.transactions[1].balanceBefore, 20);
+  assert.equal(ledgerView.transactions[1].balanceAfter, 10);
+
+  // Update transaction guard against negative stock & valid update
+  const badEdit = updateTransaction(sState, out1.transaction.id, { quantity: 15 }, fixedNow);
+  assert.equal(badEdit.ok, false, "Editing tx into negative balance must be blocked");
+  const goodEdit = updateTransaction(sState, out1.transaction.id, { quantity: 4 }, fixedNow);
+  assert.equal(goodEdit.ok, true);
+  if (!goodEdit.ok) throw new Error(goodEdit.error);
+  assert.equal(computeStockLedger(goodEdit.state, fixedNow).itemsById.get(batteryId)!.currentStock, 6);
+
+  // Date range & timestamp normalization checks
+  assert.equal(normalizeDateTimeString("2026/12/5 8:7"), "2026-12-05 08:07");
+  assert.equal(isTimestampInDateRange("2026-12-25 09:15", "today", "", "", fixedNow), true);
+  assert.equal(isTimestampInDateRange("2026-12-22 14:00", "last7d", "", "", fixedNow), true);
+  assert.equal(isTimestampInDateRange("2026-11-20 10:00", "thisMonth", "", "", fixedNow), false);
+
+  // Delete tx & delete item checks
+  const delTx = deleteTransaction(goodEdit.state, out2.transaction.id);
+  assert.equal(computeStockLedger(delTx.state, fixedNow).itemsById.get(batteryId)!.currentStock, 16);
+  const delItem = deleteStockItem(delTx.state, batteryId);
+  assert.equal(delItem.removedTxCount, 2);
+  assert.equal(delItem.state.items.length, 0);
+  assert.equal(delItem.state.transactions.length, 0);
+
+  // Sample dataset + Plain-text summary + 2-Sheet Excel Export & Re-import roundtrip + CSV import
+  const sampleState = createSampleStockLedgerState(fixedNow);
+  const sampleComputed = computeStockLedger(sampleState, fixedNow);
+  assert.equal(sampleComputed.summary.itemCount, 5);
+  assert.equal(sampleComputed.summary.recordCount, 8);
+  const stockSummary = buildStockSummaryText(sampleComputed);
+  assert.ok(stockSummary.includes("物资出入库台账摘要"));
+  assert.ok(stockSummary.includes("数显卡尺纽扣电池"));
+
+  const stockXlsxBlob = await buildStockLedgerExcelBlob(sampleComputed);
+  assert.ok(stockXlsxBlob.size > 4000, "Generated 2-sheet stock ledger Excel should be non-empty");
+  const stockXlsxBytes = new Uint8Array(await stockXlsxBlob.arrayBuffer());
+  const roundtripImport = await importStockSpreadsheet(
+    createEmptyLedgerState(),
+    "stock-roundtrip.xlsx",
+    stockXlsxBytes,
+    fixedNow
+  );
+  assert.equal(roundtripImport.addedItems, 5, "Excel re-import should recover all 5 items");
+  assert.equal(roundtripImport.addedTransactions, 8, "Excel re-import should recover all 8 transactions");
+  const roundtripComputed = computeStockLedger(roundtripImport.nextState, fixedNow);
+  assert.equal(
+    roundtripComputed.summary.totalStockQty,
+    sampleComputed.summary.totalStockQty,
+    "Re-imported total stock quantity must match exported workbook exactly"
+  );
+
+  // CSV import check
+  const csvSample = new TextEncoder().encode(
+    "名称,入库,出库,领用人,领用时间,备注\n红宝石测针,5,,库管,2026-12-25 08:30,采购入库\n红宝石测针,,2,王工,2026-12-25 09:45,产线换针\n"
+  );
+  const csvImport = await importStockSpreadsheet(
+    createEmptyLedgerState(),
+    "records.csv",
+    csvSample,
+    fixedNow
+  );
+  assert.equal(csvImport.addedItems, 1);
+  assert.equal(csvImport.addedTransactions, 2);
+  assert.equal(computeStockLedger(csvImport.nextState, fixedNow).summary.totalStockQty, 3);
+  console.log("✅ Stock In/Out Ledger (engine, chronological balance, validation, 2-sheet Excel & CSV roundtrip) passed");
 }
 
 main().catch((err) => {

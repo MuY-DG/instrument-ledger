@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   BarChart3,
   ClipboardCheck,
   Crosshair,
@@ -101,6 +102,28 @@ export const WORKBENCH_TOOLS: WorkbenchToolDefinition[] = [
       "支持多特征批量尺寸检核表、本地离线归档，一键导出格式化 Excel 与高清速查卡",
     ],
     load: () => import("./tools/iso-tolerance"),
+  },
+  {
+    id: "stock-ledger",
+    name: "物资出入库记录表",
+    shortName: "出入库记录",
+    subtitle: "名称、实时库存、入库/出库登记、领用人与领用时间追溯",
+    description:
+      "面向计量实验室、品质部与车间的耗材、量具配件及工装备件出入库记录小工具台。支持一键入库补仓与出库领用登记，自动实时核算结存库存与低库存预警，完整追溯领用人及精确领用时间，支持 Excel 导入导出与本地离线保存。",
+    category: "inventory",
+    status: "ready",
+    icon: ArrowLeftRight,
+    accent: "#0ea5e9",
+    version: "1.0",
+    keepAlive: true,
+    tags: ["出入库登记", "实时库存", "领用人追溯", "领用时间", "Excel 导入/导出"],
+    highlights: [
+      "支持一键入库、出库领用登记，自动校验可用库存并实时核算变动前后结存",
+      "完整覆盖物资名称、当前库存、入库/出库数量、领用人及精确领用时间登记",
+      "内置出入库明细表、物资库存总览与领用人统计汇总，支持多维筛选与低库存预警",
+      "全数据本地离线持久保存，支持一键复制交接摘要与 2-Sheet 格式化 Excel 导出",
+    ],
+    load: () => import("./tools/stock-ledger"),
   },
 ];
 
