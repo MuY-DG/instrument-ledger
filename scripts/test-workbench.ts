@@ -36,17 +36,21 @@ import {
   DEFAULT_STANDARD_ID,
   LEGACY_STANDARD_ID,
   SPECIAL_TOLERANCE_SYMBOLS,
+  classifyKeySymbolPrefix,
   dimensionDetailedLabel,
   dimensionSourceLabel,
   formatDimensionParts,
   formatDimensionSummary,
+  isKeyDimension,
   lookupTolerance,
+  matchesKeySymbolFilter,
   parseDimensionText,
   recalculateMarkerDimension,
   resolveActiveToleranceStandard,
 } from "../src/workbench/tools/pdf-balloon/core/tolerance-rules";
 import {
   classifyGdtSymbolFromStrokes,
+  classifyVectorGlyphKeyTriangle,
   decodeCadGdtFontText,
   isVectorGlyphDiameterSymbol,
   type GdtSymbolChar,
@@ -54,6 +58,7 @@ import {
 } from "../src/workbench/tools/pdf-balloon/core/gdt-symbols";
 import { detectVectorGdtFramesFromPrimitives } from "../src/workbench/tools/pdf-balloon/core/gdt-frames";
 import {
+  detectLeadingKeyTriangleInRgba,
   detectRasterGdtFrames,
   hasLeadingDiameterGlyphInRgba,
 } from "../src/workbench/tools/pdf-balloon/core/gdt-raster";
@@ -68,6 +73,7 @@ import {
   buildVectorDimensionCandidates,
   computeLeaderLineSegment,
   computeWeightedSpanFractions,
+  filterKeyDimensionCandidates,
   findNearestDimensionCandidate,
   ocrBoxesToTextSpans,
   segmentIntersectsRect,
@@ -2353,7 +2359,173 @@ async function main() {
     }
   }
 
-  console.log("✅ PDF Balloon Phase 1, Phase 2, GD&T 14-Symbol / Ø / R / T.S. / NOTES Recognition & Compact Aligned Balloon Layout passed");
+  // 9q. SolidWorks/CAD Chinese TrueType (SimSun/FangSong) vector-drawn ± recovery, Chinese prefixes,
+  // multi-row Revision History & Legend Table exclusion, and Key Dimension Recognition Edition (【3】/▽/▼)
+  // (a) Parser support for 【3】 / [3] / ［3］ / ▽ / ▼ & Chinese engineering callout prefixes
+  const keyBracket1 = parseDimensionText("【3】41±0.25", newStd);
+  assert.ok(keyBracket1 && keyBracket1.dimension.nominal === 41 && keyBracket1.dimension.tolPlus === 0.25 && keyBracket1.dimension.tolMinus === 0.25);
+  assert.equal(keyBracket1.dimension.prefixTag, "【3】");
+  assert.equal(classifyKeySymbolPrefix(keyBracket1.dimension.prefixTag), "bracket");
+  assert.equal(isKeyDimension(keyBracket1.dimension), true);
+
+  const keySc = parseDimensionText("▽71±0.3", newStd);
+  assert.ok(keySc && keySc.dimension.nominal === 71 && keySc.dimension.tolPlus === 0.3 && keySc.dimension.prefixTag === "▽");
+  assert.equal(classifyKeySymbolPrefix(keySc.dimension.prefixTag), "sc");
+
+  const keyCc = parseDimensionText("▼12.5±0.05", newStd);
+  assert.ok(keyCc && keyCc.dimension.nominal === 12.5 && keyCc.dimension.tolPlus === 0.05 && keyCc.dimension.prefixTag === "▼");
+  assert.equal(classifyKeySymbolPrefix(keyCc.dimension.prefixTag), "cc");
+
+  const thinCallout = parseDimensionText("减薄至1.50", newStd);
+  assert.ok(thinCallout && thinCallout.dimension.nominal === 1.5 && thinCallout.dimension.tolPlus === 0.1 && thinCallout.dimension.sourceKind === "standard");
+  const thinKeyCallout = parseDimensionText("▽减薄至1.50±0.05", newStd);
+  assert.ok(thinKeyCallout && thinKeyCallout.dimension.nominal === 1.5 && thinKeyCallout.dimension.tolPlus === 0.05 && thinKeyCallout.dimension.prefixTag === "▽");
+  const wallCallout = parseDimensionText("壁厚2.5", newStd);
+  assert.ok(wallCallout && wallCallout.dimension.nominal === 2.5);
+  const filletCallout = parseDimensionText("圆角R2", newStd);
+  assert.ok(filletCallout && filletCallout.dimension.nominal === 2 && filletCallout.dimension.featureSymbol === "R");
+
+  // Zero-padded revision/table serials & dot-separated stamp dates must be rejected
+  assert.equal(parseDimensionText("02", newStd), null, "Zero-padded revision code '02' must NOT parse as dimension");
+  assert.equal(parseDimensionText("03", newStd), null, "Zero-padded revision code '03' must NOT parse as dimension");
+  assert.equal(parseDimensionText("2027.06.12", newStd), null, "Dot-separated stamp date must NOT parse as dimension");
+  assert.equal(parseDimensionText("▼1、材质：AL 1060 O态 ，厚度2.5mm", newStd), null, "Key-prefixed note bullet must NOT parse as dimension");
+
+  // (b) Vector & Raster ▽ / ▼ key-triangle geometry classifiers (strictly distinct from arrowheads and open-top 'V')
+  const hollowDownTriSegs: SimpleSegment[] = [[0, 0, 8, 0], [8, 0, 4, 7], [4, 7, 0, 0]];
+  const elongatedArrowSegs: SimpleSegment[] = [[0, 0, 9, 1.3], [9, 1.3, 0, 2.6], [0, 2.6, 0, 0]];
+  assert.equal(classifyVectorGlyphKeyTriangle(hollowDownTriSegs, false, 0), "▽");
+  assert.equal(classifyVectorGlyphKeyTriangle(hollowDownTriSegs, true, 0), "▼");
+  assert.equal(classifyVectorGlyphKeyTriangle(elongatedArrowSegs, true, 0), null, "Elongated CAD arrowhead must NOT classify as ▼");
+  // Rotated 270° (vertical CAD text) downward triangle
+  const hollowDownTri270: SimpleSegment[] = hollowDownTriSegs.map(([x1, y1, x2, y2]) => [y1, -x1, y2, -x2]);
+  assert.equal(classifyVectorGlyphKeyTriangle(hollowDownTri270, false, 270), "▽");
+
+  // Raster leading ▽ (hollow), ▼ (filled), vs open-top 'V' (must NOT trigger!)
+  const mkKeyTriCrop = (kind: "hollow" | "filled" | "letterV") => {
+    const img = mkRgba(72, 32);
+    if (kind === "hollow") {
+      drawRasterSeg(img, 6, 6, 26, 6, 1.0);
+      drawRasterSeg(img, 26, 6, 16, 25, 1.0);
+      drawRasterSeg(img, 16, 25, 6, 6, 1.0);
+    } else if (kind === "filled") {
+      for (let y = 6; y <= 25; y++) {
+        const t = (y - 6) / 19;
+        const half = 10 * (1 - t);
+        for (let x = Math.round(16 - half); x <= Math.round(16 + half); x++) setPx(img, x, y, 10, 10, 10);
+      }
+    } else {
+      // Open-top 'V' (NO top horizontal bar!)
+      drawRasterSeg(img, 6, 6, 16, 25, 1.0);
+      drawRasterSeg(img, 26, 6, 16, 25, 1.0);
+    }
+    // Trailing digit ink
+    drawRasterSeg(img, 42, 6, 42, 25, 1.1);
+    drawRasterSeg(img, 54, 6, 54, 25, 1.1);
+    return img;
+  };
+  assert.equal(detectLeadingKeyTriangleInRgba(mkKeyTriCrop("hollow")), "▽", "Hollow ▽ raster crop must be rescued as ▽");
+  assert.equal(detectLeadingKeyTriangleInRgba(mkKeyTriCrop("filled")), "▼", "Solid ▼ raster crop must be rescued as ▼");
+  assert.equal(detectLeadingKeyTriangleInRgba(mkKeyTriCrop("letterV")), null, "Open-top letter 'V' must NOT misclassify as ▽");
+
+  // (c) Real PDF-lib -> PDF.js 6.5.438 end-to-end test:
+  //     Vector-drawn ± between split spans (both horizontal 0° AND vertical 270°!),
+  //     Vector-drawn leading hollow ▽ & filled ▼ triangles,
+  //     Multi-row Revision History table extending past 22% page height, and Key Dimension Edition filtering!
+  const { degrees: pdfDegrees } = await import("pdf-lib");
+  const cadPdf = await PDFDocument.create();
+  const cadPage = cadPdf.addPage([842, 595]);
+  const cadFont = await cadPdf.embedFont(StandardFonts.Helvetica);
+  const cadH = 595;
+  const cadPdfY = (vy: number) => cadH - vy;
+  const cadOps = [pushGraphicsState(), setStrokingColor(rgb(0, 0, 0))];
+  const addCadSeg = (ax: number, ay: number, bx: number, by: number) => {
+    cadOps.push(moveTo(ax, cadPdfY(ay)), lineTo(bx, cadPdfY(by)));
+  };
+
+  // Multi-row Revision History table extending down to y=140 (> 23% of 595pt!)
+  for (const ry of [16, 36, 52, 74, 96, 118, 140]) addCadSeg(16, ry, 316, ry);
+  for (const rx of [16, 40, 160, 210, 236, 316]) addCadSeg(rx, 16, rx, 140);
+  cadPage.drawText("REVISION HISTORY", { x: 100, y: cadPdfY(30), size: 8, font: cadFont });
+  cadPage.drawText("2026/9/7", { x: 164, y: cadPdfY(66), size: 8, font: cadFont });
+  cadPage.drawText("1", { x: 218, y: cadPdfY(66), size: 8, font: cadFont });
+  cadPage.drawText("2026/11/19", { x: 164, y: cadPdfY(110), size: 8, font: cadFont });
+  cadPage.drawText("2", { x: 218, y: cadPdfY(110), size: 8, font: cadFont });
+  cadPage.drawText("2026/12/8", { x: 164, y: cadPdfY(132), size: 8, font: cadFont });
+  cadPage.drawText("3", { x: 218, y: cadPdfY(132), size: 8, font: cadFont });
+
+  // Horizontal dimension with vector-drawn ▽ + split "41" + vector ± + "0.25"
+  addCadSeg(370, 142, 378, 142);
+  addCadSeg(378, 142, 374, 150);
+  addCadSeg(374, 150, 370, 142);
+  cadPage.drawText("41", { x: 382, y: cadPdfY(151), size: 11, font: cadFont });
+  // Vector ± in gap x=[397..401]
+  addCadSeg(397, 146.5, 401, 146.5);
+  addCadSeg(399, 144.5, 399, 148.5);
+  addCadSeg(397, 150.3, 401, 150.3);
+  cadPage.drawText("0.25", { x: 403, y: cadPdfY(151), size: 11, font: cadFont });
+
+  // Horizontal key dimension with [3] prefix + vector ± ("71±0.3")
+  cadPage.drawText("[3]71", { x: 376, y: cadPdfY(274), size: 11, font: cadFont });
+  addCadSeg(405, 269.5, 409, 269.5);
+  addCadSeg(407, 267.5, 407, 271.5);
+  addCadSeg(405, 273.3, 409, 273.3);
+  cadPage.drawText("0.3", { x: 411, y: cadPdfY(274), size: 11, font: cadFont });
+
+  // Vertical 270° dimension with vector ±: "4" + [rotated ±] + "0.1"
+  cadPage.drawText("4", { x: 328, y: cadPdfY(362), size: 11, font: cadFont, rotate: pdfDegrees(90) });
+  // Rotated 270° ± in vertical gap y=[347..351]
+  addCadSeg(327.7, 347.0, 327.7, 350.6);
+  addCadSeg(322.2, 348.8, 325.9, 348.8);
+  addCadSeg(324.0, 347.0, 324.0, 350.6);
+  cadPage.drawText("0.1", { x: 328, y: cadPdfY(345), size: 11, font: cadFont, rotate: pdfDegrees(90) });
+
+  // Plain standard dimension "28.50"
+  cadPage.drawText("28.50", { x: 260, y: cadPdfY(212), size: 11, font: cadFont });
+
+  cadOps.push(stroke(), popGraphicsState());
+  cadPage.pushOperators(...cadOps);
+
+  const cadBytes = await cadPdf.save();
+  const cadTask = pdfjs.getDocument({ data: cadBytes, useSystemFonts: false, disableFontFace: true });
+  const cadLoaded = await cadTask.promise;
+  const cadLoadedPage = await cadLoaded.getPage(1);
+  const cadAnalysis = await analyzePdfPageVector(cadLoadedPage, 1, newStd);
+  await cadTask.destroy();
+
+  assert.equal(
+    cadAnalysis.autoCandidates.length,
+    4,
+    `Expected all 4 drawing dims (▽41±0.25, [3]71±0.3, 4±0.1, 28.50) and 0 rev-table false positives, got ${cadAnalysis.autoCandidates.length}: ${cadAnalysis.autoCandidates.map((c) => c.rawText).join(" | ")}`,
+  );
+  const c41 = cadAnalysis.autoCandidates.find((c) => c.dimension.nominal === 41);
+  assert.ok(c41 && c41.dimension.tolPlus === 0.25 && c41.dimension.tolMinus === 0.25 && c41.dimension.prefixTag === "▽", "Vector ▽ + vector ± horizontal 41±0.25 must be recognized");
+  const c71 = cadAnalysis.autoCandidates.find((c) => c.dimension.nominal === 71);
+  assert.ok(c71 && c71.dimension.tolPlus === 0.3 && c71.dimension.prefixTag === "[3]", "[3]71 + vector ± 0.3 must be recognized");
+  const c4 = cadAnalysis.autoCandidates.find((c) => c.dimension.nominal === 4);
+  assert.ok(c4 && c4.dimension.tolPlus === 0.1 && c4.dimension.tolMinus === 0.1 && c4.orientation === 270, "Vertical 270° 4 + vector ± 0.1 must be recognized");
+
+  // Key Dimension Edition filter checks
+  const keyAll = filterKeyDimensionCandidates(cadAnalysis.autoCandidates);
+  assert.equal(keyAll.length, 2, "Key Dimension Edition must extract only ▽41±0.25 & [3]71±0.3");
+  assert.equal(
+    filterKeyDimensionCandidates(cadAnalysis.autoCandidates, { bracket: true, sc: false, cc: false }).length,
+    1,
+    "Bracket-only key filter must isolate [3]71±0.3",
+  );
+  assert.equal(
+    filterKeyDimensionCandidates(cadAnalysis.autoCandidates, { bracket: false, sc: true, cc: false }).length,
+    1,
+    "SC-only key filter must isolate ▽41±0.25",
+  );
+  assert.equal(matchesKeySymbolFilter(keyCc.dimension, { bracket: false, sc: false, cc: true }), true);
+  assert.deepEqual(normalizePreferences({}).keySymbolFilter, { bracket: true, sc: true, cc: true });
+  assert.deepEqual(
+    normalizePreferences({ keySymbolFilter: { bracket: true, sc: false, cc: true } }).keySymbolFilter,
+    { bracket: true, sc: false, cc: true },
+  );
+
+  console.log("✅ PDF Balloon Phase 1, Phase 2, GD&T 14-Symbol / Ø / R / T.S. / NOTES / Vector-± / Key-Dimension Edition passed");
 
   // 16. Stock In/Out Ledger (物资出入库记录表) registry, engine, validation & Excel roundtrip audit
   const stockTool = getWorkbenchToolById("stock-ledger");

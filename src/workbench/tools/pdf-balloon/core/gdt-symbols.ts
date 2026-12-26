@@ -1443,3 +1443,198 @@ export function isRasterGlyphDiameterSymbol(
 
   return dDiam < 1.35 && dDiam + 0.12 < dZero && dDiam + 0.08 < dEight && slashHits >= 6 && slashHits > antiHits;
 }
+
+// ============================================================================
+// Key-Characteristic Triangle ('▽' SC / '▼' CC) Vector & Raster Classifiers
+// ============================================================================
+
+/**
+ * Classifies upright-normalized vector strokes as a key-characteristic inverted triangle
+ * ('▽' hollow SC or '▼' solid filled CC), strictly rejecting elongated CAD dimension arrowheads
+ * and upward-pointing triangles.
+ */
+export function classifyVectorGlyphKeyTriangle(
+  segs: readonly SimpleSegment[],
+  isFilled: boolean,
+  orientation: 0 | 90 | 180 | 270 = 0,
+): '▽' | '▼' | null {
+  if (segs.length < 3 || segs.length > 10) return null;
+
+  const upright: SimpleSegment[] = segs.map(([x1, y1, x2, y2]) => {
+    if (orientation === 270) return [-y1, x1, -y2, x2];
+    if (orientation === 90) return [y1, -x1, y2, -x2];
+    if (orientation === 180) return [-x1, -y1, -x2, -y2];
+    return [x1, y1, x2, y2];
+  });
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [x1, y1, x2, y2] of upright) {
+    if (x1 < minX) minX = x1;
+    if (x2 < minX) minX = x2;
+    if (x1 > maxX) maxX = x1;
+    if (x2 > maxX) maxX = x2;
+    if (y1 < minY) minY = y1;
+    if (y2 < minY) minY = y2;
+    if (y1 > maxY) maxY = y1;
+    if (y2 > maxY) maxY = y2;
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (w < 1.8 || h < 1.8) return null;
+  // Strictly distinguish equilateral/isosceles ▽/▼ (~0.75..1.45) from elongated CAD arrowheads (>=2.2)
+  const aspect = w / h;
+  if (aspect < 0.58 || aspect > 1.72) return null;
+
+  // Deduplicate segment endpoints into corner vertices
+  const mergeTol = Math.max(0.32, Math.min(w, h) * 0.14);
+  const pts: Array<{ x: number; y: number }> = [];
+  const addPt = (px: number, py: number) => {
+    for (const existing of pts) {
+      if (Math.hypot(existing.x - px, existing.y - py) <= mergeTol) return;
+    }
+    pts.push({ x: px, y: py });
+  };
+  for (const [x1, y1, x2, y2] of upright) {
+    addPt(x1, y1);
+    addPt(x2, y2);
+  }
+  if (pts.length !== 3) return null;
+
+  // Sort by y ascending (smaller y = visual top in upright viewport coords)
+  pts.sort((a, b) => a.y - b.y);
+  const [topA, topB, apex] = pts;
+
+  // Top edge must be horizontal & span almost the full width
+  if (Math.abs(topA.y - minY) > h * 0.16 || Math.abs(topB.y - minY) > h * 0.16) return null;
+  if (Math.abs(topA.y - topB.y) > h * 0.16) return null;
+  if (Math.abs(topA.x - topB.x) < w * 0.78) return null;
+
+  // Bottom apex must sit at maxY and centered horizontally between topA & topB
+  if (Math.abs(apex.y - maxY) > h * 0.16) return null;
+  const topMidX = (topA.x + topB.x) / 2;
+  if (Math.abs(apex.x - topMidX) > w * 0.22) return null;
+
+  // Verify the 3 sides actually exist among segments (closed triangle perimeter)
+  const corners = [topA, topB, apex];
+  const hasEdge = (ci: number, cj: number) =>
+    upright.some(([x1, y1, x2, y2]) => {
+      const a = corners[ci];
+      const b = corners[cj];
+      const direct = Math.hypot(x1 - a.x, y1 - a.y) <= mergeTol * 1.2 && Math.hypot(x2 - b.x, y2 - b.y) <= mergeTol * 1.2;
+      const rev = Math.hypot(x1 - b.x, y1 - b.y) <= mergeTol * 1.2 && Math.hypot(x2 - a.x, y2 - a.y) <= mergeTol * 1.2;
+      return direct || rev;
+    });
+
+  if (!hasEdge(0, 1) || !hasEdge(0, 2) || !hasEdge(1, 2)) return null;
+  return isFilled ? '▼' : '▽';
+}
+
+/**
+ * Classifies a tight binary raster glyph crop (1 = dark ink) as a key-characteristic downward triangle
+ * ('▽' hollow or '▼' solid filled). Strictly requires a closed horizontal top edge (distinguishing '▽'
+ * from the open-top letter 'V') and monotonic tapering to a bottom-center apex.
+ */
+export function classifyRasterGlyphKeyTriangle(
+  bitmap: Uint8Array,
+  width: number,
+  height: number,
+): '▽' | '▼' | null {
+  let minX = width;
+  let maxX = -1;
+  let minY = height;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    const off = y * width;
+    for (let x = 0; x < width; x++) {
+      if (bitmap[off + x]) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  const rw = maxX - minX + 1;
+  const rh = maxY - minY + 1;
+  if (rw < 5 || rh < 5) return null;
+  const aspect = rw / rh;
+  if (aspect < 0.58 || aspect > 1.7) return null;
+
+  // 1. Top edge must have a closed horizontal bar across the middle 55% (rejects open-top 'V' / 'Y'!)
+  const topBandEnd = Math.min(maxY, minY + Math.max(1, Math.round(rh * 0.2)));
+  const topMidStart = Math.round(minX + rw * 0.22);
+  const topMidEnd = Math.round(minX + rw * 0.78);
+  let topMidColsHit = 0;
+  let topMidColsTotal = 0;
+  for (let x = topMidStart; x <= topMidEnd; x++) {
+    topMidColsTotal++;
+    let hit = false;
+    for (let y = minY; y <= topBandEnd; y++) {
+      if (bitmap[y * width + x]) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) topMidColsHit++;
+  }
+  if (topMidColsTotal === 0 || topMidColsHit / topMidColsTotal < 0.78) return null;
+
+  // 2. Measure horizontal span at upper (15%), middle (50%), and bottom (88%) bands
+  const bandSpan = (frac0: number, frac1: number) => {
+    const yA = Math.max(minY, Math.min(maxY, Math.round(minY + rh * frac0)));
+    const yB = Math.max(yA, Math.min(maxY, Math.round(minY + rh * frac1)));
+    let lx = width;
+    let rx = -1;
+    for (let y = yA; y <= yB; y++) {
+      const off = y * width;
+      for (let x = minX; x <= maxX; x++) {
+        if (bitmap[off + x]) {
+          if (x < lx) lx = x;
+          if (x > rx) rx = x;
+        }
+      }
+    }
+    if (rx < lx) return { span: 0, mid: (minX + maxX) / 2 };
+    return { span: rx - lx + 1, mid: (lx + rx) / 2 };
+  };
+
+  const topSpan = bandSpan(0.0, 0.2);
+  const midSpan = bandSpan(0.42, 0.58);
+  const botSpan = bandSpan(0.82, 1.0);
+  const centerX = (minX + maxX) / 2;
+
+  if (topSpan.span < rw * 0.78) return null;
+  if (botSpan.span > rw * 0.38) return null;
+  if (Math.abs(botSpan.mid - centerX) > rw * 0.22) return null;
+  // Must taper monotonically: wide top -> medium middle -> narrow apex
+  if (midSpan.span >= topSpan.span * 0.88 || midSpan.span <= botSpan.span * 1.15) return null;
+  if (Math.abs(midSpan.mid - centerX) > rw * 0.2) return null;
+
+  // 3. Distinguish solid filled '▼' vs hollow '▽' by sampling the strict interior of the triangle
+  let interiorTotal = 0;
+  let interiorDark = 0;
+  const intY0 = Math.round(minY + rh * 0.26);
+  const intY1 = Math.round(minY + rh * 0.64);
+  for (let y = intY0; y <= intY1; y++) {
+    const t = (y - minY) / Math.max(1, rh); // 0 at top, 1 at bottom apex
+    const halfWidthAtY = (rw * (1 - t)) / 2;
+    const innerHalf = halfWidthAtY * 0.52;
+    if (innerHalf < 0.8) continue;
+    const xStart = Math.max(minX, Math.ceil(centerX - innerHalf));
+    const xEnd = Math.min(maxX, Math.floor(centerX + innerHalf));
+    for (let x = xStart; x <= xEnd; x++) {
+      interiorTotal++;
+      if (bitmap[y * width + x]) interiorDark++;
+    }
+  }
+
+  if (interiorTotal < 4) return '▽';
+  const fillRatio = interiorDark / interiorTotal;
+  if (fillRatio >= 0.58) return '▼';
+  if (fillRatio <= 0.3) return '▽';
+  return null;
+}

@@ -195,7 +195,7 @@ async function extractNativeContextTextBoxes(page: PDFPageProxy): Promise<OcrTex
   for (const item of tc.items) {
     if (!('str' in item) || !item.str) continue;
     const text = item.str.trim();
-    if (!text || text === '▽' || text === '▼') continue;
+    if (!text) continue;
     const tx = multiplyViewportMatrix(vp.transform, item.transform);
     const lenY = Math.hypot(tx[2], tx[3]);
     const fh = lenY || Math.abs(item.height) || 8;
@@ -269,53 +269,48 @@ async function recognizeVectorStrokeSummary(
       );
     }
 
-    // Build CRNN line inputs, splitting out geometrically verified 'Ø' glyphs so CRNN reads pure digits cleanly
+    // Build CRNN line inputs, splitting out geometrically verified 'Ø' / '▽' / '▼' glyphs
+    // so CRNN reads pure digits cleanly without missing-dict corruption (PP-OCRv4 lacks Ø and ▽).
     interface RunPlan {
       run: VectorStrokeWordRun;
-      diamIndex: number;
-      prefixInputIdx: number;
-      suffixInputIdx: number;
+      pieces: Array<{ kind: 'sym'; sym: string } | { kind: 'ocr'; inputIdx: number }>;
       wholeInputIdx: number;
     }
     const lineInputs: RapidOcrLineInput[] = [];
     const plans: RunPlan[] = [];
 
     for (const run of chunkRuns) {
-      const diamIdx = run.members.findIndex((m) => m.knownSymbol === 'Ø');
-      if (diamIdx >= 0 && run.members.length >= 2) {
-        const prefixMembers = run.members.slice(0, diamIdx);
-        const suffixMembers = run.members.slice(diamIdx + 1);
-        let prefixInputIdx = -1;
-        let suffixInputIdx = -1;
-        if (prefixMembers.length > 0) {
-          const pr = makeSubRun(run, prefixMembers);
-          const strip = rasterizeWordRunUpright(pr);
-          prefixInputIdx = lineInputs.length;
+      const hasKnownSym = run.members.some((m) => Boolean(m.knownSymbol));
+      if (hasKnownSym && run.members.length >= 2) {
+        const pieces: RunPlan['pieces'] = [];
+        let segBuf: VectorStrokeWordRun['members'] = [];
+        const flushSeg = () => {
+          if (!segBuf.length) return;
+          const sub = makeSubRun(run, segBuf);
+          const strip = rasterizeWordRunUpright(sub);
+          const idx = lineInputs.length;
           lineInputs.push({
             width: strip.width,
             height: strip.height,
             rgba: strip.data,
-            bbox: pr.bbox,
+            bbox: sub.bbox,
             angleDeg: run.angleDeg,
           });
+          pieces.push({ kind: 'ocr', inputIdx: idx });
+          segBuf = [];
+        };
+        for (const m of run.members) {
+          if (m.knownSymbol) {
+            flushSeg();
+            pieces.push({ kind: 'sym', sym: m.knownSymbol });
+          } else {
+            segBuf.push(m);
+          }
         }
-        if (suffixMembers.length > 0) {
-          const sr = makeSubRun(run, suffixMembers);
-          const strip = rasterizeWordRunUpright(sr);
-          suffixInputIdx = lineInputs.length;
-          lineInputs.push({
-            width: strip.width,
-            height: strip.height,
-            rgba: strip.data,
-            bbox: sr.bbox,
-            angleDeg: run.angleDeg,
-          });
-        }
+        flushSeg();
         plans.push({
           run,
-          diamIndex: diamIdx,
-          prefixInputIdx,
-          suffixInputIdx,
+          pieces,
           wholeInputIdx: -1,
         });
       } else {
@@ -330,9 +325,7 @@ async function recognizeVectorStrokeSummary(
         });
         plans.push({
           run,
-          diamIndex: -1,
-          prefixInputIdx: -1,
-          suffixInputIdx: -1,
+          pieces: [],
           wholeInputIdx,
         });
       }
@@ -346,19 +339,27 @@ async function recognizeVectorStrokeSummary(
         const processed = postProcessVectorStrokeRec(plan.run, raw);
         if (processed) recognized.push(processed);
       } else {
-        const prefRaw = plan.prefixInputIdx >= 0 ? rawBoxes[plan.prefixInputIdx] : undefined;
-        const suffRaw = plan.suffixInputIdx >= 0 ? rawBoxes[plan.suffixInputIdx] : undefined;
-        const suffText = suffRaw?.text.trim() ?? '';
-        const prefText = prefRaw?.text.trim() ?? '';
-        if (!suffText) continue;
-        const conf = prefRaw
-          ? Math.min(prefRaw.confidence, suffRaw?.confidence ?? 0)
-          : (suffRaw?.confidence ?? 0);
-        if (conf < 0.45) continue;
+        let assembled = '';
+        let minConf = 1;
+        let hasOcrText = false;
+        for (const piece of plan.pieces) {
+          if (piece.kind === 'sym') {
+            assembled += piece.sym;
+          } else {
+            const raw = rawBoxes[piece.inputIdx];
+            const txt = raw?.text.trim() ?? '';
+            if (txt) {
+              hasOcrText = true;
+              assembled += txt;
+              if (raw && raw.confidence < minConf) minConf = raw.confidence;
+            }
+          }
+        }
+        if (!hasOcrText || minConf < 0.45) continue;
         recognized.push({
-          text: `${prefText}Ø${suffText}`,
+          text: assembled,
           bbox: { ...plan.run.bbox },
-          confidence: conf,
+          confidence: minConf,
           angleDeg: plan.run.angleDeg,
         });
       }

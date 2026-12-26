@@ -1,5 +1,5 @@
-import { DEFAULT_STYLE } from '../types';
-import type { MarkerStyle, ToleranceStandard, ViewDisplayMode } from '../types';
+import { DEFAULT_KEY_SYMBOL_FILTER, DEFAULT_STYLE } from '../types';
+import type { KeySymbolFilter, MarkerStyle, ToleranceStandard, ViewDisplayMode } from '../types';
 import { normalizeImageBudgetMode, type ImageBudgetMode } from './image-budget';
 import { DEFAULT_PAGE_SPACING, MAX_PAGE_SPACING, type PageSpacing } from './geometry';
 import {
@@ -57,6 +57,7 @@ export interface WorkspacePreferences {
   showDimensionHighlights: boolean;
   showLeaderLines: boolean;
   gdtBlankMode: boolean;
+  keySymbolFilter: KeySymbolFilter;
   toleranceStandards: ToleranceStandard[];
   activeToleranceStandardId: string;
   activeOcrModelId: string;
@@ -98,6 +99,7 @@ export const DEFAULT_PREFERENCES: WorkspacePreferences = {
   showDimensionHighlights: true,
   showLeaderLines: true,
   gdtBlankMode: false,
+  keySymbolFilter: DEFAULT_KEY_SYMBOL_FILTER,
   toleranceStandards: getDefaultToleranceStandards(),
   activeToleranceStandardId: DEFAULT_STANDARD_ID,
   activeOcrModelId: 'ppocr-v4-zh',
@@ -119,7 +121,8 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
     d = DEFAULT_PREFERENCES,
     style = record(v.markerStyle),
     image = record(v.imageExport),
-    spacing = record(v.pageSpacing);
+    spacing = record(v.pageSpacing),
+    keyFilter = record(v.keySymbolFilter);
   const legacyLinked = boolean(v.linked, d.linked);
   const linkedFields = normalizeLinkedFields(v.linkedFields, legacyLinked);
   const toleranceStandards = normalizeToleranceStandards(v.toleranceStandards);
@@ -147,6 +150,11 @@ export function normalizePreferences(value: unknown): WorkspacePreferences {
     showDimensionHighlights: boolean(v.showDimensionHighlights, d.showDimensionHighlights),
     showLeaderLines: boolean(v.showLeaderLines, d.showLeaderLines),
     gdtBlankMode: boolean(v.gdtBlankMode, d.gdtBlankMode),
+    keySymbolFilter: {
+      bracket: boolean(keyFilter.bracket, DEFAULT_KEY_SYMBOL_FILTER.bracket),
+      sc: boolean(keyFilter.sc, DEFAULT_KEY_SYMBOL_FILTER.sc),
+      cc: boolean(keyFilter.cc, DEFAULT_KEY_SYMBOL_FILTER.cc),
+    },
     toleranceStandards,
     activeToleranceStandardId,
     activeOcrModelId:

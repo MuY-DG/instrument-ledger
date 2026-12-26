@@ -1,7 +1,17 @@
 import type { PDFPageProxy } from 'pdfjs-dist';
-import type { Marker, MarkerDimension, MarkerStyle, Rect, ToleranceStandard } from '../types';
+import type {
+  KeySymbolFilter,
+  Marker,
+  MarkerDimension,
+  MarkerStyle,
+  Rect,
+  ToleranceStandard,
+} from '../types';
 import {
   detectLeadingVectorDiameter,
+  detectLeadingVectorKeyTriangle,
+  detectLeadingVectorSign,
+  detectVectorGapSymbol,
   detectWrappingVectorDelimiters,
   extractPageVectorGeometry,
   sampleInkGridDensity,
@@ -19,6 +29,7 @@ import {
 } from './gdt-symbols';
 import {
   DIMENSION_SUFFIX_REGEX,
+  matchesKeySymbolFilter,
   normalizeAsciiDigits,
   parseDimensionText,
 } from './tolerance-rules';
@@ -344,6 +355,8 @@ function matchesGdtControlFrame(span: VectorTextSpan, frames: Rect[]): Rect | nu
 
 interface TextCluster {
   spans: VectorTextSpan[];
+  /** Exact separator string injected between spans[i] and spans[i+1] (e.g. '', ' ', '±', 'Ø', '*') */
+  gapTokens: string[];
   text: string;
   orientation: 0 | 90 | 180 | 270;
   ux: number;
@@ -352,6 +365,32 @@ interface TextCluster {
   vy: number;
   fontHeight: number;
   fullBbox: Rect;
+}
+
+const STANDALONE_KEY_PREFIX_RE = /^(?:[\[［【〔〖]\s*\d{1,3}\s*[\]］】〕〗]|[▽▼∇▿▾])$/;
+const LEADING_KEY_BRACKET_RE = /^[\[［【〔〖]\s*\d{1,3}\s*[\]］】〕〗]/;
+
+/**
+ * Filters detected dimension candidates down to Key Dimensions matching the selected
+ * key-characteristic symbol categories (【3】/[N], ▽ SC, ▼ CC).
+ */
+export function filterKeyDimensionCandidates(
+  candidates: readonly VectorDimensionCandidate[],
+  filter?: KeySymbolFilter,
+): VectorDimensionCandidate[] {
+  return candidates.filter((c) => matchesKeySymbolFilter(c.dimension, filter));
+}
+
+function normalizeKeyPrefixToken(str: string): string {
+  const n = normalizeAsciiDigits(str.trim());
+  const bm = n.match(/^([\[【〔〖])\s*(\d{1,3})\s*([\]】〕〗])$/);
+  if (bm) {
+    const useLenticular =
+      bm[1] === '【' || bm[3] === '】' || bm[1] === '〔' || bm[3] === '〕' || bm[1] === '〖' || bm[3] === '〗';
+    return useLenticular ? `【${bm[2]}】` : `[${bm[2]}]`;
+  }
+  if (/^[▽▼]$/.test(n)) return n;
+  return n;
 }
 
 function projectUV(x: number, y: number, ux: number, uy: number, vx: number, vy: number): [number, number] {
@@ -394,10 +433,21 @@ export function buildVectorDimensionCandidates(
     else legacyFrames.push(f);
   }
 
-  // 1. Identify non-dimension zones (title block, revision history, Chinese/English NOTES & technical notes)
-  const exclusionZones = detectNonDimensionZones(spans, pageWidth, pageHeight, structuredFrames);
+  const smallPrimitives = options.smallPrimitives ?? [];
+  const hSegs = options.hSegs ?? [];
+  const vSegs = options.vSegs ?? [];
 
-  // 2. Group collinear inline spans along the same baseline (e.g. "[3]" + "1190.1±1.5", "▽" + "426.50")
+  // 1. Identify non-dimension zones (title block, revision history, key-char legend, Chinese/English NOTES & stamps)
+  const exclusionZones = detectNonDimensionZones(
+    spans,
+    pageWidth,
+    pageHeight,
+    structuredFrames,
+    hSegs,
+    vSegs,
+  );
+
+  // 2. Group collinear inline spans along the same baseline (e.g. "[3]" + "1190.1±1.5", "▽41" + [vector ±] + "0.25")
   const used = new Set<number>();
   const candidates: VectorDimensionCandidate[] = [];
   let seq = 0;
@@ -503,11 +553,63 @@ export function buildVectorDimensionCandidates(
       if (dt) datumTokens.push(dt);
     }
 
+    // Check for an adjacent key-characteristic prefix (【3】/[N]/▽/▼ text span or vector triangle)
+    // sitting immediately before or directly above this GD&T feature control frame.
+    const frameMinor = frame.orientation === 270 ? frame.bbox.width : frame.bbox.height;
+    let gdtPrefixTag: string | undefined;
+    let gdtPrefixSpanIdx = -1;
+    let gdtFullBbox: Rect = expandRect(frame.bbox, 1.5);
+    for (let si = 0; si < spans.length; si++) {
+      if (used.has(si)) continue;
+      const sp = spans[si];
+      if (!STANDALONE_KEY_PREFIX_RE.test(sp.str.trim())) continue;
+      if (sp.orientation !== frame.orientation) continue;
+      const isLeading =
+        frame.orientation === 0
+          ? sp.bbox.x + sp.bbox.width >= frame.bbox.x - frameMinor * 1.6 &&
+            sp.bbox.x + sp.bbox.width <= frame.bbox.x + 2.5 &&
+            Math.abs(sp.bbox.y + sp.bbox.height / 2 - (frame.bbox.y + frame.bbox.height / 2)) <=
+              frameMinor * 0.85
+          : sp.bbox.y >= frame.bbox.y + frame.bbox.height - 2.5 &&
+            sp.bbox.y <= frame.bbox.y + frame.bbox.height + frameMinor * 1.6 &&
+            Math.abs(sp.bbox.x + sp.bbox.width / 2 - (frame.bbox.x + frame.bbox.width / 2)) <=
+              frameMinor * 0.85;
+      const isDirectlyAbove =
+        frame.orientation === 0
+          ? sp.bbox.y + sp.bbox.height >= frame.bbox.y - frameMinor * 1.4 &&
+            sp.bbox.y + sp.bbox.height <= frame.bbox.y + 2 &&
+            sp.bbox.x + sp.bbox.width / 2 >= frame.bbox.x - 4 &&
+            sp.bbox.x + sp.bbox.width / 2 <= frame.bbox.x + frame.bbox.width + 4
+          : sp.bbox.x + sp.bbox.width >= frame.bbox.x - frameMinor * 1.4 &&
+            sp.bbox.x + sp.bbox.width <= frame.bbox.x + 2 &&
+            sp.bbox.y + sp.bbox.height / 2 >= frame.bbox.y - 4 &&
+            sp.bbox.y + sp.bbox.height / 2 <= frame.bbox.y + frame.bbox.height + 4;
+      if (isLeading || isDirectlyAbove) {
+        gdtPrefixSpanIdx = si;
+        gdtPrefixTag = normalizeKeyPrefixToken(sp.str);
+        gdtFullBbox = unionRects([gdtFullBbox, sp.bbox]);
+        break;
+      }
+    }
+    if (!gdtPrefixTag && smallPrimitives.length) {
+      const vecTri = detectLeadingVectorKeyTriangle(
+        frame.bbox,
+        frame.orientation,
+        frameMinor,
+        smallPrimitives,
+      );
+      if (vecTri) {
+        gdtPrefixTag = vecTri.symbol;
+        gdtFullBbox = unionRects([gdtFullBbox, vecTri.bbox]);
+      }
+    }
+
     const sym: GdtSymbolChar = resolvedSymbol ?? '⏥';
     const zonePrefix = inferredDiamZone && !/^(?:S?Ø|∅|⌀|Φ|φ)/i.test(comp1Text) ? 'Ø' : '';
-    const rawCombined = datumTokens.length
+    const coreCombined = datumTokens.length
       ? `${sym} ${zonePrefix}${comp1Text} ${datumTokens.join(' ')}`
       : `${sym} ${zonePrefix}${comp1Text}`;
+    const rawCombined = gdtPrefixTag ? `${gdtPrefixTag}${coreCombined}` : coreCombined;
 
     const parsedGdt = parseDimensionText(rawCombined, standard, {
       forceGdt: true,
@@ -521,6 +623,7 @@ export function buildVectorDimensionCandidates(
     // Mark all spans inside this frame as consumed
     for (const i of comp0Indices) used.add(i);
     for (const i of comp1Indices) used.add(i);
+    if (gdtPrefixSpanIdx >= 0) used.add(gdtPrefixSpanIdx);
     for (const b of datumCompIndices) {
       for (const i of b.spanIndices) used.add(i);
     }
@@ -540,9 +643,10 @@ export function buildVectorDimensionCandidates(
       rawText: rawCombined,
       dimension: {
         ...parsedGdt.dimension,
+        ...(gdtPrefixTag ? { prefixTag: gdtPrefixTag } : {}),
         bbox: highlightBbox,
       },
-      fullBbox: highlightBbox,
+      fullBbox: gdtFullBbox,
       highlightBbox,
       orientation: frame.orientation,
       excludedFromAuto,
@@ -565,52 +669,156 @@ export function buildVectorDimensionCandidates(
     if (used.has(firstIdx)) continue;
     used.add(firstIdx);
     const group: VectorTextSpan[] = [first];
+    const gapTokens: string[] = [];
     let cur = first;
     const [curU0, curV0] = projectUV(cur.ox, cur.oy, cur.ux, cur.uy, cur.vx, cur.vy);
     let tailU = curU0 + cur.advance;
 
-    // Greedily merge immediate collinear neighbors along reading direction
+    // Greedily merge immediate collinear neighbors along reading direction,
+    // including CAD vector-drawn '±' / 'Ø' / '×' symbols sitting in the gap between spans!
     for (const { s: next, idx: nextIdx } of indexed) {
       if (used.has(nextIdx) || next.orientation !== first.orientation) continue;
       const maxH = Math.max(cur.fontHeight, next.fontHeight);
       const minH = Math.min(cur.fontHeight, next.fontHeight);
-      // Do not inline-merge stacked sub/superscript tolerances or mismatched-scale spans
-      if (minH < maxH * 0.72 && isSignedToleranceToken(next.str)) continue;
-      if (minH < maxH * 0.62) continue;
       const [nu, nv] = projectUV(next.ox, next.oy, first.ux, first.uy, first.vx, first.vy);
       const dv = Math.abs(nv - curV0);
       const gap = nu - tailU;
+      if (gap < -maxH * 0.35 || gap > maxH * 1.85) continue;
+
       const prevTrim = group[group.length - 1].str.trim();
       const prevNorm = normalizeAsciiDigits(prevTrim);
       const nextTrim = next.str.trim();
+      const nextNorm = normalizeAsciiDigits(nextTrim);
+
+      // A leading key-characteristic tag ([3], 【3】, ▽, ▼) always starts a NEW dimension, never a suffix!
+      if (
+        nextTrim.startsWith('[') ||
+        nextTrim.startsWith('【') ||
+        LEADING_KEY_BRACKET_RE.test(nextTrim) ||
+        /^[▽▼∇▿▾]/.test(nextNorm)
+      ) {
+        continue;
+      }
+
+      const prevIsKeyPrefix = STANDALONE_KEY_PREFIX_RE.test(prevTrim);
       const prevIsPrefixSym =
+        prevIsKeyPrefix ||
         /^(?:S?Ø|SR|R|直径|半径)$/.test(prevNorm) ||
         Boolean(canonicalizeGdtSymbol(prevNorm, { allowLooseAliases: false }));
+      const prevIsStandalonePm = prevNorm === '±';
+      const nextStartsPm = nextNorm.startsWith('±');
       const prevIsStandaloneSign =
         (prevNorm === '+' || prevNorm === '-') &&
-        /^(?:\d+(?:\.\d+)?|\.\d+)°?$/.test(normalizeAsciiDigits(nextTrim));
+        /^(?:\d+(?:\.\d+)?|\.\d+)°?$/.test(nextNorm);
       const nextIsDimSuffix = DIMENSION_SUFFIX_REGEX.test(nextTrim);
-      const maxGap = prevIsPrefixSym
-        ? maxH * 1.45
-        : prevIsStandaloneSign
-          ? maxH * 1.25
-          : nextIsDimSuffix
-            ? maxH * 1.35
-            : maxH * 0.95;
-      const maxDv = prevIsPrefixSym || prevIsStandaloneSign ? maxH * 0.45 : maxH * 0.35;
-      if (dv <= maxDv && gap >= -maxH * 0.35 && gap <= maxGap) {
-        // Avoid merging two completely separate plain dimensions that happen to sit side-by-side
-        const combinedPreview = `${group.map((g) => g.str).join('')}${gap > maxH * 0.25 ? ' ' : ''}${next.str}`;
-        // A leading "[N]" is always a prefix of a new dimension (or balloon), never a suffix
-        if (nextTrim.startsWith('[')) continue;
+
+      // Vertical center overlap check (allows smaller centered tolerances like 41 ±0.25 or SegoeUISymbol ▽)
+      const curCenterV = curV0 + cur.fontHeight * 0.42;
+      const nextCenterV = nv + next.fontHeight * 0.42;
+      const centerAligned = Math.abs(nextCenterV - curCenterV) <= maxH * 0.48;
+
+      // Probe for CAD vector-drawn '±', 'Ø', or '×' inside the gap between cur and next!
+      // Solves SolidWorks / AutoCAD SimSun/FangSong drawings where '±' is drawn as 3 vector strokes
+      // between "▽41" & "0.25", "▽71" & "0.3", "▽49" & "0.3", vertical "▽4" & "0.1", etc.
+      let vectorGapSym: '±' | 'Ø' | '*' | null = null;
+      if (
+        smallPrimitives.length > 0 &&
+        gap >= maxH * 0.14 &&
+        gap <= maxH * 1.8 &&
+        (dv <= maxH * 0.62 || centerAligned)
+      ) {
+        const groupHasPm = group.some((g) => g.str.includes('±')) || gapTokens.includes('±');
+        const canBridgePm =
+          !groupHasPm &&
+          /\d°?$/.test(prevNorm) &&
+          /^(?:\d+(?:\.\d+)?|\.\d+)°?$/.test(nextNorm);
+        const canBridgeDiam =
+          /(?:[-*xX×]|\d\s*-)$/.test(prevNorm) &&
+          /^\d+(?:\.\d+)?/.test(nextNorm);
+        const canBridgeMult =
+          /^\d{1,2}$/.test(prevNorm) &&
+          /^(?:S?Ø|SR|R\s*\d|\d+(?:\.\d+)?)/.test(nextNorm);
+
+        if (canBridgePm || canBridgeDiam || canBridgeMult) {
+          const detected = detectVectorGapSymbol(
+            {
+              ux: first.ux,
+              uy: first.uy,
+              vx: first.vx,
+              vy: first.vy,
+              orientation: first.orientation,
+              prevEndU: tailU,
+              nextStartU: nu,
+              baseV: curV0,
+              fontHeight: maxH,
+              allowDiameter: canBridgeDiam,
+              allowMultiply: canBridgeMult,
+            },
+            smallPrimitives,
+          );
+          if (
+            (detected === '±' && canBridgePm) ||
+            (detected === 'Ø' && canBridgeDiam) ||
+            (detected === '*' && canBridgeMult)
+          ) {
+            vectorGapSym = detected;
+          }
+        }
+      }
+
+      // Height-ratio guard: relax for vector-± tolerances, inline ± tolerances, and key-characteristic prefixes
+      // (SolidWorks often renders tolerances at 0.5x–0.7x nominal height, and ▽/▼ in SegoeUISymbol at 0.5x–0.8x).
+      if (vectorGapSym === '±' || nextStartsPm || prevIsStandalonePm || prevIsKeyPrefix) {
+        if (minH < maxH * 0.4) continue;
+      } else {
+        // Do not inline-merge stacked sub/superscript tolerances (+0.3 / -0) or mismatched-scale spans
+        if (minH < maxH * 0.72 && isSignedToleranceToken(next.str)) continue;
+        if (minH < maxH * 0.62) continue;
+      }
+
+      const maxGap = vectorGapSym
+        ? maxH * 1.8
+        : prevIsKeyPrefix
+          ? maxH * 1.55
+          : prevIsPrefixSym
+            ? maxH * 1.45
+            : prevIsStandalonePm || nextStartsPm
+              ? maxH * 1.35
+              : prevIsStandaloneSign
+                ? maxH * 1.25
+                : nextIsDimSuffix
+                  ? maxH * 1.35
+                  : maxH * 0.95;
+      const maxDv =
+        vectorGapSym === '±' || prevIsKeyPrefix || prevIsStandalonePm || nextStartsPm
+          ? maxH * 0.58
+          : prevIsPrefixSym || prevIsStandaloneSign
+            ? maxH * 0.45
+            : maxH * 0.35;
+
+      const vAligned =
+        dv <= maxDv ||
+        ((vectorGapSym === '±' || nextStartsPm || prevIsStandalonePm || prevIsKeyPrefix) &&
+          centerAligned);
+
+      if (vAligned && gap >= -maxH * 0.35 && gap <= maxGap) {
         // Never inline-merge a parenthesized note list number "(1)" into a prose sentence (handled by prose guard)
         if (/^\(\s*\d{1,2}\s*\)$/.test(prevNorm) && /^[A-Za-z\u4e00-\u9fa5]{2,}/.test(nextTrim)) continue;
-        const prevIsPlainNum = /^\d+(?:\.\d+)?$/.test(prevNorm);
-        const nextIsPlainNum = /^\d+(?:\.\d+)?$/.test(normalizeAsciiDigits(nextTrim));
-        if (prevIsPlainNum && nextIsPlainNum && gap > maxH * 0.22) continue;
+        // Avoid merging two completely separate plain dimensions sitting side-by-side UNLESS bridged by vector ± / ×
+        const prevIsPlainNum = /^(?:[▽▼]\s*)?\d+(?:\.\d+)?°?$/.test(prevNorm);
+        const nextIsPlainNum = /^\d+(?:\.\d+)?°?$/.test(nextNorm);
+        if (!vectorGapSym && prevIsPlainNum && nextIsPlainNum && gap > maxH * 0.22) continue;
+
+        // Avoid merging a standalone section-cut / view letter (e.g. "B" next to "▽49±0.3") onto a non-GD&T cluster
+        const groupHasGdt = Boolean(canonicalizeGdtSymbol(group[0].str.trim(), { allowLooseAliases: false }));
+        if (!groupHasGdt && /^[A-Z]$/.test(nextTrim) && gap > maxH * 0.2) continue;
+
+        const sep = vectorGapSym ?? (gap > maxH * 0.22 ? ' ' : '');
+        const combinedPreview = `${group.map((g) => g.str).join('')}${sep}${next.str}`;
         if (combinedPreview.length > 48) continue;
 
         used.add(nextIdx);
+        gapTokens.push(sep);
         group.push(next);
         cur = next;
         tailU = Math.max(tailU, nu + next.advance);
@@ -620,13 +828,11 @@ export function buildVectorDimensionCandidates(
     let text = '';
     for (let i = 0; i < group.length; i++) {
       if (i > 0) {
-        const prev = group[i - 1];
-        const curr = group[i];
-        const [pu] = projectUV(prev.ox, prev.oy, first.ux, first.uy, first.vx, first.vy);
-        const [cu] = projectUV(curr.ox, curr.oy, first.ux, first.uy, first.vx, first.vy);
-        const gap = cu - (pu + prev.advance);
-        if (gap > Math.max(prev.fontHeight, curr.fontHeight) * 0.22 && !text.endsWith(' ')) {
-          text += ' ';
+        const sep = gapTokens[i - 1] ?? '';
+        if (sep === ' ' && text.endsWith(' ')) {
+          gapTokens[i - 1] = '';
+        } else {
+          text += sep;
         }
       }
       text += group[i].str;
@@ -634,6 +840,7 @@ export function buildVectorDimensionCandidates(
 
     inlineClusters.push({
       spans: group,
+      gapTokens,
       text: text.trim(),
       orientation: first.orientation,
       ux: first.ux,
@@ -653,17 +860,17 @@ export function buildVectorDimensionCandidates(
     if (consumedCluster.has(i)) continue;
     const host = inlineClusters[i];
     const hostNorm = normalizeAsciiDigits(host.text);
-    // Consider clusters that look like a nominal without ± (including angles like 89° / 90°),
+    // Consider clusters that look like a nominal without ± (including angles like 89° / 90° and 【3】/▽/▼ prefixes),
     // OR nominal with one half-attached tolerance (e.g. OCR "[3]0.7-0")
     const looksLikeNominal =
       !hostNorm.includes('±') &&
-      /^(?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?°?$/.test(
+      /^(?:[\[【〔〖]\d{1,3}[\]】〕〗]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?°?$/.test(
         hostNorm,
       );
     const halfTolMatch =
       !looksLikeNominal && !hostNorm.includes('±')
         ? hostNorm.match(
-            /^((?:\[\d+\]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?°?)\s*([+-]\s*(?:\d+(?:\.\d+)?|\.\d+)°?)$/,
+            /^((?:[\[【〔〖]\d{1,3}[\]】〕〗]\s*|[▽▼]\s*)?(?:[a-z]\s+)?(?:\d+[*xX](?:\d+-)?|\d+-(?=(?:S?Ø|SR|R\s*\d|M\d|C\d)))?(?:S?Ø|SR|R|M|C)?\s*\d+(?:\.\d+)?°?)\s*([+-]\s*(?:\d+(?:\.\d+)?|\.\d+)°?)$/,
           )
         : null;
 
@@ -687,13 +894,35 @@ export function buildVectorDimensionCandidates(
       );
       const hostEndU = tailBaseU + hostTailSpan.advance;
 
-      const nearbyTols: Array<{ idx: number; cluster: TextCluster; vOffset: number; uGap: number }> = [];
+      const nearbyTols: Array<{
+        idx: number;
+        cluster: TextCluster;
+        resolvedText: string;
+        vOffset: number;
+        uGap: number;
+      }> = [];
       for (let j = 0; j < inlineClusters.length; j++) {
         if (i === j || consumedCluster.has(j)) continue;
         const cand = inlineClusters[j];
         if (cand.orientation !== host.orientation) continue;
-        if (!isSignedToleranceToken(cand.text)) continue;
         if (cand.fontHeight > host.fontHeight * 1.25) continue;
+
+        let resolvedText = cand.text;
+        let isTol = isSignedToleranceToken(resolvedText);
+        // Rescue stacked tolerances whose leading '+' or '-' is drawn as vector strokes
+        if (
+          !isTol &&
+          smallPrimitives.length > 0 &&
+          cand.spans.length === 1 &&
+          /^(?:\d+(?:\.\d+)?|\.\d+)°?$/.test(normalizeAsciiDigits(cand.text.trim()))
+        ) {
+          const vecSign = detectLeadingVectorSign(cand.spans[0], smallPrimitives);
+          if (vecSign) {
+            resolvedText = `${vecSign}${cand.text.trim()}`;
+            isTol = true;
+          }
+        }
+        if (!isTol) continue;
 
         const [cu, cv] = projectUV(
           cand.spans[0].ox,
@@ -713,18 +942,18 @@ export function buildVectorDimensionCandidates(
           cu >= hostStartU - host.fontHeight * 0.5 &&
           Math.abs(vOffset) <= host.fontHeight * 1.85
         ) {
-          nearbyTols.push({ idx: j, cluster: cand, vOffset, uGap });
+          nearbyTols.push({ idx: j, cluster: cand, resolvedText, vOffset, uGap });
         }
       }
 
       if (halfTolMatch && nearbyTols.length >= 1) {
         nearbyTols.sort((a, b) => Math.abs(a.uGap) - Math.abs(b.uGap));
         const mate = nearbyTols[0];
-        if (/[+-]/.test(normalizeAsciiDigits(mate.cluster.text))) {
+        if (/[+-]/.test(normalizeAsciiDigits(mate.resolvedText))) {
           consumedCluster.add(mate.idx);
           finalClusters.push({
             ...host,
-            text: `${halfTolMatch[1]} ${mate.cluster.text} ${halfTolMatch[2]}`,
+            text: `${halfTolMatch[1]} ${mate.resolvedText} ${halfTolMatch[2]}`,
             extraSpans: [...mate.cluster.spans],
             fullBbox: unionRects([host.fullBbox, mate.cluster.fullBbox]),
           });
@@ -737,7 +966,7 @@ export function buildVectorDimensionCandidates(
         nearbyTols.sort((a, b) => Math.abs(a.uGap) - Math.abs(b.uGap));
         const pair = nearbyTols.slice(0, 2);
         // Require at least one explicit + or - sign among the pair
-        const hasSign = pair.some((p) => /[+-]/.test(normalizeAsciiDigits(p.cluster.text)));
+        const hasSign = pair.some((p) => /[+-]/.test(normalizeAsciiDigits(p.resolvedText)));
         const verticalSep = Math.abs(pair[0].vOffset - pair[1].vOffset);
         if (hasSign && verticalSep >= host.fontHeight * 0.25) {
           // Order upper deviation first (larger vOffset along ascender direction)
@@ -746,7 +975,7 @@ export function buildVectorDimensionCandidates(
           consumedCluster.add(pair[1].idx);
           const extra = [...pair[0].cluster.spans, ...pair[1].cluster.spans];
           let stackedFullBbox = unionRects([host.fullBbox, pair[0].cluster.fullBbox, pair[1].cluster.fullBbox]);
-          let stackedText = `${host.text} ${pair[0].cluster.text} ${pair[1].cluster.text}`;
+          let stackedText = `${host.text} ${pair[0].resolvedText} ${pair[1].resolvedText}`;
 
           // Also absorb an immediate trailing standard suffix (e.g. "11.00 +0.08 0.00" + "THRU")
           // into fullBbox so balloon placement never covers the suffix text.
@@ -798,11 +1027,14 @@ export function buildVectorDimensionCandidates(
     finalClusters.push(host);
   }
 
-  // 4. Parse each cluster into a structured dimension candidate & compute clipped highlightBbox
-  const smallPrimitives = options.smallPrimitives ?? [];
-  const hSegs = options.hSegs ?? [];
-  const vSegs = options.vSegs ?? [];
+  // Collect standalone unconsumed key-characteristic text spans (【3】/[N]/▽/▼) that sit directly ABOVE
+  // (rather than inline-left of) a dimension, so we can attach them in Step 4.5.
+  const standaloneKeyClusters = finalClusters.filter(
+    (cl) => cl.spans.length === 1 && STANDALONE_KEY_PREFIX_RE.test(cl.text.trim()),
+  );
+  const usedStandaloneKeys = new Set<TextCluster>();
 
+  // 4. Parse each cluster into a structured dimension candidate & compute clipped highlightBbox
   for (const cluster of finalClusters) {
     // Check if this cluster sits inside a legacy plain-Rect GD&T feature control frame
     const singleNumeric =
@@ -874,6 +1106,62 @@ export function buildVectorDimensionCandidates(
         const padDelim = expandRect(delim.bbox, 1.0);
         highlightBbox = unionRects([highlightBbox, padDelim]);
         fullBbox = unionRects([fullBbox, padDelim]);
+      }
+    }
+
+    // 4.6 Detect key-characteristic symbols (▽/▼ vector triangles or standalone text 【N】/[N]/▽/▼
+    // placed directly above a dimension) when not already captured inline.
+    if (!dimension.prefixTag) {
+      if (smallPrimitives.length) {
+        const vecTri = detectLeadingVectorKeyTriangle(
+          highlightBbox,
+          cluster.orientation,
+          cluster.fontHeight,
+          smallPrimitives,
+        );
+        if (vecTri) {
+          dimension.prefixTag = vecTri.symbol;
+          rawText = `${vecTri.symbol}${rawText}`;
+          dimension.rawText = rawText;
+          fullBbox = unionRects([fullBbox, vecTri.bbox]);
+        }
+      }
+      if (!dimension.prefixTag && standaloneKeyClusters.length) {
+        const fh = cluster.fontHeight;
+        const aboveHit = standaloneKeyClusters.find((kc) => {
+          if (usedStandaloneKeys.has(kc)) return false;
+          if (kc.orientation !== cluster.orientation) return false;
+          const kb = kc.fullBbox;
+          if (cluster.orientation === 0) {
+            const gapY = highlightBbox.y - (kb.y + kb.height);
+            const kcx = kb.x + kb.width / 2;
+            return (
+              gapY >= -fh * 0.15 &&
+              gapY <= fh * 1.15 &&
+              kcx >= highlightBbox.x - fh * 0.3 &&
+              kcx <= highlightBbox.x + highlightBbox.width + fh * 0.3
+            );
+          }
+          if (cluster.orientation === 270) {
+            const gapX = highlightBbox.x - (kb.x + kb.width);
+            const kcy = kb.y + kb.height / 2;
+            return (
+              gapX >= -fh * 0.15 &&
+              gapX <= fh * 1.15 &&
+              kcy >= highlightBbox.y - fh * 0.3 &&
+              kcy <= highlightBbox.y + highlightBbox.height + fh * 0.3
+            );
+          }
+          return false;
+        });
+        if (aboveHit) {
+          usedStandaloneKeys.add(aboveHit);
+          const tag = normalizeKeyPrefixToken(aboveHit.text);
+          dimension.prefixTag = tag;
+          rawText = `${tag}${rawText}`;
+          dimension.rawText = rawText;
+          fullBbox = unionRects([fullBbox, aboveHit.fullBbox]);
+        }
       }
     }
 
@@ -999,7 +1287,8 @@ export function estimateCharVisualWidth(ch: string, isMonospace = false): number
   }
   if (ch >= '0' && ch <= '9') return 0.56;
   if (ch === '±' || ch === '+' || ch === '*' || ch === '×' || ch === '°') return 0.64;
-  if (ch === 'Ø' || ch === '∅' || ch === 'Φ' || ch === 'φ' || ch === '▽' || ch === '▼') return 0.76;
+  if (ch === '▽' || ch === '▼') return 0.96;
+  if (ch === 'Ø' || ch === '∅' || ch === 'Φ' || ch === 'φ') return 0.76;
   if (ch === 'W' || ch === 'M' || ch === 'm' || ch === 'w' || ch === '%') return 0.76;
   if (ch >= 'A' && ch <= 'Z') return 0.64;
   if (ch >= 'a' && ch <= 'z') return 0.5;
@@ -1054,13 +1343,8 @@ function computeClippedHighlightRect(
   for (let i = 0; i < cluster.spans.length; i++) {
     const span = cluster.spans[i];
     if (i > 0) {
-      const prev = cluster.spans[i - 1];
-      const [pu] = projectUV(prev.ox, prev.oy, cluster.ux, cluster.uy, cluster.vx, cluster.vy);
-      const [cu] = projectUV(span.ox, span.oy, cluster.ux, cluster.uy, cluster.vx, cluster.vy);
-      const gap = cu - (pu + prev.advance);
-      if (gap > Math.max(prev.fontHeight, span.fontHeight) * 0.22) {
-        charPos += 1;
-      }
+      const gapStr = cluster.gapTokens[i - 1] ?? '';
+      charPos += gapStr.length;
     }
     const spanLen = span.str.length;
     const spanStart = charPos;
@@ -1135,11 +1419,84 @@ function isInlineNoteListBullet(cluster: TextCluster, spans: VectorTextSpan[]): 
   });
 }
 
+/**
+ * Snaps a table anchor (such as Revision History or Key Product Characteristics) to its exact
+ * enclosing vector grid rectangle from hSegs / vSegs so multi-row tables of ANY height are
+ * excluded with pixel precision while never spilling onto neighboring drawing views.
+ */
+function snapTableAnchorToVectorGrid(
+  anchorBbox: Rect,
+  hSegs: readonly AxisHSegment[],
+  vSegs: readonly AxisVSegment[],
+  maxTableHeight: number,
+): Rect | null {
+  if (!hSegs.length || !vSegs.length) return null;
+  const acx = anchorBbox.x + anchorBbox.width / 2;
+  const topLimit = anchorBbox.y - 36;
+  const botLimit = anchorBbox.y + anchorBbox.height + 24;
+
+  // Find candidate horizontal header top border sitting just above the anchor & spanning across it
+  const topBorders = hSegs
+    .filter(
+      (h) =>
+        h.y >= topLimit &&
+        h.y <= anchorBbox.y + 3 &&
+        h.x1 <= anchorBbox.x + 8 &&
+        h.x2 >= anchorBbox.x + anchorBbox.width - 8 &&
+        h.x2 - h.x1 >= Math.max(40, anchorBbox.width * 0.9),
+    )
+    .sort((a, b) => Math.abs(anchorBbox.y - a.y) - Math.abs(anchorBbox.y - b.y));
+
+  for (const topH of topBorders.slice(0, 6)) {
+    const leftV = vSegs.find(
+      (v) =>
+        Math.abs(v.x - topH.x1) <= 3.5 &&
+        v.y1 <= topH.y + 4 &&
+        v.y2 >= botLimit &&
+        v.y2 - topH.y <= maxTableHeight,
+    );
+    const rightV = vSegs.find(
+      (v) =>
+        Math.abs(v.x - topH.x2) <= 3.5 &&
+        v.y1 <= topH.y + 4 &&
+        v.y2 >= botLimit &&
+        v.y2 - topH.y <= maxTableHeight,
+    );
+    if (!leftV || !rightV) continue;
+
+    // Confirm matching bottom horizontal border spanning [topH.x1, topH.x2]
+    const maxBottomY = Math.min(leftV.y2, rightV.y2) + 3.5;
+    const rowLines = hSegs.filter(
+      (h) =>
+        h.y > topH.y + 4 &&
+        h.y <= maxBottomY &&
+        Math.abs(h.x1 - topH.x1) <= 4.5 &&
+        Math.abs(h.x2 - topH.x2) <= 4.5 &&
+        acx >= h.x1 &&
+        acx <= h.x2,
+    );
+    if (!rowLines.length) continue;
+
+    const bottomY = Math.max(...rowLines.map((h) => h.y));
+    if (bottomY - topH.y >= 24 && bottomY - topH.y <= maxTableHeight) {
+      return {
+        x: topH.x1 - 2,
+        y: topH.y - 2,
+        width: topH.x2 - topH.x1 + 4,
+        height: bottomY - topH.y + 4,
+      };
+    }
+  }
+  return null;
+}
+
 function detectNonDimensionZones(
   spans: VectorTextSpan[],
   pageWidth: number,
   pageHeight: number,
   structuredFrames: readonly VectorGdtFrame[] = [],
+  hSegs: readonly AxisHSegment[] = [],
+  vSegs: readonly AxisVSegment[] = [],
 ): Rect[] {
   const zones: Rect[] = [];
 
@@ -1149,7 +1506,7 @@ function detectNonDimensionZones(
     const trimmed = s.str.trim();
     if (trimmed.length > 18) return false;
     if (s.bbox.x < pageWidth * 0.36 || s.bbox.y < pageHeight * 0.66) return false;
-    return /^(?:未注公差|未注尺寸|未标尺寸|金属件公差|塑胶件公差|零件名称|零件图号|第一视角投影|所有尺寸为公制|材料\/|表面处理|设计\/|制图\/|审核\/|批准\/|图幅\/|比例\/|版本\/|页码)/.test(
+    return /^(?:未注公差|未注尺寸|未标尺寸|未注线性公差|一般公差|金属件公差|塑胶件公差|模塑件公差|零件名称|零件图号|第一视角投影|所有尺寸为公制|材料\/|表面处理|设计\/|制图\/|审核\/|批准\/|图幅\/|比例\/|版本\/|页码)/.test(
       trimmed,
     ) || /(?:\d+\s*[≤<]\s*d?\s*[≤<]?\s*\d+|(?:^|[^0-9])d\s*<\s*\d+)/i.test(trimmed);
   });
@@ -1197,42 +1554,139 @@ function detectNonDimensionZones(
     });
   }
 
-  // 2. Revision history table: short header cells near the top edge, tightly bounded to actual revision rows.
+  // 2. Revision history table: snap to exact vector grid lines when available, PLUS contiguous
+  // text-row continuation (supports 4..15+ revision rows without hardcoded 16% page-height cutoff,
+  // while tightly restricting horizontal bounds so neighboring views are never swallowed!).
   const revAnchors = spans.filter(
     (s) =>
-      s.str.trim().length <= 28 &&
-      s.bbox.y <= pageHeight * 0.14 &&
-      (/变更记录|REVISION\s*HISTORY/i.test(s.str) ||
+      s.str.trim().length <= 32 &&
+      s.bbox.y <= pageHeight * 0.18 &&
+      (/变更记录|更改记录|修改记录|版本记录|修订记录|REVISION\s*HISTORY|ECO\s*HISTORY/i.test(s.str) ||
         (s.bbox.y <= pageHeight * 0.08 && /^REVISIONS?$/i.test(s.str.trim()))),
   );
   if (revAnchors.length) {
-    const revStartY = Math.min(...revAnchors.map((a) => a.bbox.y));
-    const revMinX = Math.min(...revAnchors.map((a) => a.bbox.x));
-    const revMaxX = Math.max(...revAnchors.map((a) => a.bbox.x + a.bbox.width));
-    // Find actual revision table rows below the header (dates, version letters, revision headers) within top 15% of page
-    const revRows = spans.filter(
-      (s) =>
-        s.bbox.y >= revStartY - 4 &&
-        s.bbox.y <= pageHeight * 0.15 &&
-        s.bbox.x >= Math.max(0, revMinX - 180) &&
-        s.bbox.x <= Math.min(pageWidth, revMaxX + 260) &&
-        (/\d{1,4}[/-]\d{1,2}[/-]\d{1,4}/.test(s.str) ||
-          /序号|修改内容|修改日期|版本|修改人|审核|初版|量产|公差调整|定位筋|DESCRIPTION|ZONE|REV\.?|DATE|ECN|CN\d/i.test(s.str)),
+    const revAnchorUnion = unionRects(revAnchors.map((a) => a.bbox));
+    const snappedRevBox = snapTableAnchorToVectorGrid(
+      revAnchorUnion,
+      hSegs,
+      vSegs,
+      pageHeight * 0.48,
     );
-    const tableBottom = revRows.length
-      ? Math.min(pageHeight * 0.16, Math.max(...revRows.map((r) => r.bbox.y + r.bbox.height)) + 4)
-      : Math.min(pageHeight * 0.12, Math.max(...revAnchors.map((a) => a.bbox.y + a.bbox.height)) + 34);
-    const revZoneX = revMinX > pageWidth * 0.45 ? Math.max(0, Math.min(revMinX, ...revRows.map((r) => r.bbox.x)) - 24) : 0;
-    zones.push({
-      x: revZoneX,
-      y: 0,
-      width: pageWidth - revZoneX,
-      height: tableBottom,
-    });
+    if (snappedRevBox) {
+      zones.push(snappedRevBox);
+    }
+
+    const revStartY = revAnchorUnion.y;
+    const revMinX = revAnchorUnion.x;
+    const revMaxX = revAnchorUnion.x + revAnchorUnion.width;
+    const colMinX = snappedRevBox ? snappedRevBox.x : Math.max(0, revMinX - 180);
+    const colMaxX = snappedRevBox
+      ? snappedRevBox.x + snappedRevBox.width
+      : Math.min(pageWidth, revMaxX + 260);
+
+    // Find header + revision rows contiguously downward (up to 42% of page height)
+    const revCandidates = spans
+      .filter(
+        (s) =>
+          s.bbox.y >= revStartY - 4 &&
+          s.bbox.y <= pageHeight * 0.42 &&
+          s.bbox.x >= colMinX - 8 &&
+          s.bbox.x <= colMaxX + 8 &&
+          (/\d{1,4}[/-]\d{1,2}[/-]\d{1,4}/.test(s.str) ||
+            /序号|修改内容|修改日期|版本|修改人|审核|初版|量产|公差调整|定位筋|DESCRIPTION|ZONE|REV\.?|DATE|ECN|CN\d/i.test(s.str)),
+      )
+      .sort((a, b) => a.bbox.y - b.bbox.y);
+
+    const contiguousRows: VectorTextSpan[] = [];
+    let lastRowBottom = revAnchorUnion.y + revAnchorUnion.height;
+    for (const r of revCandidates) {
+      if (r.bbox.y - lastRowBottom > 38) break;
+      contiguousRows.push(r);
+      if (r.bbox.y + r.bbox.height > lastRowBottom) {
+        lastRowBottom = r.bbox.y + r.bbox.height;
+      }
+    }
+
+    if (contiguousRows.length) {
+      // Include all table cells on the same horizontal rows as our revision entries (e.g. version "02", "03")
+      const rowLeft = Math.max(0, Math.min(revMinX, ...contiguousRows.map((r) => r.bbox.x)) - 22);
+      const rowRight = Math.min(
+        pageWidth,
+        Math.max(revMaxX, ...contiguousRows.map((r) => r.bbox.x + r.bbox.width)) + 28,
+      );
+      const tableBottom = lastRowBottom + 8;
+      zones.push({
+        x: rowLeft,
+        y: Math.max(0, revStartY - 12),
+        width: Math.max(40, rowRight - rowLeft),
+        height: Math.max(24, tableBottom - Math.max(0, revStartY - 12)),
+      });
+    } else if (!snappedRevBox) {
+      const tableBottom = Math.min(pageHeight * 0.14, revAnchorUnion.y + revAnchorUnion.height + 34);
+      const revZoneX = revMinX > pageWidth * 0.45 ? Math.max(0, revMinX - 24) : 0;
+      const revZoneRight = revMinX > pageWidth * 0.45 ? pageWidth : Math.min(pageWidth, revMaxX + 180);
+      zones.push({
+        x: revZoneX,
+        y: 0,
+        width: Math.max(60, revZoneRight - revZoneX),
+        height: tableBottom,
+      });
+    }
+  }
+
+  // 2b. Key Product Characteristics / Special Characteristic Legend Table
+  // (e.g. "关键产品特性 / KEY PRODUCT CHARACTERISTICS" top-right box with ▼CC / ▽SC / TOTAL counts)
+  const keyLegendAnchors = spans.filter(
+    (s) =>
+      s.str.trim().length <= 54 &&
+      /关键产品特性|KEY\s+PRODUCT\s+CHARACTERISTICS|特殊特性一览|特殊特性符号|SPECIAL\s+CHARACTERISTICS/i.test(
+        s.str,
+      ),
+  );
+  for (const anchor of keyLegendAnchors) {
+    const snappedLegend = snapTableAnchorToVectorGrid(
+      anchor.bbox,
+      hSegs,
+      vSegs,
+      pageHeight * 0.35,
+    );
+    if (snappedLegend) {
+      zones.push(snappedLegend);
+    } else {
+      const legendSpans = spans.filter(
+        (s) =>
+          s.bbox.x >= anchor.bbox.x - 40 &&
+          s.bbox.x <= anchor.bbox.x + Math.max(anchor.bbox.width + 40, 160) &&
+          s.bbox.y >= anchor.bbox.y - 6 &&
+          s.bbox.y <= anchor.bbox.y + 95,
+      );
+      if (legendSpans.length >= 2) {
+        zones.push(expandRect(unionRects(legendSpans.map((s) => s.bbox)), 6));
+      }
+    }
+  }
+
+  // 2c. Controlled document red stamp box (e.g. "SANCO / 样品 / 有效期至 / 2027.06.12 / 受控文件")
+  const stampAnchors = spans.filter(
+    (s) => s.str.trim().length <= 20 && /^(?:受控文件|有效期至|受控章|文件受控)$/.test(s.str.trim()),
+  );
+  for (const anchor of stampAnchors) {
+    const snappedStamp = snapTableAnchorToVectorGrid(
+      { x: anchor.bbox.x - 30, y: anchor.bbox.y - 50, width: anchor.bbox.width + 60, height: anchor.bbox.height + 55 },
+      hSegs,
+      vSegs,
+      120,
+    );
+    if (snappedStamp) {
+      zones.push(snappedStamp);
+    } else {
+      zones.push(expandRect(anchor.bbox, 24));
+    }
   }
 
   // 3. Multi-line Chinese & English technical / general note blocks
-  // Supports "技术要求", "测试要求", "NOTES:", "NOTES CONT.:", "GENERAL NOTES:", "SPECIFICATIONS:", etc.
+  // Supports "技术要求", "测试要求", "NOTES:", "NOTES CONT.:", "GENERAL NOTES:", "SPECIFICATIONS:",
+  // PLUS unheaded numbered Chinese/English note blocks (e.g. "▼1、材质：... 2、外观要求 ... 9、...").
   const noteAnchors = spans.filter((s) => {
     const t = s.str.trim();
     if (t.length > 42) return false;
@@ -1255,6 +1709,22 @@ function detectNonDimensionZones(
     }
     return false;
   });
+
+  // Fallback anchor for unheaded technical note blocks (e.g. starts directly with "▼1、材质：..." or "1、...")
+  if (!noteAnchors.length) {
+    const unheadedFirst = spans
+      .filter(
+        (s) =>
+          s.orientation === 0 &&
+          s.bbox.x < pageWidth * 0.28 &&
+          s.bbox.y > pageHeight * 0.28 &&
+          /^(?:[▽▼]\s*)?1\s*[、.．)]\s*(?:[\u4e00-\u9fa5]{2,}|[A-Za-z]{3,})/.test(s.str.trim()),
+      )
+      .sort((a, b) => a.bbox.y - b.bbox.y)[0];
+    if (unheadedFirst) {
+      noteAnchors.push(unheadedFirst);
+    }
+  }
 
   // Sort anchors left-to-right so multi-column notes ("NOTES:" + "NOTES CONT.:") don't overlap horizontally
   const sortedAnchors = [...noteAnchors].sort((a, b) => a.bbox.x - b.bbox.x || a.bbox.y - b.bbox.y);

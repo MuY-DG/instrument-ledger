@@ -1,6 +1,7 @@
 import type { Rect } from '../types';
 import {
   classifyGdtSymbolFromBinaryBitmap,
+  classifyRasterGlyphKeyTriangle,
   isRasterGlyphDiameterSymbol,
   type GdtSymbolChar,
 } from './gdt-symbols';
@@ -469,4 +470,45 @@ export function hasLeadingDiameterGlyphInRgba(crop: SimpleRgbaImage): boolean {
     height: h,
   });
   return isRasterGlyphDiameterSymbol(sub.bitmap, sub.width, sub.height);
+}
+
+/**
+ * Inspects the leading glyph inside a horizontal upright RGBA text-line crop to detect
+ * a key-characteristic downward triangle ('▽' hollow SC or '▼' solid filled CC).
+ * Rescues PP-OCRv4's missing '▽' dictionary entry (which otherwise outputs 'V'/'v'/'Y'/'▼' or drops it).
+ */
+export function detectLeadingKeyTriangleInRgba(crop: SimpleRgbaImage): '▽' | '▼' | null {
+  const { width: w, height: h } = crop;
+  if (w < 10 || h < 8) return null;
+  const mask = buildBinaryInkMask(crop);
+
+  let firstCol = -1;
+  let endCol = -1;
+  let emptyRun = 0;
+  for (let x = 0; x < w; x++) {
+    let colInk = 0;
+    for (let y = 0; y < h; y++) {
+      if (mask[y * w + x]) colInk++;
+    }
+    if (colInk > 0) {
+      if (firstCol < 0) firstCol = x;
+      endCol = x;
+      emptyRun = 0;
+    } else if (firstCol >= 0) {
+      emptyRun++;
+      if (emptyRun >= 2 && endCol - firstCol + 1 >= Math.max(5, h * 0.32)) {
+        break;
+      }
+    }
+  }
+  if (firstCol < 0 || endCol <= firstCol) return null;
+
+  const maxGlyphEnd = Math.min(endCol, firstCol + Math.ceil(h * 1.35));
+  const sub = cropBinarySubMask(mask, w, h, {
+    x: firstCol,
+    y: 0,
+    width: maxGlyphEnd - firstCol + 1,
+    height: h,
+  });
+  return classifyRasterGlyphKeyTriangle(sub.bitmap, sub.width, sub.height);
 }

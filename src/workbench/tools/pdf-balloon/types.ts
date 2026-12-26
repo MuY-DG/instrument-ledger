@@ -36,6 +36,24 @@ export interface ToleranceStandard {
 
 export type DimensionSourceKind = 'explicit' | 'standard' | 'gdt' | 'manual';
 
+/** Key-characteristic symbol categories for the Key Dimension Recognition Edition (重点尺寸识别版) */
+export type KeySymbolKind = 'bracket' | 'sc' | 'cc';
+
+export interface KeySymbolFilter {
+  /** Bracketed number tags: 【3】, [3], ［3］, 〔3〕, 〖3〗, [1], etc. */
+  bracket: boolean;
+  /** SC (Significant Characteristic / 重要特性): ▽ hollow downward triangle */
+  sc: boolean;
+  /** CC (Critical Characteristic / 关键特性): ▼ solid filled downward triangle */
+  cc: boolean;
+}
+
+export const DEFAULT_KEY_SYMBOL_FILTER: KeySymbolFilter = {
+  bracket: true,
+  sc: true,
+  cc: true,
+};
+
 /** Normal dimension feature prefix symbols (Ø = 直径, R = 半径, plus spherical SØ / SR) */
 export type DimensionFeatureSymbol = 'Ø' | 'R' | 'SØ' | 'SR';
 

@@ -1,10 +1,13 @@
-import type {
-  DimensionFeatureSymbol,
-  DimensionSourceKind,
-  MarkerDimension,
-  Rect,
-  ToleranceRange,
-  ToleranceStandard,
+import {
+  DEFAULT_KEY_SYMBOL_FILTER,
+  type DimensionFeatureSymbol,
+  type DimensionSourceKind,
+  type KeySymbolFilter,
+  type KeySymbolKind,
+  type MarkerDimension,
+  type Rect,
+  type ToleranceRange,
+  type ToleranceStandard,
 } from '../types';
 import {
   CANONICAL_GDT_SYMBOLS,
@@ -177,6 +180,79 @@ export function lookupTolerance(
   return null;
 }
 
+export interface KeyCharacteristicSymbolMeta {
+  kind: KeySymbolKind;
+  glyph: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const KEY_CHARACTERISTIC_SYMBOLS: readonly KeyCharacteristicSymbolMeta[] = [
+  {
+    kind: 'bracket',
+    glyph: '【3】',
+    label: '方括号重点编号',
+    shortLabel: '【N】/ [N]',
+    description: '识别 【3】、[3]、［3］、〔3〕、〖3〗 等带编号方括号重点尺寸',
+  },
+  {
+    kind: 'sc',
+    glyph: '▽',
+    label: 'SC 重要特性',
+    shortLabel: '▽ SC',
+    description: '识别 ▽ 空心倒三角（文本、矢量路径及扫描图）标记的重要功能与配合尺寸',
+  },
+  {
+    kind: 'cc',
+    glyph: '▼',
+    label: 'CC 关键特性',
+    shortLabel: '▼ CC',
+    description: '识别 ▼ 实心倒三角（文本、矢量路径及扫描图）标记的安全与关键特性尺寸',
+  },
+];
+
+const BRACKET_KEY_PREFIX_RE = /[\[［【〔〖]\s*\d{1,3}\s*[\]］】〕〗]/;
+const SC_KEY_PREFIX_RE = /[▽∇▿]/;
+const CC_KEY_PREFIX_RE = /[▼▾]/;
+
+/**
+ * Classifies a dimension's key-characteristic prefix tag into its primary kind:
+ * - 'cc' (▼ critical characteristic — highest priority when combined)
+ * - 'sc' (▽ significant characteristic)
+ * - 'bracket' (【3】 / [3] / ［3］ / 〔3〕 / 〖3〗 numbered bracket tag)
+ */
+export function classifyKeySymbolPrefix(prefixTag?: string): KeySymbolKind | null {
+  if (!prefixTag) return null;
+  if (CC_KEY_PREFIX_RE.test(prefixTag)) return 'cc';
+  if (SC_KEY_PREFIX_RE.test(prefixTag)) return 'sc';
+  if (BRACKET_KEY_PREFIX_RE.test(prefixTag)) return 'bracket';
+  return null;
+}
+
+export function getMatchedKeySymbolKinds(prefixTag?: string): KeySymbolKind[] {
+  if (!prefixTag) return [];
+  const kinds: KeySymbolKind[] = [];
+  if (CC_KEY_PREFIX_RE.test(prefixTag)) kinds.push('cc');
+  if (SC_KEY_PREFIX_RE.test(prefixTag)) kinds.push('sc');
+  if (BRACKET_KEY_PREFIX_RE.test(prefixTag)) kinds.push('bracket');
+  return kinds;
+}
+
+export function isKeyDimension(dim?: MarkerDimension): boolean {
+  return classifyKeySymbolPrefix(dim?.prefixTag) !== null;
+}
+
+export function matchesKeySymbolFilter(
+  dim: MarkerDimension | undefined,
+  filter: KeySymbolFilter = DEFAULT_KEY_SYMBOL_FILTER,
+): boolean {
+  if (!dim?.prefixTag) return false;
+  const kinds = getMatchedKeySymbolKinds(dim.prefixTag);
+  if (!kinds.length) return false;
+  return kinds.some((k) => filter[k]);
+}
+
 export function normalizeAsciiDigits(input: string): string {
   return input
     .replace(/[\uFF10-\uFF19]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
@@ -185,12 +261,16 @@ export function normalizeAsciiDigits(input: string): string {
     .replace(/[\uFF0D\u2212\u2013]/g, '-')
     .replace(/\uFF3B/g, '[')
     .replace(/\uFF3D/g, ']')
+    .replace(/[\u2207\u25BF]/g, '▽')
+    .replace(/\u25BE/g, '▼')
     .replace(/[\u00D7\uFF0A]/g, '*')
     .replace(/%%[cC]/g, 'Ø')
     .replace(/[∅⌀ΦφϕФфø]/g, 'Ø')
     // OCR often reads Ø as Greek θ right before digits
     .replace(/θ(?=\s*\d)/g, 'Ø')
+    // OCR often misreads thin SimSun/FangSong '±' as '士', '土', or '干' between digits
     .replace(/(\d)\s*[士土]\s*(\d)/g, '$1±$2')
+    .replace(/(\d)\s*干\s*(0?\.\d+)/g, '$1±$2')
     .replace(/\u00A0/g, ' ');
 }
 
@@ -203,8 +283,10 @@ export interface ParsedDimensionResult {
 }
 
 const DISALLOWED_PATTERNS: RegExp[] = [
-  // Dates: 2026/2/1, 2025-07-18
+  // Dates: 2026/2/1, 2025-07-18, 2027.06.12, 2026年12月12日
   /\b\d{4}[/-]\d{1,2}[/-]\d{1,2}\b/,
+  /\b(?:19|20)\d{2}\.\d{1,2}\.\d{1,2}\b/,
+  /\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/,
   // Part numbers / long serials: 840013201-00, 7160100051
   /\b\d{6,}(?:-\d+)?\b/,
   // Ratios / page counts: 1:1, 2:1, 1:1.5, 1/3
@@ -215,10 +297,17 @@ const DISALLOWED_PATTERNS: RegExp[] = [
   // Surface roughness callouts: Ra1.6, Rz6.3, Rt10 (must NOT be misparsed as Radius R!)
   /^\s*R[aztpmq]\s*\d/i,
   // Engineering standards / electrical / material test units
-  /(?:GB\/T|ISO\s*\d|UL\s*94|ROHS|SVHC|REACH|CP65|CPK|VDC|V\s*DC|MPA|KJ\/M|MΩ|Ω|MA\b|%RH|℃|°C|\d+\s*H\b|\d+\s*S\b)/i,
-  // Numbered note / technical requirement prose lines: "1. 中文...", "(1) FOR THE PURPOSES..."
-  /^\s*(?:\(\s*\d{1,2}\s*\)|\d{1,2}\s*[.、)])\s*[A-Za-z\u4e00-\u9fa5]{2,}/,
+  /(?:GB\/T|ISO\s*\d|UL\s*94|ROHS|SVHC|REACH|CP65|CPK|VDC|V\s*DC|MPA|KJ\/M|MΩ|Ω|MA\b|RFU\b|%RH|℃|°C|\d+\s*H\b|\d+\s*S\b)/i,
+  // Numbered note / technical requirement prose lines: "1. 中文...", "(1) FOR THE PURPOSES...", "▼1、材质..."
+  /^\s*(?:[▽▼]\s*)?(?:\(\s*\d{1,2}\s*\)|（\s*\d{1,2}\s*）|\d{1,2}\s*[.、)])\s*[A-Za-z\u4e00-\u9fa5]{2,}/,
 ];
+
+/**
+ * Chinese standalone engineering dimension callout prefixes commonly used on CAD views
+ * (e.g. "减薄至1.50", "壁厚2.5", "料厚2.5", "孔深5.0", "槽宽3.0", "段差1.0", "圆角R2", "倒角C0.5").
+ */
+const CHINESE_DIM_PREFIX_RE =
+  /^(?:局部)?(?:减薄[至到]?|打薄[至到]?|压薄[至到]?|冲薄[至到]?|拉薄[至到]?|压扁[至到]?|压平[至到]?|壁厚|料厚|板厚|总厚|残厚|余厚|厚度?|孔深|槽深|压深|沉深|沉孔深|埋深|压印深|拉深|深度?|槽宽|带宽|筋宽|筋厚|总宽|宽度?|总长|长度?|总高|凸包高|高度?|中心距|间距|节距|边距|间隙|段差|台阶|落差|孔径|内径|外径|倒圆|圆角|圆弧|折弯半径|倒角|约)\s*[:：]?\s*(?=(?:\d|S?Ø|SR|R\s*\d|C\s*\d|M\s*\d))/i;
 
 /**
  * Standard engineering dimension suffixes that still represent normal linear / Ø / R dimensions
@@ -328,14 +417,22 @@ export function parseDimensionText(
     return null;
   }
 
-  // 1. Strip key-characteristic prefixes: [number] (e.g. [1], [3]), ▽, ▼
+  // 1. Strip key-characteristic prefixes: [N] / 【N】 / ［N］ / 〔N〕 / 〖N〗 (e.g. [3], 【3】), ▽, ▼
   let cursor = 0;
   const prefixes: string[] = [];
   while (cursor < normalized.length) {
     const slice = normalized.slice(cursor);
-    const bracketMatch = slice.match(/^(\s*\[\s*\d+\s*\]\s*)/);
+    const bracketMatch = slice.match(/^(\s*([\[【〔〖])\s*(\d{1,3})\s*([\]】〕〗])\s*)/);
     if (bracketMatch) {
-      prefixes.push(bracketMatch[1].trim());
+      const openCh = bracketMatch[2];
+      const numStr = bracketMatch[3];
+      const closeCh = bracketMatch[4];
+      // Preserve lenticular 【N】 when either bracket is lenticular/CJK, otherwise keep standard [N]
+      const canonicalTag =
+        openCh === '【' || closeCh === '】' || openCh === '〔' || closeCh === '〕' || openCh === '〖' || closeCh === '〗'
+          ? `【${numStr}】`
+          : `[${numStr}]`;
+      prefixes.push(canonicalTag);
       cursor += bracketMatch[1].length;
       continue;
     }
@@ -413,12 +510,13 @@ export function parseDimensionText(
   // Reject surface roughness (e.g. Ra1.6, Rz6.3) even inside parentheses
   if (/^R[aztpmq]\s*\d/i.test(work)) return null;
 
-  // 3. Strip optional reference tag + quantity multiplier
-  // Examples: "a 2*4-6.65", "a Ø3", "2*38-Ø3", "2*34-5.65", "16*Ø26", "4-Ø10", "4xØ10", "4-R3", "2X R5"
+  // 3. Strip optional reference tag, quantity multiplier & Chinese engineering callout prefix
+  // Examples: "a 2*4-6.65", "a Ø3", "2*38-Ø3", "2*34-5.65", "16*Ø26", "4-Ø10", "4xØ10", "4-R3", "2X R5", "减薄至1.50"
   work = work.replace(/^[a-z]\s+(?=(?:\d+\s*[*xX-]|S?Ø|SR|直径|半径|R\s*\d))/i, '');
   work = work.replace(/^\d+\s*[*xX]\s*\d+\s*-\s*/, '');
   work = work.replace(/^\d+\s*[*xX]\s*/, '');
   work = work.replace(/^\d+\s*-\s*(?=(?:S?Ø|SR\s*\d|R\s*\d|M\d|C\d|直径|半径))/i, '');
+  work = work.replace(CHINESE_DIM_PREFIX_RE, '');
 
   // Extract & classify normal dimension feature prefix (Ø: 直径, R: 半径, SØ: 球径, SR: 球半径)
   let featureSymbol: DimensionFeatureSymbol | undefined;
@@ -435,7 +533,7 @@ export function parseDimensionText(
     featureSymbol = 'R';
     work = work.replace(/^(?:R|半径|RAD\.?)\s*/i, '');
   } else {
-    work = work.replace(/^(?:M|C(?=\d)|深度?|厚度?|⌴|⌵)\s*/i, '');
+    work = work.replace(/^(?:M|C(?=\d)|⌴|⌵)\s*/i, '');
   }
 
   // Strip trailing engineering dimension suffixes (e.g. "13.25 T.S.", "13.25±0.1 T.S.", "10 TYP.", "25 REF.")
@@ -501,6 +599,11 @@ export function parseDimensionText(
   // Supports common engineering suffixes like "13.25 T.S.", "13.25 t.s", "10 TYP.", "25 REF.", "Ø8 THRU"
   const plainMatch = workNoSuffix.match(/^(\d+(?:\.\d+)?)\s*(?:mm|°)?$/i);
   if (plainMatch) {
+    // Reject bare zero-padded table/revision serial codes like "00", "01", "02", "03", "04"
+    // (real engineering dimensions never lead with zero without a decimal point like "0.2").
+    if (!featureSymbol && !prefixTag && /^0\d+$/.test(plainMatch[1])) {
+      return null;
+    }
     const nominal = roundMetric(Number(plainMatch[1]));
     if (!Number.isFinite(nominal) || nominal <= 0 || nominal > 100000) return null;
     const lookedUp = lookupTolerance(nominal, standard);
@@ -624,6 +727,8 @@ export interface FormattedDimensionParts {
   tolText: string;
   fullText: string;
   shortKindLabel: string;
+  prefixTag?: string;
+  keyKind?: KeySymbolKind;
   gdtSymbol?: GdtSymbolChar;
   gdtSymbolName?: string;
   gdtDiameterZone?: boolean;
@@ -632,6 +737,7 @@ export interface FormattedDimensionParts {
 }
 
 export function formatDimensionParts(dim?: MarkerDimension): FormattedDimensionParts {
+  const keyKind = classifyKeySymbolPrefix(dim?.prefixTag) ?? undefined;
   if (!dim || dim.nominal === null) {
     const canonicalSym =
       dim?.sourceKind === 'gdt'
@@ -644,6 +750,8 @@ export function formatDimensionParts(dim?: MarkerDimension): FormattedDimensionP
       tolText: '',
       fullText: canonicalSym ? `${canonicalSym} 待填` : '',
       shortKindLabel: dim ? dimensionShortKindLabel(dim.sourceKind) : '未识别',
+      ...(dim?.prefixTag ? { prefixTag: dim.prefixTag } : {}),
+      ...(keyKind ? { keyKind } : {}),
       ...(canonicalSym ? { gdtSymbol: canonicalSym, gdtSymbolName: meta?.name } : {}),
     };
   }
@@ -687,6 +795,8 @@ export function formatDimensionParts(dim?: MarkerDimension): FormattedDimensionP
     tolText,
     fullText: tolText ? `${nominalText} ${tolText}` : nominalText,
     shortKindLabel: dimensionShortKindLabel(dim.sourceKind),
+    ...(dim.prefixTag ? { prefixTag: dim.prefixTag } : {}),
+    ...(keyKind ? { keyKind } : {}),
     ...(canonicalSym ? { gdtSymbol: canonicalSym, gdtSymbolName: meta?.name } : {}),
     ...(dim.gdtDiameterZone ? { gdtDiameterZone: true } : {}),
     ...(dim.gdtDatum ? { gdtDatum: dim.gdtDatum } : {}),

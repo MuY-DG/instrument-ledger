@@ -34,6 +34,8 @@ import {
   ScanSearch,
   Link2,
   Ban,
+  Target,
+  Filter,
 } from 'lucide-react';
 import pdfPackage from 'pdfjs-dist/package.json';
 import { isTauriEnvironment } from '@/lib/themeTransition';
@@ -43,6 +45,7 @@ import type {
   DimensionFeatureSymbol,
   DimensionSourceKind,
   DocumentView,
+  KeySymbolKind,
   Marker,
   MarkerDimension,
   MarkerStyle,
@@ -62,15 +65,19 @@ import {
   analyzePdfPageVector,
   bindMarkersToCandidatesExclusive,
   buildAutoBalloonMarkers,
+  filterKeyDimensionCandidates,
   findNearestDimensionCandidate,
   type PageVectorAnalysis,
 } from './core/vector-extract';
 import {
+  KEY_CHARACTERISTIC_SYMBOLS,
   SPECIAL_TOLERANCE_SYMBOLS,
   canonicalizeGdtSymbol,
+  classifyKeySymbolPrefix,
   formatDimensionSummary,
   formatNumberCompact,
   lookupTolerance,
+  matchesKeySymbolFilter,
   parseDimensionText,
   recalculateMarkerDimension,
   resolveActiveToleranceStandard,
@@ -126,6 +133,15 @@ import { LoadingScreen } from './components/LoadingScreen';
 import { Toast } from './components/Toast';
 import type { Notification } from './components/Toast';
 import './folio.css';
+
+type AutoRecognizeMode =
+  | 'auto-current'
+  | 'auto-all'
+  | 'bind-existing'
+  | 'ocr-full-current'
+  | 'key-current'
+  | 'key-all'
+  | 'key-ocr-current';
 
 interface Job {
   label: string;
@@ -287,6 +303,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
   const [hoveredMarkerId, setHoveredMarkerId] = useState<string | null>(null);
   const [snapPreview, setSnapPreview] = useState<SnapHighlightPreview | null>(null);
   const [recognizeMenuOpen, setRecognizeMenuOpen] = useState(false);
+  const [keyMenuOpen, setKeyMenuOpen] = useState(false);
   const [recognizing, setRecognizing] = useState(false);
   const [revealState, setRevealState] = useState<RevealState | null>(null);
   const revealTimerRef = useRef<number | null>(null);
@@ -298,10 +315,11 @@ export const FolioWorkbench = memo(function FolioWorkbench({
   } | null>(null);
   const pendingOcrActionRef = useRef<
     | { kind: 'region'; markerId?: string }
-    | { kind: 'auto'; mode: 'auto-current' | 'auto-all' | 'bind-existing' | 'ocr-full-current' }
+    | { kind: 'auto'; mode: AutoRecognizeMode }
     | null
   >(null);
   const recognizeMenuRef = useRef<HTMLDivElement>(null);
+  const keyMenuRef = useRef<HTMLDivElement>(null);
   const vectorCacheRef = useRef<Map<string, PageVectorAnalysis>>(new Map());
   const vectorInFlightRef = useRef<Map<string, Promise<PageVectorAnalysis>>>(new Map());
   const [recentPickerOpen, setRecentPickerOpen] = useState(false);
@@ -315,6 +333,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
     [editTolMinus, setEditTolMinus] = useState(''),
     [editSourceKind, setEditSourceKind] = useState<DimensionSourceKind>('manual'),
     [editRawText, setEditRawText] = useState(''),
+    [editPrefixTag, setEditPrefixTag] = useState(''),
     [editGdtSymbol, setEditGdtSymbol] = useState<GdtSymbolChar>('⏥'),
     [editGdtDiameterZone, setEditGdtDiameterZone] = useState(false),
     [editGdtDatum, setEditGdtDatum] = useState(''),
@@ -1102,16 +1121,23 @@ export const FolioWorkbench = memo(function FolioWorkbench({
     void ensurePageVectorAnalysis(session, currentPage).catch(() => {});
   }, [session, currentPage, ensurePageVectorAnalysis]);
 
-  // Close recognize popover on outside click / Escape
+  // Close recognize / key-dimension popovers on outside click / Escape
   useEffect(() => {
-    if (!recognizeMenuOpen) return;
+    if (!recognizeMenuOpen && !keyMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (!recognizeMenuRef.current?.contains(e.target as Node)) setRecognizeMenuOpen(false);
+      const target = e.target as Node;
+      if (recognizeMenuOpen && !recognizeMenuRef.current?.contains(target)) {
+        setRecognizeMenuOpen(false);
+      }
+      if (keyMenuOpen && !keyMenuRef.current?.contains(target)) {
+        setKeyMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         setRecognizeMenuOpen(false);
+        setKeyMenuOpen(false);
       }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -1120,7 +1146,46 @@ export const FolioWorkbench = memo(function FolioWorkbench({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [recognizeMenuOpen]);
+  }, [recognizeMenuOpen, keyMenuOpen]);
+
+  const toggleKeySymbolFilter = useCallback(
+    (kind: KeySymbolKind) => {
+      const next = {
+        ...preferences.keySymbolFilter,
+        [kind]: !preferences.keySymbolFilter[kind],
+      };
+      if (!next.bracket && !next.sc && !next.cc) {
+        notify('请至少保留一种重点尺寸符号（【3】、▽、▼）', true);
+        return;
+      }
+      setPreferences((p) => ({ ...p, keySymbolFilter: next }));
+    },
+    [notify, preferences.keySymbolFilter, setPreferences],
+  );
+
+  const filterExistingMarkersToKey = useCallback(() => {
+    setKeyMenuOpen(false);
+    const currentItems = history.current.current.items;
+    if (!currentItems.length) return;
+    const kept = currentItems.filter((m) =>
+      matchesKeySymbolFilter(m.dimension, preferences.keySymbolFilter),
+    );
+    if (!kept.length) {
+      notify('当前已有标注中未找到匹配的重点尺寸（【3】/▽/▼）', true);
+      return;
+    }
+    if (kept.length === currentItems.length) {
+      notify(`当前全部 ${kept.length} 处标注均已是重点尺寸`);
+      return;
+    }
+    const res = renumberMarkersSequential(kept, 1);
+    commit(() => res.items);
+    setNextNumber(res.nextNumber);
+    setSelected(new Set());
+    notify(
+      `已筛选保留 ${res.items.length} 处重点尺寸（移除 ${currentItems.length - res.items.length} 处普通尺寸并重排序号，可撤销恢复）`,
+    );
+  }, [commit, history.current, notify, preferences.keySymbolFilter]);
 
   // Clear snap preview when leaving marker mode
   useEffect(() => {
@@ -1345,7 +1410,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
     async (
       pendingAction:
         | { kind: 'region'; markerId?: string }
-        | { kind: 'auto'; mode: 'auto-current' | 'auto-all' | 'bind-existing' | 'ocr-full-current' },
+        | { kind: 'auto'; mode: AutoRecognizeMode },
       reason: string,
     ): Promise<OcrModelInfo | null> => {
       const models = await listOcrModels();
@@ -1640,17 +1705,24 @@ export const FolioWorkbench = memo(function FolioWorkbench({
   );
 
   const runAutoRecognize = useCallback(
-    async (mode: 'auto-current' | 'auto-all' | 'bind-existing' | 'ocr-full-current') => {
+    async (mode: AutoRecognizeMode) => {
       const current = sessionRef.current;
       if (!current || recognizing || busy || exportController.current) return;
       setRecognizeMenuOpen(false);
+      setKeyMenuOpen(false);
+
+      const isKeyMode =
+        mode === 'key-current' || mode === 'key-all' || mode === 'key-ocr-current';
+      const forceFullOcr = mode === 'ocr-full-current' || mode === 'key-ocr-current';
 
       let cachedReadyOcrModel: OcrModelInfo | null = null;
-      if (mode === 'ocr-full-current') {
+      if (forceFullOcr) {
         try {
           cachedReadyOcrModel = await ensureReadyOcrModel(
             { kind: 'auto', mode },
-            '强制整页 OCR 识别需要先下载本地离线 RapidOCR 模型（仅首次下载）。',
+            isKeyMode
+              ? '强制整页 RapidOCR 重点尺寸识别需要先下载本地离线 RapidOCR 模型（仅首次下载）。'
+              : '强制整页 OCR 识别需要先下载本地离线 RapidOCR 模型（仅首次下载）。',
           );
           if (!cachedReadyOcrModel) return;
         } catch (e) {
@@ -1746,14 +1818,13 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         }
 
         const targetPages =
-          mode === 'auto-all'
+          mode === 'auto-all' || mode === 'key-all'
             ? current.pages.map((p) => p.number)
             : [currentPage];
-        const forceFullOcr = mode === 'ocr-full-current';
 
         const existingItems = history.current.current.items;
         const keptOtherPages =
-          mode === 'auto-all'
+          mode === 'auto-all' || mode === 'key-all'
             ? []
             : existingItems.filter((m) => m.page !== currentPage);
 
@@ -1764,6 +1835,9 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         let gdtCount = 0;
         let diamCount = 0;
         let radiusCount = 0;
+        let keyBracketCount = 0;
+        let keyScCount = 0;
+        let keyCcCount = 0;
 
         const autoStyle = scaleLinkedStyle(
           defaults,
@@ -1794,8 +1868,11 @@ export const FolioWorkbench = memo(function FolioWorkbench({
             ocrPagesUsed++;
           }
           const pageInfo = current.pages[pageNum - 1];
+          const targetCandidates = isKeyMode
+            ? filterKeyDimensionCandidates(analysis.autoCandidates, preferences.keySymbolFilter)
+            : analysis.autoCandidates;
           const placed = buildAutoBalloonMarkers(
-            analysis.autoCandidates,
+            targetCandidates,
             pageInfo.width,
             pageInfo.height,
             autoStyle,
@@ -1815,12 +1892,30 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           radiusCount += placed.filter(
             (m) => m.dimension?.featureSymbol === 'R' || m.dimension?.featureSymbol === 'SR',
           ).length;
+          for (const m of placed) {
+            const kKind = classifyKeySymbolPrefix(m.dimension?.prefixTag);
+            if (kKind === 'bracket') keyBracketCount++;
+            else if (kKind === 'sc') keyScCount++;
+            else if (kKind === 'cc') keyCcCount++;
+          }
           created.push(...placed);
           runningNumber += placed.length;
         }
 
         if (!created.length) {
-          notify('未在目标页面识别到有效工程尺寸，可使用「框选区域 OCR」手动补标', true);
+          if (isKeyMode) {
+            const enabledSyms = KEY_CHARACTERISTIC_SYMBOLS.filter(
+              (s) => preferences.keySymbolFilter[s.kind],
+            )
+              .map((s) => s.glyph)
+              .join('、');
+            notify(
+              `未在目标页面识别到带「${enabledSyms || '【3】、▽、▼'}」符号的重点尺寸，可检查符号开关或尝试强制 RapidOCR 识别`,
+              true,
+            );
+          } else {
+            notify('未在目标页面识别到有效工程尺寸，可使用「框选区域 OCR」手动补标', true);
+          }
           return;
         }
 
@@ -1845,11 +1940,22 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         setSidebarTab('markers');
 
         const breakdown: string[] = [];
-        if (gdtCount) breakdown.push(`${gdtCount} 处特殊符号`);
-        if (diamCount) breakdown.push(`${diamCount} 处 Ø 直径`);
-        if (radiusCount) breakdown.push(`${radiusCount} 处 R 半径`);
+        if (isKeyMode) {
+          if (keyBracketCount) breakdown.push(`${keyBracketCount} 处 【N】/[N]`);
+          if (keyScCount) breakdown.push(`${keyScCount} 处 ▽ SC`);
+          if (keyCcCount) breakdown.push(`${keyCcCount} 处 ▼ CC`);
+          if (gdtCount) breakdown.push(`${gdtCount} 处特殊符号`);
+        } else {
+          const totalKeys = keyBracketCount + keyScCount + keyCcCount;
+          if (totalKeys) breakdown.push(`${totalKeys} 处重点尺寸`);
+          if (gdtCount) breakdown.push(`${gdtCount} 处特殊符号`);
+          if (diamCount) breakdown.push(`${diamCount} 处 Ø 直径`);
+          if (radiusCount) breakdown.push(`${radiusCount} 处 R 半径`);
+        }
         const summaryMsg =
-          `自动识别完成：共标注 ${created.length} 处尺寸` +
+          (isKeyMode
+            ? `重点尺寸识别完成：共标注 ${created.length} 处重点尺寸`
+            : `自动识别完成：共标注 ${created.length} 处尺寸`) +
           (breakdown.length ? `（含 ${breakdown.join('、')}）` : '') +
           (ocrPagesUsed ? ` · 已自动启用本地 RapidOCR 处理 ${ocrPagesUsed} 页扫描/转曲图纸` : '');
 
@@ -1884,6 +1990,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
       notify,
       preferences.autoBalloonSize,
       preferences.gdtBlankMode,
+      preferences.keySymbolFilter,
       preferences.revealAnimationEnabled,
       preferences.revealAnimationSpeed,
       preferences.revealFollowCamera,
@@ -1990,6 +2097,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         setEditTolMinus(formatNumberCompact(resolved?.tolMinus));
         setEditSourceKind(resolved?.sourceKind ?? 'manual');
         setEditRawText(resolved?.rawText ?? '');
+        setEditPrefixTag(resolved?.prefixTag ?? '');
         setEditGdtSymbol(
           canonicalizeGdtSymbol(resolved?.gdtSymbol, { allowLooseAliases: true }) ?? '⏥',
         );
@@ -2040,8 +2148,9 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           .toUpperCase()
           .replace(/[\s,;/]+/g, '|')
           .replace(/^\|+|\|+$/g, '');
+        const cleanedPrefix = editPrefixTag.trim();
         const nextDim: MarkerDimension = {
-          ...(a.dimension?.prefixTag ? { prefixTag: a.dimension.prefixTag } : {}),
+          ...(cleanedPrefix ? { prefixTag: cleanedPrefix } : {}),
           ...(a.dimension?.bbox ? { bbox: a.dimension.bbox } : {}),
           rawText: editRawText.trim() || a.dimension?.rawText || nomStr,
           nominal: nom,
@@ -2705,7 +2814,10 @@ export const FolioWorkbench = memo(function FolioWorkbench({
               aria-expanded={recognizeMenuOpen}
               disabled={!session || busy || recognizing}
               title="本地矢量解析与 RapidOCR (PP-OCRv4) 识别"
-              onClick={() => setRecognizeMenuOpen((v) => !v)}
+              onClick={() => {
+                setKeyMenuOpen(false);
+                setRecognizeMenuOpen((v) => !v);
+              }}
             >
               <Sparkles size={15} />
               <span>{recognizing ? '识别中…' : '自动识别'}</span>
@@ -2777,7 +2889,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                   onClick={() => void runAutoRecognize('auto-current')}
                 >
                   <strong>全自动打序号并识别（当前页）</strong>
-                  <small>矢量优先，扫描或文字转曲的第 {currentPage} 页自动切换本地 RapidOCR</small>
+                  <small>超精准解析矢量字体与矢量 ± 符号，扫描/转曲页自动切换 RapidOCR</small>
                 </button>
                 <button
                   type="button"
@@ -2826,6 +2938,99 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                   </strong>
                   <small>查看可用离线模型、按需下载或清理本机模型缓存</small>
                 </button>
+              </div>
+            )}
+          </div>
+          <div className="recognize-menu" ref={keyMenuRef}>
+            <button
+              type="button"
+              className={`toolbar-action-btn key-recognize-btn ${keyMenuOpen ? 'active' : ''} ${recognizing ? 'is-busy' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={keyMenuOpen}
+              disabled={!session || busy || recognizing}
+              title="重点尺寸识别版：仅识别带【3】/[N]、▽ (SC)、▼ (CC) 重点符号的尺寸"
+              onClick={() => {
+                setRecognizeMenuOpen(false);
+                setKeyMenuOpen((v) => !v);
+              }}
+            >
+              <Target size={15} />
+              <span>重点尺寸版</span>
+              <ChevronDown size={11} />
+            </button>
+            {keyMenuOpen && (
+              <div className="recognize-popover key-recognize-popover" role="menu" aria-label="重点尺寸识别版">
+                <div className="key-popover-header">
+                  <strong>重点尺寸识别版</strong>
+                  <small>自动筛选带重点特性符号的尺寸（支持文本、矢量及 OCR）</small>
+                </div>
+                <div className="key-symbol-filter-bar" role="group" aria-label="重点尺寸符号开关">
+                  {KEY_CHARACTERISTIC_SYMBOLS.map((sym) => {
+                    const checked = preferences.keySymbolFilter[sym.kind];
+                    return (
+                      <button
+                        key={sym.kind}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={checked}
+                        className={`key-symbol-chip kind-${sym.kind} ${checked ? 'active' : ''}`}
+                        title={sym.description}
+                        onClick={() => toggleKeySymbolFilter(sym.kind)}
+                      >
+                        <span className="key-symbol-chip-glyph">{sym.glyph}</span>
+                        <span>{sym.kind === 'bracket' ? '编号' : sym.kind === 'sc' ? 'SC' : 'CC'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="recognize-popover-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="key-primary-menuitem"
+                  onClick={() => void runAutoRecognize('key-current')}
+                >
+                  <strong>识别当前页重点尺寸（第 {currentPage} 页）</strong>
+                  <small>仅对带已选重点符号（【3】/▽/▼）的尺寸自动编号并打标</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void runAutoRecognize('key-all')}
+                >
+                  <strong>识别全部 {session?.pages.length ?? 0} 页重点尺寸</strong>
+                  <small>跨所有页面提取重点尺寸，自动过滤标题栏、变更记录与技术要求</small>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void runAutoRecognize('key-ocr-current')}
+                >
+                  <strong>强制 RapidOCR 识别重点尺寸（当前页）</strong>
+                  <small>针对扫描图或文字转曲图纸，结合图形特征精准校验 ▽ / ▼ 与【N】</small>
+                </button>
+                {markers.length > 0 && (
+                  <>
+                    <div className="recognize-popover-divider" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={filterExistingMarkersToKey}
+                    >
+                      <strong className="key-filter-menuitem-title">
+                        <Filter size={12} />
+                        从当前标注中仅保留重点尺寸（
+                        {
+                          markers.filter((m) =>
+                            matchesKeySymbolFilter(m.dimension, preferences.keySymbolFilter),
+                          ).length
+                        }{' '}
+                        / {markers.length}）
+                      </strong>
+                      <small>移除普通尺寸并顺延重排 1..N，支持 Ctrl/⌘ Z 一键撤销恢复</small>
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -3569,6 +3774,51 @@ export const FolioWorkbench = memo(function FolioWorkbench({
               </div>
             </div>
           )}
+          <div className="edit-feature-prefix-row edit-key-prefix-row">
+            <span className="dialog-label">重点尺寸符号</span>
+            <div className="edit-key-prefix-controls">
+              <div className="edit-feature-prefix-group" role="radiogroup" aria-label="重点尺寸标记符号">
+                {(
+                  [
+                    ['', '普通'],
+                    ['【3】', '【3】'],
+                    ['▽', '▽ SC'],
+                    ['▼', '▼ CC'],
+                  ] as const
+                ).map(([tag, label]) => {
+                  const isActive =
+                    tag === ''
+                      ? !editPrefixTag.trim()
+                      : tag === '【3】'
+                        ? classifyKeySymbolPrefix(editPrefixTag) === 'bracket'
+                        : editPrefixTag.trim() === tag;
+                  return (
+                    <button
+                      key={tag || 'normal'}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      className={isActive ? 'active' : ''}
+                      onClick={() => setEditPrefixTag(tag)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="text"
+                className="edit-key-prefix-input"
+                aria-label="自定义重点尺寸符号"
+                placeholder="如 【3】/[1]"
+                value={editPrefixTag}
+                onChange={(e) => setEditPrefixTag(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') confirmNumber();
+                }}
+              />
+            </div>
+          </div>
           <div className="edit-marker-grid edit-marker-grid-3">
             <div className="edit-marker-field">
               <label className="dialog-label" htmlFor="edit-nominal">
@@ -3669,6 +3919,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                 setEditTolPlus('');
                 setEditTolMinus('');
                 setEditRawText('');
+                setEditPrefixTag('');
                 setEditGdtDatum('');
                 setEditGdtDiameterZone(false);
                 setEditFeatureSymbol('');
@@ -4104,6 +4355,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                     activeStandardId={activeStandard.id}
                     autoRenumberOnDelete={preferences.autoRenumberOnDelete}
                     gdtBlankMode={preferences.gdtBlankMode}
+                    keySymbolFilter={preferences.keySymbolFilter}
                     onChangeStandards={(nextStandards, nextActiveId) => {
                       const targetId = nextActiveId ?? activeStandard.id;
                       const switched = nextActiveId !== undefined && nextActiveId !== activeStandard.id;
@@ -4115,6 +4367,9 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                     }
                     onGdtBlankModeChange={(gdtBlankMode) =>
                       setPreferences((p) => ({ ...p, gdtBlankMode }))
+                    }
+                    onKeySymbolFilterChange={(keySymbolFilter) =>
+                      setPreferences((p) => ({ ...p, keySymbolFilter }))
                     }
                   />
                 )}

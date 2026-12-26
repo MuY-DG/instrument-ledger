@@ -2,6 +2,7 @@ import type * as OrtNamespace from 'onnxruntime-web';
 import type { Rect } from '../types';
 import type { OcrTextBox } from './ocr-provider';
 import {
+  detectLeadingKeyTriangleInRgba,
   detectRasterGdtFrames,
   hasLeadingDiameterGlyphInRgba,
 } from './gdt-raster';
@@ -438,13 +439,30 @@ function boxCenterInsideRect(box: Rect, container: Rect, pad = 2): boolean {
 }
 
 /**
- * Rescues leading 'Ø' (diameter) symbols that PP-OCRv4 misreads as '0', 'O', 'Q', or '8'
- * (since 'Ø' is absent from ppocr_keys_v1.txt) by visually verifying the first glyph crop.
+ * Rescues leading 'Ø' (diameter) and '▽'/'▼' (key-characteristic triangle) symbols that PP-OCRv4
+ * misreads or drops (both 'Ø' and '▽' are absent from ppocr_keys_v1.txt) by visually verifying
+ * the leading glyph inside the upright RGBA crop.
  */
-function repairLeadingDiameterOcrText(text: string, uprightCrop: RgbaImage): string {
-  const t = text.trim();
+function repairLeadingSymbolsOcrText(text: string, uprightCrop: RgbaImage): string {
+  let t = text.trim();
   if (!t) return t;
-  // Impossible leading zero on a dimension (e.g. "026", "08.5", "00.2", "00.05") or O/Q before digits
+
+  // 1. Verify leading ▽ / ▼ key-characteristic triangle (PP-OCRv4 misreads ▽ as V/v/Y/▼ or drops it!)
+  const leadingTriMisread = t.match(/^[VvYy∇▽▼]\s*(?=(?:\d|S?Ø|SR|R\s*\d|[\[【]|减|厚|深|壁|槽|倒))/);
+  const startsWithDimBody = /^(?:\d|S?Ø|SR|R\s*\d|[\[【])/.test(t);
+  if (leadingTriMisread || startsWithDimBody) {
+    const detectedTri = detectLeadingKeyTriangleInRgba(uprightCrop);
+    if (detectedTri) {
+      if (leadingTriMisread) {
+        t = `${detectedTri}${t.slice(1).trimStart()}`;
+      } else {
+        t = `${detectedTri}${t}`;
+      }
+      return t;
+    }
+  }
+
+  // 2. Impossible leading zero on a dimension (e.g. "026", "08.5", "00.2", "00.05") or O/Q before digits -> Ø
   if (/^(?:0\d|O\d|Q\d|80\.)/.test(t) && hasLeadingDiameterGlyphInRgba(uprightCrop)) {
     return `Ø${t.slice(1)}`;
   }
@@ -479,7 +497,7 @@ async function recognizeRasterGdtFrameBoxes(
     const comp1Res = await recognizeLineRgba(sessions, padWhiteRgba(comp1Crop, 10, 8));
     if (!comp1Res.text || comp1Res.confidence < 0.35) continue;
 
-    const valText = repairLeadingDiameterOcrText(comp1Res.text, comp1Crop)
+    const valText = repairLeadingSymbolsOcrText(comp1Res.text, comp1Crop)
       .replace(/[∅⌀ΦφϕФфøθ]/g, 'Ø')
       .trim();
     if (!/^(?:S?Ø)?\s*\d+(?:\.\d+)?/.test(valText)) continue;
@@ -553,14 +571,14 @@ export async function recognizeImageBoxes(
         }
       }
       if (best.text && best.confidence >= minConf) {
-        const repaired = repairLeadingDiameterOcrText(best.text, best.upright);
+        const repaired = repairLeadingSymbolsOcrText(best.text, best.upright);
         results.push({ text: repaired, bbox: box, confidence: best.confidence, angleDeg: best.angleDeg });
       }
     } else {
       const padded = padWhiteRgba(rawCrop, 8, 6);
       const res = await recognizeLineRgba(sessions, padded);
       if (res.text && res.confidence >= minConf) {
-        const repaired = repairLeadingDiameterOcrText(res.text, rawCrop);
+        const repaired = repairLeadingSymbolsOcrText(res.text, rawCrop);
         results.push({ text: repaired, bbox: box, confidence: res.confidence, angleDeg: 0 });
       }
     }
@@ -632,8 +650,8 @@ export async function recognizeRegionCrop(
           best = { ...resCcw, angleDeg: 90, upright: rotCcw };
         }
       }
-      const repaired = repairLeadingDiameterOcrText(best.text, best.upright);
-      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(repaired);
+      const repaired = repairLeadingSymbolsOcrText(best.text, best.upright);
+      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯▽▼]/.test(repaired);
       const threshold = hasDigitOrGdt ? 0.42 : 0.68;
       if (repaired && best.confidence >= threshold) {
         detResults.push({ text: repaired, bbox: box, confidence: best.confidence, angleDeg: best.angleDeg });
@@ -641,8 +659,8 @@ export async function recognizeRegionCrop(
     } else {
       const paddedCrop = padWhiteRgba(rawCrop, 10, 8);
       const res = await recognizeLineRgba(sessions, paddedCrop);
-      const repaired = repairLeadingDiameterOcrText(res.text, rawCrop);
-      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(repaired);
+      const repaired = repairLeadingSymbolsOcrText(res.text, rawCrop);
+      const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯▽▼]/.test(repaired);
       const threshold = hasDigitOrGdt ? 0.42 : 0.68;
       if (repaired && res.confidence >= threshold) {
         detResults.push({ text: repaired, bbox: box, confidence: res.confidence, angleDeg: 0 });
@@ -694,12 +712,12 @@ export async function recognizeRegionCrop(
 
   candidates.sort((a, b) => b.confidence - a.confidence);
   const best = candidates[0];
-  const repairedBest = best ? repairLeadingDiameterOcrText(best.text, best.upright) : '';
+  const repairedBest = best ? repairLeadingSymbolsOcrText(best.text, best.upright) : '';
   if (
     best &&
     repairedBest &&
     best.confidence >= 0.72 &&
-    /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯]/.test(repairedBest)
+    /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯▽▼]/.test(repairedBest)
   ) {
     return [
       {

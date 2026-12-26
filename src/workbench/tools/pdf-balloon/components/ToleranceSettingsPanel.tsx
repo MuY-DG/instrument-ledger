@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Plus, Trash2, Copy, Check, RotateCcw } from 'lucide-react';
-import type { ToleranceRange, ToleranceStandard } from '../types';
+import type { KeySymbolFilter, ToleranceRange, ToleranceStandard } from '../types';
 import {
   DEFAULT_STANDARD_ID,
   GDT_CATEGORIES,
+  KEY_CHARACTERISTIC_SYMBOLS,
   NORMAL_DIMENSION_SYMBOLS,
   SPECIAL_TOLERANCE_SYMBOLS,
   cloneToleranceStandard,
@@ -16,10 +17,12 @@ interface Props {
   activeStandardId: string;
   autoRenumberOnDelete: boolean;
   gdtBlankMode: boolean;
+  keySymbolFilter: KeySymbolFilter;
   onChangeStandards: (next: ToleranceStandard[], nextActiveId?: string) => void;
   onSelectActive: (id: string) => void;
   onAutoRenumberChange: (value: boolean) => void;
   onGdtBlankModeChange: (value: boolean) => void;
+  onKeySymbolFilterChange: (next: KeySymbolFilter) => void;
 }
 
 export function ToleranceSettingsPanel({
@@ -27,10 +30,12 @@ export function ToleranceSettingsPanel({
   activeStandardId,
   autoRenumberOnDelete,
   gdtBlankMode,
+  keySymbolFilter,
   onChangeStandards,
   onSelectActive,
   onAutoRenumberChange,
   onGdtBlankModeChange,
+  onKeySymbolFilterChange,
 }: Props) {
   const [editingId, setEditingId] = useState<string>(activeStandardId);
   const current =
@@ -142,6 +147,50 @@ export function ToleranceSettingsPanel({
       <section className="settings-group" aria-labelledby="settings-symbol-classification">
         <h4 id="settings-symbol-classification">符号归类与图纸精准识别</h4>
         <div className="settings-card symbol-catalog-card">
+          <div className="symbol-catalog-block">
+            <div className="symbol-catalog-title">
+              <span>
+                重点尺寸符号
+                <span className="symbol-class-pill is-key">重点尺寸识别版</span>
+              </span>
+              <small>工具栏点击「重点尺寸版」时仅识别并标注已启用的重点特性符号</small>
+            </div>
+            <div className="key-symbol-catalog-grid">
+              {KEY_CHARACTERISTIC_SYMBOLS.map((item) => {
+                const enabled = keySymbolFilter[item.kind];
+                return (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    className={`key-symbol-catalog-card kind-${item.kind} ${enabled ? 'active' : ''}`}
+                    onClick={() => {
+                      const next = { ...keySymbolFilter, [item.kind]: !enabled };
+                      if (!next.bracket && !next.sc && !next.cc) return;
+                      onKeySymbolFilterChange(next);
+                    }}
+                  >
+                    <span className={`key-symbol-catalog-glyph kind-${item.kind}`}>
+                      {item.glyph}
+                    </span>
+                    <div className="normal-symbol-copy">
+                      <strong>
+                        {item.label}
+                        <span className={`symbol-class-pill is-key-${item.kind}`}>
+                          {enabled ? '已启用' : '已停用'}
+                        </span>
+                      </strong>
+                      <small>{item.description}</small>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="symbol-catalog-divider" />
+
           <div className="symbol-catalog-block">
             <div className="symbol-catalog-title">
               <span>普通尺寸符号</span>
@@ -390,7 +439,7 @@ export function ToleranceSettingsPanel({
             </div>
 
             <div className="tolerance-table-footer">
-              <small>Ø（直径）与 R（半径）归类为普通尺寸，按自带公差或未注约定计算；14 项特殊符号上公差=0、下公差=本身；[数字] 与 ▽ 前缀自动忽略。</small>
+              <small>Ø（直径）与 R（半径）归类为普通尺寸，按自带公差或未注约定计算；14 项特殊符号上公差=0、下公差=本身；【3】/[N]、▽、▼ 归类为重点尺寸并在重点尺寸版中专项提取。</small>
               <button type="button" className="settings-text-button" onClick={addRangeRow}>
                 <Plus size={13} />
                 添加分段

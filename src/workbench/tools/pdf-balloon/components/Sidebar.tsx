@@ -68,6 +68,7 @@ export const Sidebar = memo(function Sidebar({
   recognizing: boolean;
 }) {
   const [top, setTop] = useState(0);
+  const [markerFilter, setMarkerFilter] = useState<'all' | 'key'>('all');
   const [mountedThumbSessionId, setMountedThumbSessionId] = useState<string | null>(
     open && session ? session.id : null,
   );
@@ -165,6 +166,7 @@ export const Sidebar = memo(function Sidebar({
         const tolMinusDisplay = formatNumberCompact(resolvedDim?.tolMinus);
         const rowTooltip = [
           `序号 #${a.number}`,
+          parts.prefixTag ? `重点尺寸 ${parts.prefixTag}` : null,
           resolvedDim ? dimensionDetailedLabel(resolvedDim) : '未识别',
           gdtMeta ? `${gdtMeta.category} · ${gdtMeta.featureType}` : null,
           parts.gdtDatum ? `基准 ${parts.gdtDatum}` : null,
@@ -197,6 +199,25 @@ export const Sidebar = memo(function Sidebar({
     () => resolvedRows.filter((row) => row.hasNominal).length,
     [resolvedRows],
   );
+
+  const keyDimCount = useMemo(
+    () => resolvedRows.filter((row) => Boolean(row.parts.keyKind)).length,
+    [resolvedRows],
+  );
+
+  const visibleRows = useMemo(
+    () =>
+      markerFilter === 'key' && keyDimCount > 0
+        ? resolvedRows.filter((row) => Boolean(row.parts.keyKind))
+        : resolvedRows,
+    [resolvedRows, markerFilter, keyDimCount],
+  );
+
+  useEffect(() => {
+    if (markerFilter === 'key' && keyDimCount === 0) {
+      setMarkerFilter('all');
+    }
+  }, [markerFilter, keyDimCount]);
 
   const start = Math.max(0, Math.floor(top / rowHeight) - 1),
     end = Math.min(session?.pages.length ?? 0, start + 9);
@@ -249,6 +270,27 @@ export const Sidebar = memo(function Sidebar({
             <span className="sidebar-rec-stat" title="已识别尺寸的序号数量">
               已识 <strong>{recognizedCount}</strong> / {markers.length}
             </span>
+            {keyDimCount > 0 && (
+              <div className="sidebar-key-filter" role="group" aria-label="标注列表筛选">
+                <button
+                  type="button"
+                  className={markerFilter === 'all' ? 'active' : ''}
+                  aria-pressed={markerFilter === 'all'}
+                  onClick={() => setMarkerFilter('all')}
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  className={markerFilter === 'key' ? 'active' : ''}
+                  aria-pressed={markerFilter === 'key'}
+                  title="仅查看带 【3】、▽、▼ 重点符号的标注"
+                  onClick={() => setMarkerFilter('key')}
+                >
+                  重点 {keyDimCount}
+                </button>
+              </div>
+            )}
             <div className="sidebar-quick-btns">
               <button
                 type="button"
@@ -363,7 +405,7 @@ export const Sidebar = memo(function Sidebar({
               </tr>
             </thead>
             <tbody>
-              {resolvedRows.map(
+              {visibleRows.map(
                 ({
                   marker: a,
                   sourceKind,
@@ -389,7 +431,7 @@ export const Sidebar = memo(function Sidebar({
                       tabIndex={0}
                       aria-selected={isSelected}
                       title={rowTooltip}
-                      className={`marker-table-row ${isSelected ? 'selected' : ''} ${isHovered ? 'is-hovered' : ''} ${isOcrTarget ? 'is-ocr-target' : ''} ${!hasNominal ? 'is-empty' : ''} ${isPop ? 'is-pop-enter' : ''}`}
+                      className={`marker-table-row ${isSelected ? 'selected' : ''} ${isHovered ? 'is-hovered' : ''} ${isOcrTarget ? 'is-ocr-target' : ''} ${parts.keyKind ? `is-key-row key-kind-${parts.keyKind}` : ''} ${!hasNominal ? 'is-empty' : ''} ${isPop ? 'is-pop-enter' : ''}`}
                       onMouseEnter={() => onHoverMarker(a.id)}
                       onMouseLeave={() => {
                         if (hoveredMarkerId === a.id) onHoverMarker(null);
@@ -415,6 +457,11 @@ export const Sidebar = memo(function Sidebar({
                       <td className={`col-nominal kind-${sourceKind}`}>
                         {parts.gdtSymbol ? (
                           <span className="marker-nominal-inline">
+                            {parts.prefixTag && parts.keyKind && (
+                              <span className={`marker-key-badge key-kind-${parts.keyKind}`}>
+                                {parts.prefixTag}
+                              </span>
+                            )}
                             <GdtSymbolIcon
                               symbol={parts.gdtSymbol}
                               size={12}
@@ -426,7 +473,14 @@ export const Sidebar = memo(function Sidebar({
                             )}
                           </span>
                         ) : nominalDisplay ? (
-                          nominalDisplay
+                          <span className="marker-nominal-inline">
+                            {parts.prefixTag && parts.keyKind && (
+                              <span className={`marker-key-badge key-kind-${parts.keyKind}`}>
+                                {parts.prefixTag}
+                              </span>
+                            )}
+                            <span>{nominalDisplay}</span>
+                          </span>
                         ) : (
                           <span className="marker-table-empty">—</span>
                         )}

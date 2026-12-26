@@ -3,7 +3,10 @@ import type { PDFPageProxy } from 'pdfjs-dist';
 import type { Rect } from '../types';
 import type { OcrTextBox } from './ocr-provider';
 import { extractVectorGdtFrames, type VectorGdtFrame } from './gdt-frames';
-import { isVectorGlyphDiameterSymbol } from './gdt-symbols';
+import {
+  classifyVectorGlyphKeyTriangle,
+  isVectorGlyphDiameterSymbol,
+} from './gdt-symbols';
 
 export type StrokeSegment = [number, number, number, number];
 
@@ -30,8 +33,8 @@ export interface VectorStrokeGlyph {
   h: number;
   hasCurve: boolean;
   segCount: number;
-  /** Geometrically identified symbol (e.g. 'Ø' diameter) bypassing PP-OCRv4's missing Ø dict entry */
-  knownSymbol?: 'Ø';
+  /** Geometrically identified symbol (e.g. 'Ø' diameter, '▽'/'▼' key characteristic) bypassing missing PP-OCRv4 dict entries */
+  knownSymbol?: 'Ø' | '▽' | '▼';
   /** Optional GD&T frame compartment tag so runs never cross compartment dividers */
   gdtCompartmentKey?: string;
 }
@@ -414,8 +417,18 @@ export async function extractVectorStrokeSummary(
       if (region && !rectsOverlap(minX, minY, maxX, maxY, region, 2)) continue;
       // Strip long single straight lines (extension/dimension/leader/border lines)
       if (segs.length === 1 && maxSegLen > 14.5) continue;
-      // Strip filled CAD dimension arrowheads (small 3-4 vertex solid triangles)
-      if (isFilled && !hasCurve && segs.length <= 4 && minDim < 4.5 && maxDim > 2.2) continue;
+      // Strip elongated filled CAD dimension arrowheads (small 3-4 vertex skinny triangles)
+      // while preserving equilateral filled '▼' CC key-characteristic triangles (minDim/maxDim >= 0.58)
+      if (
+        isFilled &&
+        !hasCurve &&
+        segs.length <= 4 &&
+        minDim < 4.5 &&
+        maxDim > 2.2 &&
+        minDim / Math.max(0.1, maxDim) < 0.58
+      ) {
+        continue;
+      }
       // Defer small closed bezier circles instead of blindly deleting them:
       // we KEEP circles crossed by a diagonal slash (that's a 'Ø' diameter glyph!) or inside a GD&T frame,
       // while still stripping unslashed mechanical bolt holes / dowel pins.
@@ -665,15 +678,24 @@ export function buildVectorStrokeGlyphs(strokes: CandidateVectorStroke[]): Vecto
   }
 
   const finalized = glyphs.filter((_, i) => active[i] === 1);
-  // Geometrically tag 'Ø' diameter glyphs so CRNN never corrupts Ø into '0'/'8'/'Q'
+  // Geometrically tag 'Ø' diameter and '▽'/'▼' key-triangle glyphs so CRNN never corrupts missing dict symbols
   for (const g of finalized) {
-    if (g.segCount >= 5 && g.w >= 1.8 && g.h >= 2.2 && Math.max(g.w, g.h) <= 16.5) {
+    if (g.w >= 1.8 && g.h >= 1.8 && Math.max(g.w, g.h) <= 16.5) {
       const allSegs = g.strokes.flatMap((s) => s.segs);
       if (
-        isVectorGlyphDiameterSymbol(allSegs, 0) ||
-        isVectorGlyphDiameterSymbol(allSegs, 270)
+        g.segCount >= 5 &&
+        g.h >= 2.2 &&
+        (isVectorGlyphDiameterSymbol(allSegs, 0) || isVectorGlyphDiameterSymbol(allSegs, 270))
       ) {
         g.knownSymbol = 'Ø';
+      } else if (g.segCount >= 3 && g.segCount <= 10) {
+        const isFilled = g.strokes.some((s) => s.isFilled);
+        const triSym =
+          classifyVectorGlyphKeyTriangle(allSegs, isFilled, 0) ??
+          classifyVectorGlyphKeyTriangle(allSegs, isFilled, 270);
+        if (triSym) {
+          g.knownSymbol = triSym;
+        }
       }
     }
   }

@@ -12,6 +12,7 @@ import {
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type {
   DocumentView,
+  KeySymbolKind,
   Marker,
   MarkerStyle,
   PdfSession,
@@ -24,6 +25,7 @@ import { clamp, nearestPage, pageLayout, visiblePages } from '../core/geometry';
 import type { PageSpacing } from '../core/geometry';
 import { markerBoxSize } from '../core/marker-size';
 import {
+  classifyKeySymbolPrefix,
   dimensionDetailedLabel,
   formatDimensionParts,
   recalculateMarkerDimension,
@@ -143,6 +145,8 @@ interface DimensionTagLayout {
   text: string;
   valueText: string;
   tolText: string;
+  prefixTag?: string;
+  keyKind?: KeySymbolKind;
   gdtSymbol?: GdtSymbolChar;
   gdtSymbolName?: string;
   gdtDatum?: string;
@@ -211,6 +215,12 @@ function computePageDimensionTags(
     const height = Math.max(6.5, circlePt * 0.88);
     const padXPt = Math.max(1.8, circlePt * 0.22);
     let estUnits = parts.gdtSymbol ? 1.35 : 0;
+    if (parts.prefixTag) {
+      estUnits += Array.from(parts.prefixTag).reduce(
+        (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 0.96 : 0.56),
+        0.55,
+      );
+    }
     for (const ch of bodyText) {
       if (ch === ' ') estUnits += 0.34;
       else if (ch === '.' || ch === '/' || ch === '|') estUnits += 0.36;
@@ -317,6 +327,8 @@ function computePageDimensionTags(
       text,
       valueText: parts.valueText,
       tolText: parts.tolText,
+      prefixTag: parts.prefixTag,
+      keyKind: parts.keyKind,
       gdtSymbol: parts.gdtSymbol,
       gdtSymbolName: parts.gdtSymbolName,
       gdtDatum: parts.gdtDatum,
@@ -1360,13 +1372,14 @@ export const Viewer = memo(
                       if (!bbox) return null;
                       const isActive = hoveredMarkerId === a.id || selected.has(a.id);
                       const isPop = poppingMarkerIds?.has(a.id) ?? false;
+                      const keyKind = classifyKeySymbolPrefix(a.dimension?.prefixTag);
                       if (!showCaptureBoxes && !isActive) return null;
                       return (
                         <div
                           key={`hl-${a.id}`}
                           data-highlight={a.id}
                           data-linked-marker={a.id}
-                          className={`dimension-highlight-box ${isActive ? 'is-active' : ''} ${a.dimension?.sourceKind === 'gdt' ? 'is-gdt' : ''} ${isPop ? 'is-pop-enter' : ''}`}
+                          className={`dimension-highlight-box ${isActive ? 'is-active' : ''} ${a.dimension?.sourceKind === 'gdt' ? 'is-gdt' : ''} ${keyKind ? `is-key-dim key-kind-${keyKind}` : ''} ${isPop ? 'is-pop-enter' : ''}`}
                           style={{
                             left: bbox.x * scale,
                             top: bbox.y * scale,
@@ -1514,7 +1527,7 @@ export const Viewer = memo(
                           {tagLayout && (
                             <div
                               data-linked-marker={a.id}
-                              className={`dimension-callout-tag ${isActive ? 'is-active' : ''} kind-${tagLayout.sourceKind} ${isPop ? 'is-pop-enter' : ''}`}
+                              className={`dimension-callout-tag ${isActive ? 'is-active' : ''} kind-${tagLayout.sourceKind} ${tagLayout.keyKind ? `is-key-dim key-kind-${tagLayout.keyKind}` : ''} ${isPop ? 'is-pop-enter' : ''}`}
                               style={{
                                 left: tagLayout.x * scale,
                                 top: tagLayout.y * scale,
@@ -1533,10 +1546,17 @@ export const Viewer = memo(
                               }}
                               title={
                                 a.dimension?.rawText
-                                  ? `序号 #${a.number} · ${tagLayout.detailedLabel} · 原文：${a.dimension.rawText}`
+                                  ? `序号 #${a.number} · ${tagLayout.prefixTag ? `重点 ${tagLayout.prefixTag} · ` : ''}${tagLayout.detailedLabel} · 原文：${a.dimension.rawText}`
                                   : `序号 #${a.number} · ${tagLayout.detailedLabel}`
                               }
                             >
+                              {tagLayout.prefixTag && tagLayout.keyKind && (
+                                <span
+                                  className={`dimension-callout-key-badge key-kind-${tagLayout.keyKind}`}
+                                >
+                                  {tagLayout.prefixTag}
+                                </span>
+                              )}
                               {tagLayout.gdtSymbol ? (
                                 <span className="dimension-callout-val dimension-callout-gdt-inner">
                                   <GdtSymbolIcon

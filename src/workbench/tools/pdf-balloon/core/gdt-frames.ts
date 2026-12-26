@@ -3,6 +3,7 @@ import type { PDFPageProxy } from 'pdfjs-dist';
 import type { Rect } from '../types';
 import {
   classifyGdtSymbolFromStrokes,
+  classifyVectorGlyphKeyTriangle,
   isVectorGlyphDiameterSymbol,
   type GdtSymbolChar,
   type SimpleSegment,
@@ -850,6 +851,468 @@ export function detectWrappingVectorDelimiters(
   }
 
   return null;
+}
+
+export interface VectorGapProbe {
+  /** Unit reading direction vector */
+  ux: number;
+  uy: number;
+  /** Unit ascender direction vector (pointing visually "up" from baseline) */
+  vx: number;
+  vy: number;
+  orientation: 0 | 90 | 180 | 270;
+  /** End of previous span projected onto u */
+  prevEndU: number;
+  /** Start of next span projected onto u */
+  nextStartU: number;
+  /** Baseline coordinate projected onto v */
+  baseV: number;
+  fontHeight: number;
+  /** Whether to also test for vector Ø inside the gap (e.g. "4-" + [Ø] + "10") */
+  allowDiameter?: boolean;
+  /** Whether to also test for vector × inside the gap (e.g. "4" + [×] + "Ø10") */
+  allowMultiply?: boolean;
+}
+
+interface LocalSeg {
+  u1: number;
+  v1: number;
+  u2: number;
+  v2: number;
+  len: number;
+  uMin: number;
+  uMax: number;
+  vMin: number;
+  vMax: number;
+  uMid: number;
+  vMid: number;
+}
+
+function toLocalSeg(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  ux: number,
+  uy: number,
+  vx: number,
+  vy: number,
+): LocalSeg {
+  const u1 = x1 * ux + y1 * uy;
+  const v1 = x1 * vx + y1 * vy;
+  const u2 = x2 * ux + y2 * uy;
+  const v2 = x2 * vx + y2 * vy;
+  const len = Math.hypot(u2 - u1, v2 - v1);
+  return {
+    u1,
+    v1,
+    u2,
+    v2,
+    len,
+    uMin: Math.min(u1, u2),
+    uMax: Math.max(u1, u2),
+    vMin: Math.min(v1, v2),
+    vMax: Math.max(v1, v2),
+    uMid: (u1 + u2) / 2,
+    vMid: (v1 + v2) / 2,
+  };
+}
+
+/**
+ * Extracts elementary u/v-aligned bar segments from primitives inside a local (u, v) ROI,
+ * handling both thin stroked lines (SolidWorks SimSun/FangSong `±`, `+`, `-`) and filled bar rects.
+ */
+function extractLocalBarSegments(
+  primitives: readonly FrameVectorPrimitive[],
+  uLo: number,
+  uHi: number,
+  vLo: number,
+  vHi: number,
+  ux: number,
+  uy: number,
+  vx: number,
+  vy: number,
+  fh: number,
+): { uBars: LocalSeg[]; vBars: LocalSeg[]; diagSegs: LocalSeg[]; matchedPrims: FrameVectorPrimitive[] } {
+  const uBars: LocalSeg[] = [];
+  const vBars: LocalSeg[] = [];
+  const diagSegs: LocalSeg[] = [];
+  const matchedPrims: FrameVectorPrimitive[] = [];
+  const maxPrimSpan = fh * 1.65;
+  const minBarLen = Math.max(1.0, fh * 0.14);
+  const maxBarLen = fh * 0.92;
+
+  for (const p of primitives) {
+    if (p.x2 - p.x > maxPrimSpan || p.y2 - p.y > maxPrimSpan) continue;
+    // Quick project of primitive bbox corners into (u, v)
+    const c0u = p.x * ux + p.y * uy;
+    const c1u = p.x2 * ux + p.y2 * uy;
+    const c2u = p.x * ux + p.y2 * uy;
+    const c3u = p.x2 * ux + p.y * uy;
+    const puMin = Math.min(c0u, c1u, c2u, c3u);
+    const puMax = Math.max(c0u, c1u, c2u, c3u);
+    if (puMax < uLo || puMin > uHi) continue;
+
+    const c0v = p.x * vx + p.y * vy;
+    const c1v = p.x2 * vx + p.y2 * vy;
+    const c2v = p.x * vx + p.y2 * vy;
+    const c3v = p.x2 * vx + p.y * vy;
+    const pvMin = Math.min(c0v, c1v, c2v, c3v);
+    const pvMax = Math.max(c0v, c1v, c2v, c3v);
+    if (pvMax < vLo || pvMin > vHi) continue;
+
+    matchedPrims.push(p);
+
+    // Handle thin filled rectangle bars as a single centerline segment
+    const puSpan = puMax - puMin;
+    const pvSpan = pvMax - pvMin;
+    if (p.isFilled && p.segs.length <= 5) {
+      if (pvSpan <= fh * 0.18 && puSpan >= minBarLen && puSpan <= maxBarLen) {
+        const vm = (pvMin + pvMax) / 2;
+        uBars.push({
+          u1: puMin, v1: vm, u2: puMax, v2: vm, len: puSpan,
+          uMin: puMin, uMax: puMax, vMin: vm, vMax: vm, uMid: (puMin + puMax) / 2, vMid: vm,
+        });
+        continue;
+      }
+      if (puSpan <= fh * 0.18 && pvSpan >= minBarLen && pvSpan <= maxBarLen) {
+        const um = (puMin + puMax) / 2;
+        vBars.push({
+          u1: um, v1: pvMin, u2: um, v2: pvMax, len: pvSpan,
+          uMin: um, uMax: um, vMin: pvMin, vMax: pvMax, uMid: um, vMid: (pvMin + pvMax) / 2,
+        });
+        continue;
+      }
+    }
+
+    for (const [x1, y1, x2, y2] of p.segs) {
+      const ls = toLocalSeg(x1, y1, x2, y2, ux, uy, vx, vy);
+      if (ls.len < minBarLen || ls.len > maxBarLen) continue;
+      if (ls.uMid < uLo || ls.uMid > uHi || ls.vMid < vLo || ls.vMid > vHi) continue;
+      const du = Math.abs(ls.u2 - ls.u1);
+      const dv = Math.abs(ls.v2 - ls.v1);
+      if (dv <= Math.max(0.45, ls.len * 0.16)) {
+        uBars.push(ls);
+      } else if (du <= Math.max(0.45, ls.len * 0.16)) {
+        vBars.push(ls);
+      } else {
+        diagSegs.push(ls);
+      }
+    }
+  }
+
+  return { uBars, vBars, diagSegs, matchedPrims };
+}
+
+/**
+ * Detects a CAD vector-drawn symbol sitting inside the inter-span gap between two collinear text spans.
+ * Handles SolidWorks / AutoCAD / Creo Chinese TrueType drawings (SimSun / FangSong / STFangsong)
+ * where `±`, `Ø`, or `×` is emitted as vector strokes instead of a Unicode text glyph, across all orientations!
+ */
+export function detectVectorGapSymbol(
+  probe: VectorGapProbe,
+  primitives: readonly FrameVectorPrimitive[],
+): '±' | 'Ø' | '*' | null {
+  if (!primitives.length) return null;
+  const fh = Math.max(4, probe.fontHeight);
+  const gap = probe.nextStartU - probe.prevEndU;
+  if (gap < fh * 0.14 || gap > fh * 1.85) return null;
+
+  const uLo = probe.prevEndU - fh * 0.22;
+  const uHi = probe.nextStartU + fh * 0.22;
+  const vLo = probe.baseV - fh * 0.3;
+  const vHi = probe.baseV + fh * 1.08;
+
+  const { uBars, vBars, diagSegs, matchedPrims } = extractLocalBarSegments(
+    primitives,
+    uLo,
+    uHi,
+    vLo,
+    vHi,
+    probe.ux,
+    probe.uy,
+    probe.vx,
+    probe.vy,
+    fh,
+  );
+  if (!matchedPrims.length) return null;
+
+  // 1. Check for vector-drawn '±': a '+' cross (uPlus + vPlus) stacked above a parallel '-' bar (uMinus)
+  if (uBars.length >= 2 && vBars.length >= 1) {
+    for (let i = 0; i < uBars.length; i++) {
+      const uPlus = uBars[i];
+      // Find a perpendicular v-bar crossing uPlus near its horizontal center
+      const vPlus = vBars.find((vb) => {
+        const ratio = vb.len / Math.max(0.1, uPlus.len);
+        if (ratio < 0.5 || ratio > 1.85) return false;
+        if (Math.abs(vb.uMid - uPlus.uMid) > Math.max(0.85, uPlus.len * 0.36)) return false;
+        if (vb.vMin > uPlus.vMid + fh * 0.12 || vb.vMax < uPlus.vMid - fh * 0.12) return false;
+        return true;
+      });
+      if (!vPlus) continue;
+
+      // Find a parallel '-' bar directly below '+' (smaller v in ascender direction)
+      const hasMinusBar = uBars.some((uMinus, j) => {
+        if (j === i) return false;
+        const deltaV = uPlus.vMid - uMinus.vMid;
+        if (deltaV < Math.max(0.65, uPlus.len * 0.35)) return false;
+        if (deltaV > Math.max(uPlus.len * 1.9, fh * 0.8)) return false;
+        if (Math.abs(uMinus.uMid - uPlus.uMid) > Math.max(0.95, uPlus.len * 0.44)) return false;
+        const lenRatio = uMinus.len / Math.max(0.1, uPlus.len);
+        return lenRatio >= 0.55 && lenRatio <= 1.75;
+      });
+      if (hasMinusBar) {
+        return '±';
+      }
+    }
+  }
+
+  // 2. Check for vector-drawn 'Ø' inside the gap (e.g. "4-" + [vector Ø] + "10")
+  if (probe.allowDiameter && (probe.orientation === 0 || probe.orientation === 270)) {
+    const segs = matchedPrims.flatMap((p) => p.segs);
+    if (segs.length >= 5 && isVectorGlyphDiameterSymbol(segs, probe.orientation)) {
+      return 'Ø';
+    }
+  }
+
+  // 3. Check for vector-drawn '×' inside the gap (e.g. "4" + [vector ×] + "Ø10")
+  if (probe.allowMultiply && diagSegs.length >= 2) {
+    for (let i = 0; i < diagSegs.length; i++) {
+      const a = diagSegs[i];
+      const angA = (Math.atan2(Math.abs(a.v2 - a.v1), Math.abs(a.u2 - a.u1)) * 180) / Math.PI;
+      if (angA < 25 || angA > 65) continue;
+      const slopeSignA = Math.sign((a.u2 - a.u1) * (a.v2 - a.v1));
+      for (let j = i + 1; j < diagSegs.length; j++) {
+        const b = diagSegs[j];
+        const angB = (Math.atan2(Math.abs(b.v2 - b.v1), Math.abs(b.u2 - b.u1)) * 180) / Math.PI;
+        if (angB < 25 || angB > 65) continue;
+        const slopeSignB = Math.sign((b.u2 - b.u1) * (b.v2 - b.v1));
+        if (slopeSignA * slopeSignB >= 0) continue;
+        const lenRatio = a.len / Math.max(0.1, b.len);
+        if (lenRatio < 0.65 || lenRatio > 1.55) continue;
+        if (
+          Math.abs(a.uMid - b.uMid) <= Math.max(0.8, a.len * 0.3) &&
+          Math.abs(a.vMid - b.vMid) <= Math.max(0.8, a.len * 0.3)
+        ) {
+          return '*';
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Detects a vector-drawn leading '+' or '-' sign immediately preceding a numeric tolerance span
+ * (e.g. stacked asymmetric tolerances where SolidWorks strokes '+' / '-' separately from digits).
+ */
+export function detectLeadingVectorSign(
+  span: { ox: number; oy: number; ux: number; uy: number; vx: number; vy: number; fontHeight: number },
+  primitives: readonly FrameVectorPrimitive[],
+): '+' | '-' | null {
+  if (!primitives.length) return null;
+  const fh = Math.max(3.5, span.fontHeight);
+  const startU = span.ox * span.ux + span.oy * span.uy;
+  const baseV = span.ox * span.vx + span.oy * span.vy;
+  const uLo = startU - fh * 1.15;
+  const uHi = startU + fh * 0.15;
+  const vLo = baseV - fh * 0.15;
+  const vHi = baseV + fh * 0.95;
+
+  const { uBars, vBars } = extractLocalBarSegments(
+    primitives,
+    uLo,
+    uHi,
+    vLo,
+    vHi,
+    span.ux,
+    span.uy,
+    span.vx,
+    span.vy,
+    fh,
+  );
+  if (!uBars.length) return null;
+
+  for (const ub of uBars) {
+    if (ub.uMax > startU + fh * 0.12 || startU - ub.uMax > fh * 0.72) continue;
+    const vCross = vBars.find(
+      (vb) =>
+        vb.len / Math.max(0.1, ub.len) >= 0.55 &&
+        vb.len / Math.max(0.1, ub.len) <= 1.8 &&
+        Math.abs(vb.uMid - ub.uMid) <= Math.max(0.75, ub.len * 0.35) &&
+        vb.vMin <= ub.vMid + fh * 0.1 &&
+        vb.vMax >= ub.vMid - fh * 0.1,
+    );
+    if (vCross) return '+';
+  }
+
+  // Standalone centered '-' bar
+  const midV = baseV + fh * 0.38;
+  const minusBar = uBars.find(
+    (ub) =>
+      ub.uMax <= startU + fh * 0.1 &&
+      startU - ub.uMax <= fh * 0.65 &&
+      ub.len >= fh * 0.2 &&
+      ub.len <= fh * 0.72 &&
+      Math.abs(ub.vMid - midV) <= fh * 0.32,
+  );
+  return minusBar ? '-' : null;
+}
+
+/**
+ * Detects a CAD vector-drawn key-characteristic triangle ('▽' hollow SC or '▼' solid filled CC)
+ * immediately preceding (or centered directly above) a dimension text box or GD&T frame.
+ */
+export function detectLeadingVectorKeyTriangle(
+  textBbox: Rect,
+  orientation: 0 | 90 | 180 | 270,
+  fontHeight: number,
+  primitives: readonly FrameVectorPrimitive[],
+): { symbol: '▽' | '▼'; bbox: Rect } | null {
+  if (!primitives.length || (orientation !== 0 && orientation !== 270)) return null;
+  const fh = Math.max(4, fontHeight);
+
+  // Two candidate ROIs: (1) inline leading before dimension, (2) centered directly above dimension
+  const rois: Array<{ roi: Rect; priority: number }> =
+    orientation === 0
+      ? [
+          {
+            roi: {
+              x: textBbox.x - fh * 1.95,
+              y: textBbox.y - fh * 0.55,
+              width: fh * 2.2,
+              height: textBbox.height + fh * 1.1,
+            },
+            priority: 0,
+          },
+          {
+            roi: {
+              x: textBbox.x - fh * 0.3,
+              y: textBbox.y - fh * 1.85,
+              width: textBbox.width + fh * 0.6,
+              height: fh * 2.0,
+            },
+            priority: 1,
+          },
+        ]
+      : [
+          {
+            roi: {
+              x: textBbox.x - fh * 0.55,
+              y: textBbox.y + textBbox.height - fh * 0.25,
+              width: textBbox.width + fh * 1.1,
+              height: fh * 2.2,
+            },
+            priority: 0,
+          },
+          {
+            roi: {
+              x: textBbox.x - fh * 1.85,
+              y: textBbox.y - fh * 0.3,
+              width: fh * 2.0,
+              height: textBbox.height + fh * 0.6,
+            },
+            priority: 1,
+          },
+        ];
+
+  const maxPrimSpan = fh * 1.65;
+  let bestHit: { symbol: '▽' | '▼'; bbox: Rect; score: number } | null = null;
+
+  for (const { roi, priority } of rois) {
+    const rx1 = roi.x + roi.width;
+    const ry1 = roi.y + roi.height;
+    const nearby: FrameVectorPrimitive[] = [];
+    for (const p of primitives) {
+      if (p.x2 < roi.x || p.x > rx1 || p.y2 < roi.y || p.y > ry1) continue;
+      if (p.x2 - p.x > maxPrimSpan || p.y2 - p.y > maxPrimSpan) continue;
+      nearby.push(p);
+    }
+    if (!nearby.length) continue;
+
+    // Group overlapping/touching primitives (handles both 3-segment stroked ▽ and filled+stroked ▼)
+    const mergeMargin = Math.max(0.8, fh * 0.08);
+    const used = new Uint8Array(nearby.length);
+    for (let i = 0; i < nearby.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      const group: FrameVectorPrimitive[] = [nearby[i]];
+      let gx0 = nearby[i].x;
+      let gy0 = nearby[i].y;
+      let gx1 = nearby[i].x2;
+      let gy1 = nearby[i].y2;
+      let expanded = true;
+      while (expanded) {
+        expanded = false;
+        for (let j = 0; j < nearby.length; j++) {
+          if (used[j]) continue;
+          const p = nearby[j];
+          if (
+            p.x <= gx1 + mergeMargin &&
+            p.x2 >= gx0 - mergeMargin &&
+            p.y <= gy1 + mergeMargin &&
+            p.y2 >= gy0 - mergeMargin
+          ) {
+            used[j] = 1;
+            group.push(p);
+            if (p.x < gx0) gx0 = p.x;
+            if (p.y < gy0) gy0 = p.y;
+            if (p.x2 > gx1) gx1 = p.x2;
+            if (p.y2 > gy1) gy1 = p.y2;
+            expanded = true;
+          }
+        }
+      }
+
+      const gw = gx1 - gx0;
+      const gh = gy1 - gy0;
+      const maxDim = Math.max(gw, gh);
+      if (maxDim < fh * 0.42 || maxDim > fh * 1.55) continue;
+
+      const isFilled = group.some((g) => g.isFilled);
+      const segs = group.flatMap((g) => g.segs);
+      const sym = classifyVectorGlyphKeyTriangle(segs, isFilled, orientation);
+      if (!sym) continue;
+
+      let gap = 0;
+      if (priority === 0) {
+        gap =
+          orientation === 0
+            ? textBbox.x - gx1
+            : gy0 - (textBbox.y + textBbox.height);
+        if (gap < -fh * 0.25 || gap > fh * 1.15) continue;
+        const crossOk =
+          orientation === 0
+            ? Math.abs((gy0 + gy1) / 2 - (textBbox.y + textBbox.height / 2)) <=
+              Math.max(fh * 0.65, textBbox.height * 0.6)
+            : Math.abs((gx0 + gx1) / 2 - (textBbox.x + textBbox.width / 2)) <=
+              Math.max(fh * 0.65, textBbox.width * 0.6);
+        if (!crossOk) continue;
+      } else {
+        // Above ROI: must sit directly above textBbox without intersecting it
+        gap =
+          orientation === 0
+            ? textBbox.y - gy1
+            : textBbox.x - gx1;
+        if (gap < -fh * 0.15 || gap > fh * 0.95) continue;
+        const alongCenterOk =
+          orientation === 0
+            ? (gx0 + gx1) / 2 >= textBbox.x - fh * 0.2 &&
+              (gx0 + gx1) / 2 <= textBbox.x + textBbox.width + fh * 0.2
+            : (gy0 + gy1) / 2 >= textBbox.y - fh * 0.2 &&
+              (gy0 + gy1) / 2 <= textBbox.y + textBbox.height + fh * 0.2;
+        if (!alongCenterOk) continue;
+      }
+
+      const score = priority * 100 + Math.abs(gap);
+      if (!bestHit || score < bestHit.score) {
+        bestHit = { symbol: sym, bbox: { x: gx0, y: gy0, width: gw, height: gh }, score };
+      }
+    }
+  }
+
+  return bestHit ? { symbol: bestHit.symbol, bbox: bestHit.bbox } : null;
 }
 
 /**

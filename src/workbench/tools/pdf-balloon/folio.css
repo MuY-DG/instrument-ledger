@@ -8868,3 +8868,486 @@
   border-color: #3b82f6;
   color: #ffffff;
 }
+
+/* ============================================================================
+   Key Dimension Recognition Edition (重点尺寸识别版: 【3】 / ▽ / ▼)
+   ============================================================================ */
+.folio-workbench .toolbar-action-btn.key-recognize-btn {
+  border-color: rgba(217, 119, 6, 0.34);
+  background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
+  color: #92400e;
+}
+
+.folio-workbench .toolbar-action-btn.key-recognize-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #fef3c7 0%, #fde68a 100%);
+  border-color: rgba(217, 119, 6, 0.55);
+  color: #78350f;
+}
+
+.folio-workbench .toolbar-action-btn.key-recognize-btn.active {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #78350f;
+}
+
+.folio-workbench .key-recognize-popover {
+  min-width: 296px;
+}
+
+.folio-workbench .key-popover-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px 4px;
+}
+
+.folio-workbench .key-popover-header strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #92400e;
+}
+
+.folio-workbench .key-popover-header small {
+  font-size: 10.5px;
+  color: #6b7c8c;
+  line-height: 1.4;
+}
+
+.folio-workbench .key-symbol-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px 6px 6px;
+}
+
+.folio-workbench .key-symbol-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid #dbe3eb;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.folio-workbench .key-symbol-chip:hover {
+  background: #f1f5f9;
+}
+
+.folio-workbench .key-symbol-chip.kind-bracket.active {
+  background: #eef2ff;
+  border-color: #818cf8;
+  color: #3730a3;
+}
+
+.folio-workbench .key-symbol-chip.kind-sc.active {
+  background: #fffbeb;
+  border-color: #f59e0b;
+  color: #b45309;
+}
+
+.folio-workbench .key-symbol-chip.kind-cc.active {
+  background: #fef2f2;
+  border-color: #ef4444;
+  color: #b91c1c;
+}
+
+.folio-workbench .key-symbol-chip-glyph {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.folio-workbench .recognize-popover > button.key-primary-menuitem {
+  background: rgba(254, 243, 199, 0.45);
+}
+
+.folio-workbench .recognize-popover > button.key-primary-menuitem:hover {
+  background: rgba(253, 230, 138, 0.65);
+}
+
+.folio-workbench .recognize-popover > button.key-primary-menuitem strong {
+  color: #92400e;
+}
+
+.folio-workbench .key-filter-menuitem-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Canvas capture box & callout tag accents for key dimensions */
+.folio-workbench .dimension-highlight-box.is-key-dim:not(.is-gdt):not(.is-active) {
+  border-color: rgba(217, 119, 6, 0.9);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.folio-workbench .dimension-highlight-box.is-key-dim.key-kind-cc:not(.is-gdt):not(.is-active) {
+  border-color: rgba(220, 38, 38, 0.9);
+  background: rgba(239, 68, 68, 0.13);
+}
+
+.folio-workbench .dimension-highlight-box.is-key-dim.key-kind-bracket:not(.is-gdt):not(.is-active) {
+  border-color: rgba(79, 70, 229, 0.88);
+  background: rgba(99, 102, 241, 0.13);
+}
+
+.folio-workbench .dimension-callout-tag.is-key-dim:not(.is-active) {
+  border-color: #d97706;
+  gap: 0.28em;
+}
+
+.folio-workbench .dimension-callout-tag.is-key-dim.key-kind-cc:not(.is-active) {
+  border-color: #dc2626;
+}
+
+.folio-workbench .dimension-callout-tag.is-key-dim.key-kind-bracket:not(.is-active) {
+  border-color: #4f46e5;
+}
+
+.folio-workbench .dimension-callout-key-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  line-height: 1;
+  margin-right: 0.2em;
+}
+
+.folio-workbench .dimension-callout-key-badge.key-kind-sc {
+  color: #b45309;
+}
+
+.folio-workbench .dimension-callout-key-badge.key-kind-cc {
+  color: #dc2626;
+}
+
+.folio-workbench .dimension-callout-key-badge.key-kind-bracket {
+  color: #4338ca;
+}
+
+.folio-workbench .dimension-callout-tag.is-active .dimension-callout-key-badge {
+  color: #fef08a;
+}
+
+/* Sidebar key-dimension badge & quick All/Key filter */
+.folio-workbench .sidebar-key-filter {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  border-radius: 6px;
+  background: #edf1f5;
+  gap: 1px;
+}
+
+.folio-workbench .sidebar-key-filter > button {
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #5b6978;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.folio-workbench .sidebar-key-filter > button.active {
+  background: #ffffff;
+  color: #92400e;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.folio-workbench .marker-key-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 4px;
+  margin-right: 4px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.folio-workbench .marker-key-badge.key-kind-sc {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.folio-workbench .marker-key-badge.key-kind-cc {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.folio-workbench .marker-key-badge.key-kind-bracket {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+/* Edit dialog key-characteristic prefix row */
+.folio-workbench .edit-key-prefix-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.folio-workbench .edit-key-prefix-input {
+  width: 78px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid #d5dfe8;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.folio-workbench .edit-key-prefix-input:focus {
+  border-color: #d97706;
+}
+
+/* Settings panel Key Characteristic Symbol catalog */
+.folio-workbench .symbol-class-pill.is-key {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.folio-workbench .symbol-class-pill.is-key-bracket {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+.folio-workbench .symbol-class-pill.is-key-sc {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.folio-workbench .symbol-class-pill.is-key-cc {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.folio-workbench .key-symbol-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.folio-workbench .key-symbol-catalog-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.65;
+  transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
+}
+
+.folio-workbench .key-symbol-catalog-card.active {
+  opacity: 1;
+  background: #ffffff;
+}
+
+.folio-workbench .key-symbol-catalog-card.kind-bracket.active {
+  border-color: #a5b4fc;
+}
+
+.folio-workbench .key-symbol-catalog-card.kind-sc.active {
+  border-color: #fcd34d;
+}
+
+.folio-workbench .key-symbol-catalog-card.kind-cc.active {
+  border-color: #fca5a5;
+}
+
+.folio-workbench .key-symbol-catalog-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 5px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.folio-workbench .key-symbol-catalog-glyph.kind-bracket {
+  background: #e0e7ff;
+  color: #3730a3;
+}
+
+.folio-workbench .key-symbol-catalog-glyph.kind-sc {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.folio-workbench .key-symbol-catalog-glyph.kind-cc {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+/* Dark theme overrides for Key Dimension Recognition Edition */
+.dark .folio-workbench .toolbar-action-btn.key-recognize-btn,
+.folio-workbench[data-folio-theme="dark"] .toolbar-action-btn.key-recognize-btn {
+  background: rgba(217, 119, 6, 0.16);
+  border-color: rgba(245, 158, 11, 0.38);
+  color: #fcd34d;
+}
+
+.dark .folio-workbench .toolbar-action-btn.key-recognize-btn:hover:not(:disabled),
+.folio-workbench[data-folio-theme="dark"] .toolbar-action-btn.key-recognize-btn:hover:not(:disabled),
+.dark .folio-workbench .toolbar-action-btn.key-recognize-btn.active,
+.folio-workbench[data-folio-theme="dark"] .toolbar-action-btn.key-recognize-btn.active {
+  background: rgba(217, 119, 6, 0.28);
+  border-color: rgba(251, 191, 36, 0.62);
+  color: #fef3c7;
+}
+
+.dark .folio-workbench .key-popover-header strong,
+.folio-workbench[data-folio-theme="dark"] .key-popover-header strong {
+  color: #fcd34d;
+}
+
+.dark .folio-workbench .key-popover-header small,
+.folio-workbench[data-folio-theme="dark"] .key-popover-header small {
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .key-symbol-chip,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-chip {
+  background: #1c1f29;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .key-symbol-chip.kind-bracket.active,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-chip.kind-bracket.active {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(129, 140, 248, 0.55);
+  color: #c7d2fe;
+}
+
+.dark .folio-workbench .key-symbol-chip.kind-sc.active,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-chip.kind-sc.active {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.dark .folio-workbench .key-symbol-chip.kind-cc.active,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-chip.kind-cc.active {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fecaca;
+}
+
+.dark .folio-workbench .recognize-popover > button.key-primary-menuitem,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover > button.key-primary-menuitem {
+  background: rgba(217, 119, 6, 0.16);
+}
+
+.dark .folio-workbench .recognize-popover > button.key-primary-menuitem:hover,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover > button.key-primary-menuitem:hover {
+  background: rgba(217, 119, 6, 0.28);
+}
+
+.dark .folio-workbench .recognize-popover > button.key-primary-menuitem strong,
+.folio-workbench[data-folio-theme="dark"] .recognize-popover > button.key-primary-menuitem strong {
+  color: #fcd34d;
+}
+
+.dark .folio-workbench .sidebar-key-filter,
+.folio-workbench[data-folio-theme="dark"] .sidebar-key-filter {
+  background: #20232e;
+}
+
+.dark .folio-workbench .sidebar-key-filter > button,
+.folio-workbench[data-folio-theme="dark"] .sidebar-key-filter > button {
+  color: #9ca3af;
+}
+
+.dark .folio-workbench .sidebar-key-filter > button.active,
+.folio-workbench[data-folio-theme="dark"] .sidebar-key-filter > button.active {
+  background: #2c3140;
+  color: #fcd34d;
+}
+
+.dark .folio-workbench .marker-key-badge.key-kind-sc,
+.folio-workbench[data-folio-theme="dark"] .marker-key-badge.key-kind-sc {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.dark .folio-workbench .marker-key-badge.key-kind-cc,
+.folio-workbench[data-folio-theme="dark"] .marker-key-badge.key-kind-cc {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fecaca;
+}
+
+.dark .folio-workbench .marker-key-badge.key-kind-bracket,
+.folio-workbench[data-folio-theme="dark"] .marker-key-badge.key-kind-bracket {
+  background: rgba(99, 102, 241, 0.24);
+  color: #c7d2fe;
+}
+
+.dark .folio-workbench .edit-key-prefix-input,
+.folio-workbench[data-folio-theme="dark"] .edit-key-prefix-input {
+  background: #151720;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f4f4f5;
+}
+
+.dark .folio-workbench .symbol-class-pill.is-key,
+.folio-workbench[data-folio-theme="dark"] .symbol-class-pill.is-key,
+.dark .folio-workbench .symbol-class-pill.is-key-sc,
+.folio-workbench[data-folio-theme="dark"] .symbol-class-pill.is-key-sc,
+.dark .folio-workbench .key-symbol-catalog-glyph.kind-sc,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-catalog-glyph.kind-sc {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.dark .folio-workbench .symbol-class-pill.is-key-cc,
+.folio-workbench[data-folio-theme="dark"] .symbol-class-pill.is-key-cc,
+.dark .folio-workbench .key-symbol-catalog-glyph.kind-cc,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-catalog-glyph.kind-cc {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fecaca;
+}
+
+.dark .folio-workbench .symbol-class-pill.is-key-bracket,
+.folio-workbench[data-folio-theme="dark"] .symbol-class-pill.is-key-bracket,
+.dark .folio-workbench .key-symbol-catalog-glyph.kind-bracket,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-catalog-glyph.kind-bracket {
+  background: rgba(99, 102, 241, 0.24);
+  color: #c7d2fe;
+}
+
+.dark .folio-workbench .key-symbol-catalog-card,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-catalog-card {
+  background: #171922;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.dark .folio-workbench .key-symbol-catalog-card.active,
+.folio-workbench[data-folio-theme="dark"] .key-symbol-catalog-card.active {
+  background: #1d202c;
+}
