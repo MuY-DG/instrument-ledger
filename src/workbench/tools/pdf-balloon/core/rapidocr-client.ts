@@ -10,7 +10,9 @@ import type {
 } from './rapidocr.worker';
 import {
   buildVectorDimensionCandidates,
+  extractNativeVectorInRegion,
   ocrBoxesToTextSpans,
+  type NativeRegionExtractResult,
   type PageVectorAnalysis,
 } from './vector-extract';
 import {
@@ -421,24 +423,41 @@ export async function runRapidOcrOnRegion(
   boxes: OcrTextBox[];
   rawCombinedText: string;
   candidates: PageVectorAnalysis['allCandidates'];
+  textBbox?: Rect | null;
 }> {
   const modelId = options.modelId ?? DEFAULT_OCR_MODEL_ID;
   const page = await session.doc.getPage(pageNumber);
   const pageInfo = session.pages[pageNumber - 1];
   const maxDim = Math.max(region.width, region.height, 1);
 
-  // Fast-path for outlined / SHX vector CAD drawings: only engage when the marquee region
-  // has no selectable numeric PDF text (so TrueType PDFs like NBP21 are untouched) and no raster image.
+  // Fast-path 1: Exact native PDF vector text + vector primitives (± / Ø / ▽ / ▼ / GD&T frames)
+  // inside the marquee region. Preserves 100% precision on vector CAD PDFs without rasterization loss
+  // (including stacked same-height tolerances like "2*Ø4.5 +0.1 -0.25" and non-numeric callouts like "刻章区域").
+  let nativeRegion: NativeRegionExtractResult | null = null;
   try {
-    const nativeBoxes = await extractNativeContextTextBoxes(page).catch(() => [] as OcrTextBox[]);
-    const hasNativeDigitsInRegion = nativeBoxes.some(
-      (b) =>
-        /\d/.test(b.text) &&
-        b.bbox.x <= region.x + region.width + 2 &&
-        b.bbox.x + b.bbox.width >= region.x - 2 &&
-        b.bbox.y <= region.y + region.height + 2 &&
-        b.bbox.y + b.bbox.height >= region.y - 2,
-    );
+    nativeRegion = await extractNativeVectorInRegion(page, pageNumber, region, standard, {
+      gdtBlank: options.gdtBlank,
+    });
+    if (nativeRegion.candidates.length > 0) {
+      return {
+        boxes: nativeRegion.candidates.map((c) => ({
+          text: c.rawText,
+          bbox: c.fullBbox,
+          confidence: 1,
+          angleDeg: c.orientation,
+        })),
+        rawCombinedText: nativeRegion.rawText || nativeRegion.candidates.map((c) => c.rawText).join(' ').trim(),
+        candidates: nativeRegion.candidates,
+        textBbox: nativeRegion.textBbox,
+      };
+    }
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+  }
+
+  // Fast-path 2: Outlined / SHX vector CAD drawings when no selectable numeric text sits in the region
+  try {
+    const hasNativeDigitsInRegion = Boolean(nativeRegion && /\d/.test(nativeRegion.rawText));
     if (!hasNativeDigitsInRegion) {
       const strokeSummary = await extractVectorStrokeSummary(page, { region });
       if (strokeSummary.imageOpCount === 0 && strokeSummary.runs.length > 0) {
@@ -464,6 +483,26 @@ export async function runRapidOcrOnRegion(
             };
           }
         }
+      } else if (
+        strokeSummary.imageOpCount === 0 &&
+        nativeRegion &&
+        nativeRegion.rawText.trim().length > 0 &&
+        nativeRegion.textBbox
+      ) {
+        // Pure vector page with clean non-numeric native callout text inside the marquee (e.g. "刻章区域")
+        return {
+          boxes: [
+            {
+              text: nativeRegion.rawText,
+              bbox: nativeRegion.textBbox,
+              confidence: 1,
+              angleDeg: 0,
+            },
+          ],
+          rawCombinedText: nativeRegion.rawText,
+          candidates: [],
+          textBbox: nativeRegion.textBbox,
+        };
       }
     }
   } catch (err) {
@@ -549,10 +588,33 @@ export async function runRapidOcrOnRegion(
     [],
     standard,
     { gdtBlank: options.gdtBlank },
-  );
+  ).map((c) => ({ ...c, excludedFromAuto: false }));
 
-  const rawCombinedText = pageBoxes.map((b) => b.text).join(' ').trim();
-  return { boxes: pageBoxes, rawCombinedText, candidates };
+  const ocrCombined = pageBoxes.map((b) => b.text).join(' ').trim();
+  const useNativeFallback = !candidates.length && !ocrCombined && nativeRegion?.rawText;
+  const rawCombinedText = useNativeFallback ? nativeRegion!.rawText : ocrCombined;
+  let textBbox: Rect | null = null;
+  if (useNativeFallback && nativeRegion?.textBbox) {
+    textBbox = nativeRegion.textBbox;
+  } else if (pageBoxes.length > 0) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const b of pageBoxes) {
+      if (b.bbox.x < minX) minX = b.bbox.x;
+      if (b.bbox.y < minY) minY = b.bbox.y;
+      if (b.bbox.x + b.bbox.width > maxX) maxX = b.bbox.x + b.bbox.width;
+      if (b.bbox.y + b.bbox.height > maxY) maxY = b.bbox.y + b.bbox.height;
+    }
+    textBbox = {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    };
+  }
+  return { boxes: pageBoxes, rawCombinedText, candidates, textBbox };
 }
 
 /**

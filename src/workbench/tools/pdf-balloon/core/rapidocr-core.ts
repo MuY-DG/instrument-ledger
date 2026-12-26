@@ -104,6 +104,38 @@ export function hasMeaningfulDarkInk(src: RgbaImage): boolean {
   return true;
 }
 
+/**
+ * Computes the tight bounding box around dark ink pixels (lum < 175) inside an RGBA crop.
+ * Allows direct single-line CRNN fallback to work accurately even when the user dragged a loose
+ * marquee rectangle with generous whitespace padding around the target text.
+ */
+export function findDarkInkBounds(src: RgbaImage): Rect | null {
+  const { data: sd, width: w, height: h } = src;
+  let minX = w;
+  let maxX = -1;
+  let minY = h;
+  let maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const lum = 0.299 * sd[i] + 0.587 * sd[i + 1] + 0.114 * sd[i + 2];
+      if (lum < 175) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  return {
+    x: minX,
+    y: minY,
+    width: maxX - minX + 1,
+    height: maxY - minY + 1,
+  };
+}
+
 export function parsePpOcrDictionary(text: string): string[] {
   // Index 0 = CTC blank, 1..N = dictionary characters, N+1 = space
   const lines = text.replace(/\r/g, '').split('\n');
@@ -466,6 +498,9 @@ function repairLeadingSymbolsOcrText(text: string, uprightCrop: RgbaImage): stri
   if (/^(?:0\d|O\d|Q\d|80\.)/.test(t) && hasLeadingDiameterGlyphInRgba(uprightCrop)) {
     return `Ø${t.slice(1)}`;
   }
+  // 3. Quantity-prefixed Ø misread as 0/O/Q (e.g. "2*04.5" -> "2*Ø4.5", "2*03.32±0.2" -> "2*Ø3.32±0.2", "4-010" -> "4-Ø10")
+  // Real CAD dimensions after a multiplier (*, x, -) never have a zero-padded integer like "04.5" or "010".
+  t = t.replace(/^(\d+\s*[*xX-]\s*)[0OQ](?=[1-9]\d*(?:\.\d+)?(?:\s*[±+-]|$))/, '$1Ø');
   return t;
 }
 
@@ -625,11 +660,19 @@ export async function recognizeRegionCrop(
   const padded = padWhiteRgba(workImg, pad, pad);
 
   const gdtHit = await recognizeRasterGdtFrameBoxes(sessions, padded);
-  const detBoxes = await detectTextBoxes(sessions, padded, {
+  let detBoxes = await detectTextBoxes(sessions, padded, {
     maxSideLen: 1280,
     thresh: 0.24,
     boxThresh: 0.42,
   });
+  // Secondary sensitive DBNet pass for thin CAD TrueType/SHX strokes or tiny single/two-digit dimensions
+  if (detBoxes.length === 0 && gdtHit.boxes.length === 0) {
+    detBoxes = await detectTextBoxes(sessions, padded, {
+      maxSideLen: 1280,
+      thresh: 0.17,
+      boxThresh: 0.28,
+    });
+  }
 
   const detResults: OcrTextBox[] = [...gdtHit.boxes];
   for (const box of detBoxes) {
@@ -652,7 +695,7 @@ export async function recognizeRegionCrop(
       }
       const repaired = repairLeadingSymbolsOcrText(best.text, best.upright);
       const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯▽▼]/.test(repaired);
-      const threshold = hasDigitOrGdt ? 0.42 : 0.68;
+      const threshold = hasDigitOrGdt ? 0.42 : 0.62;
       if (repaired && best.confidence >= threshold) {
         detResults.push({ text: repaired, bbox: box, confidence: best.confidence, angleDeg: best.angleDeg });
       }
@@ -661,7 +704,7 @@ export async function recognizeRegionCrop(
       const res = await recognizeLineRgba(sessions, paddedCrop);
       const repaired = repairLeadingSymbolsOcrText(res.text, rawCrop);
       const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯▽▼]/.test(repaired);
-      const threshold = hasDigitOrGdt ? 0.42 : 0.68;
+      const threshold = hasDigitOrGdt ? 0.42 : 0.62;
       if (repaired && res.confidence >= threshold) {
         detResults.push({ text: repaired, bbox: box, confidence: res.confidence, angleDeg: 0 });
       }
@@ -684,45 +727,57 @@ export async function recognizeRegionCrop(
     return mappedDet;
   }
 
-  // Fallback ONLY for tight single-line dimension crops missed by DBNet — never on huge/empty regions
-  const isCompactSingleLine = minDim <= 135 && maxDim <= 640;
+  // Fallback for single-line dimension or engineering callout crops missed by DBNet:
+  // First trim excess whitespace to the tight dark-ink bounds so loose marquee drags stay razor-sharp!
+  const inkBounds = findDarkInkBounds(cleaned);
+  if (!inkBounds) return [];
+  const tightCrop = cropRgba(cleaned, inkBounds.x, inkBounds.y, inkBounds.width, inkBounds.height, 4);
+  const tightMin = Math.min(tightCrop.width, tightCrop.height);
+  const tightMax = Math.max(tightCrop.width, tightCrop.height);
+  const isCompactSingleLine = tightMin <= 220 && tightMax <= 960;
   if (!isCompactSingleLine) {
     return [];
   }
 
   const candidates: Array<{ text: string; confidence: number; angleDeg: number; upright: RgbaImage }> = [];
-  const isTall = cleaned.height > cleaned.width * 1.25;
+  const isTall = tightCrop.height > tightCrop.width * 1.25;
 
   if (!isTall) {
-    const r0 = await recognizeLineRgba(sessions, padWhiteRgba(cleaned, 10, 8));
-    candidates.push({ ...r0, angleDeg: 0, upright: cleaned });
+    const r0 = await recognizeLineRgba(sessions, padWhiteRgba(tightCrop, 10, 8));
+    candidates.push({ ...r0, angleDeg: 0, upright: tightCrop });
   }
   if (isTall || (candidates[0]?.confidence ?? 0) < 0.78) {
-    const rotCw = rotateRgba90CW(cleaned);
+    const rotCw = rotateRgba90CW(tightCrop);
     const rCw = await recognizeLineRgba(sessions, padWhiteRgba(rotCw, 10, 8));
     candidates.push({ ...rCw, angleDeg: 270, upright: rotCw });
-    const rotCcw = rotateRgba90CCW(cleaned);
+    const rotCcw = rotateRgba90CCW(tightCrop);
     const rCcw = await recognizeLineRgba(sessions, padWhiteRgba(rotCcw, 10, 8));
     candidates.push({ ...rCcw, angleDeg: 90, upright: rotCcw });
   }
   if (isTall && candidates.every((c) => c.confidence < 0.75)) {
-    const r0 = await recognizeLineRgba(sessions, padWhiteRgba(cleaned, 10, 8));
-    candidates.push({ ...r0, angleDeg: 0, upright: cleaned });
+    const r0 = await recognizeLineRgba(sessions, padWhiteRgba(tightCrop, 10, 8));
+    candidates.push({ ...r0, angleDeg: 0, upright: tightCrop });
   }
 
   candidates.sort((a, b) => b.confidence - a.confidence);
   const best = candidates[0];
   const repairedBest = best ? repairLeadingSymbolsOcrText(best.text, best.upright) : '';
+  const isLineHallucination = /^[一二三丨|—\-_=~·.,:;'`]+$/.test(repairedBest);
+  const hasDigitOrGdt = /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯▽▼]/.test(repairedBest);
+  const meaningfulNonDigitText =
+    !isLineHallucination &&
+    (repairedBest.match(/[\u4e00-\u9fa5A-Za-z]/g)?.length ?? 0) >= 2;
   if (
     best &&
     repairedBest &&
-    best.confidence >= 0.72 &&
-    /[\d⏥▱⌖◎○⌭⏤⊥∥∠↗⌰⌒⌓⌯▽▼]/.test(repairedBest)
+    !isLineHallucination &&
+    ((hasDigitOrGdt && best.confidence >= 0.56) ||
+      (meaningfulNonDigitText && best.confidence >= 0.72))
   ) {
     return [
       {
         text: repairedBest,
-        bbox: { x: 0, y: 0, width: cleaned.width, height: cleaned.height },
+        bbox: inkBounds,
         confidence: best.confidence,
         angleDeg: best.angleDeg,
       },

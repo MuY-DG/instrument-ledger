@@ -412,7 +412,16 @@ export function parseDimensionText(
   const rawText = rawInput.trim();
   if (!rawText) return null;
 
-  const normalized = normalizeAsciiDigits(rawText);
+  const normalizedRaw = normalizeAsciiDigits(rawText);
+  // Rescue top-to-bottom OCR combined order where upper deviation precedes nominal + lower deviation
+  // (e.g. "+0.1 2*Ø4.5-0.25" -> "2*Ø4.5 +0.1 -0.25", "+0.2 ▽4*R23.85 -0" -> "▽4*R23.85 +0.2 -0").
+  const reorderedStacked = normalizedRaw.match(
+    /^([+-]\s*(?:\d+(?:\.\d+)?|\.\d+)°?)\s+(.+?)\s*([+-]\s*(?:\d+(?:\.\d+)?|\.\d+)°?)$/,
+  );
+  const normalized =
+    reorderedStacked && /\d/.test(reorderedStacked[2])
+      ? `${reorderedStacked[2].trim()} ${reorderedStacked[1].trim()} ${reorderedStacked[3].trim()}`
+      : normalizedRaw;
   if (!options.forceGdt && DISALLOWED_PATTERNS.some((re) => re.test(normalized))) {
     return null;
   }
@@ -744,11 +753,17 @@ export function formatDimensionParts(dim?: MarkerDimension): FormattedDimensionP
         ? (canonicalizeGdtSymbol(dim.gdtSymbol, { allowLooseAliases: true }) ?? '⏥')
         : undefined;
     const meta = canonicalSym ? getGdtSymbolMeta(canonicalSym) : undefined;
+    const manualLabel =
+      !canonicalSym && dim?.sourceKind === 'manual' && dim.rawText.trim()
+        ? dim.rawText.trim().length > 28
+          ? `${dim.rawText.trim().slice(0, 27)}…`
+          : dim.rawText.trim()
+        : '';
     return {
-      nominalText: canonicalSym ? `${canonicalSym} 待填` : '',
-      valueText: canonicalSym ? '待填' : '',
+      nominalText: canonicalSym ? `${canonicalSym} 待填` : manualLabel,
+      valueText: canonicalSym ? '待填' : manualLabel,
       tolText: '',
-      fullText: canonicalSym ? `${canonicalSym} 待填` : '',
+      fullText: canonicalSym ? `${canonicalSym} 待填` : manualLabel,
       shortKindLabel: dim ? dimensionShortKindLabel(dim.sourceKind) : '未识别',
       ...(dim?.prefixTag ? { prefixTag: dim.prefixTag } : {}),
       ...(keyKind ? { keyKind } : {}),

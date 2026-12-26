@@ -64,7 +64,9 @@ import {
 } from "../src/workbench/tools/pdf-balloon/core/gdt-raster";
 import {
   deleteAndRenumberMarkers,
+  renumberMarkersByReadingOrder,
   renumberMarkersSequential,
+  sortItemsByReadingOrder,
 } from "../src/workbench/tools/pdf-balloon/core/renumber";
 import {
   analyzePdfPageVector,
@@ -82,6 +84,7 @@ import {
 import { resolveReadyOcrModel } from "../src/workbench/tools/pdf-balloon/core/ocr-models";
 import {
   deduplicateOcrBoxes,
+  findDarkInkBounds,
   hasMeaningfulDarkInk,
   stripLightCadLines,
 } from "../src/workbench/tools/pdf-balloon/core/rapidocr-core";
@@ -2525,7 +2528,137 @@ async function main() {
     { bracket: true, sc: false, cc: true },
   );
 
-  console.log("✅ PDF Balloon Phase 1, Phase 2, GD&T 14-Symbol / Ø / R / T.S. / NOTES / Vector-± / Key-Dimension Edition passed");
+  // 9r. Top-to-bottom, left-to-right reading order & aligned compact pair/stack balloon layout
+  // (a) Adaptive row clustering must NOT break at arbitrary 26pt grid boundaries (y=181 vs y=183)
+  //     and must preserve top-to-bottom order for vertically stacked same-column pairs.
+  const readingOrderItems = [
+    { id: "row1-right", rect: { x: 600, y: 181, width: 30, height: 11 } },
+    { id: "row1-left", rect: { x: 120, y: 183, width: 30, height: 11 } },
+    { id: "row1-mid", rect: { x: 360, y: 182, width: 30, height: 11 } },
+    { id: "stack-bot", rect: { x: 285, y: 249, width: 10, height: 11 } },
+    { id: "stack-top", rect: { x: 285, y: 237, width: 10, height: 11 } },
+    { id: "top-center", rect: { x: 382, y: 141, width: 44, height: 11 } },
+    { id: "bot-right", rect: { x: 445, y: 296, width: 12, height: 14 } },
+    { id: "bot-left", rect: { x: 346, y: 296, width: 12, height: 14 } },
+  ];
+  const readingSorted = sortItemsByReadingOrder(readingOrderItems, (it) => it.rect);
+  assert.deepEqual(
+    readingSorted.map((it) => it.id),
+    [
+      "top-center",
+      "row1-left",
+      "row1-mid",
+      "row1-right",
+      "stack-top",
+      "stack-bot",
+      "bot-left",
+      "bot-right",
+    ],
+    "Reading order must sort strictly top-to-bottom visual rows, left-to-right within each row, and top-to-bottom for same-column stacks",
+  );
+
+  // (b) Multi-page spatial renumberMarkersByReadingOrder
+  const scrambledMarkers: Marker[] = [
+    { ...DEFAULT_STYLE, id: "p2-r", page: 2, x: 500, y: 120, number: 1, dimension: { rawText: "50", nominal: 50, tolPlus: 0.25, tolMinus: 0.25, sourceKind: "standard", bbox: { x: 480, y: 115, width: 22, height: 11 } } },
+    { ...DEFAULT_STYLE, id: "p1-b", page: 1, x: 450, y: 310, number: 2, dimension: { rawText: "61", nominal: 61, tolPlus: 0.25, tolMinus: 0.25, sourceKind: "standard", bbox: { x: 445, y: 296, width: 12, height: 14 } } },
+    { ...DEFAULT_STYLE, id: "p1-tr", page: 1, x: 610, y: 181, number: 3, dimension: { rawText: "29", nominal: 29, tolPlus: 0.2, tolMinus: 0.2, sourceKind: "standard", bbox: { x: 600, y: 181, width: 20, height: 11 } } },
+    { ...DEFAULT_STYLE, id: "p1-tl", page: 1, x: 130, y: 183, number: 4, dimension: { rawText: "28.5", nominal: 28.5, tolPlus: 0.2, tolMinus: 0.2, sourceKind: "standard", bbox: { x: 120, y: 183, width: 25, height: 11 } } },
+    { ...DEFAULT_STYLE, id: "p2-l", page: 2, x: 110, y: 122, number: 5, dimension: { rawText: "10", nominal: 10, tolPlus: 0.2, tolMinus: 0.2, sourceKind: "standard", bbox: { x: 100, y: 117, width: 18, height: 11 } } },
+  ];
+  const spatialRenumbered = renumberMarkersByReadingOrder(scrambledMarkers, 1);
+  const numOf = (id: string) => spatialRenumbered.items.find((m) => m.id === id)!.number;
+  assert.deepEqual(
+    [numOf("p1-tl"), numOf("p1-tr"), numOf("p1-b"), numOf("p2-l"), numOf("p2-r")],
+    [1, 2, 3, 4, 5],
+    "Spatial renumbering must number page 1 then page 2 strictly top-to-bottom, left-to-right",
+  );
+
+  // (c) Aligned 2-item vertical stack (7, 5) & 2-item horizontal row (12, 61):
+  //     Zero zigzagging, centered alignment, and shared horizontal rail
+  const pairSpans: VectorTextSpan[] = [
+    { str: "7", ox: 286, oy: 247, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 6, fontHeight: 10, bbox: { x: 285.2, y: 236.9, width: 8.6, height: 11.1 } },
+    { str: "5", ox: 286, oy: 259, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 6, fontHeight: 10, bbox: { x: 285.2, y: 248.8, width: 8.6, height: 11.1 } },
+    { str: "12", ox: 356, oy: 310, ux: 0, uy: -1, vx: -1, vy: 0, orientation: 270, advance: 12, fontHeight: 10, bbox: { x: 346.4, y: 296.2, width: 11.6, height: 14.3 } },
+    { str: "61", ox: 454, oy: 310, ux: 0, uy: -1, vx: -1, vy: 0, orientation: 270, advance: 12, fontHeight: 10, bbox: { x: 444.6, y: 296.2, width: 11.6, height: 14.3 } },
+  ];
+  const pairCands = buildVectorDimensionCandidates(1, 842, 595, pairSpans, [], newStd);
+  const pairPlaced = buildAutoBalloonMarkers(
+    pairCands,
+    842,
+    595,
+    { ...DEFAULT_STYLE, size: 14 },
+    1,
+    [],
+    () => `pair-${Math.random()}`,
+  );
+  assert.equal(pairPlaced.length, 4);
+  assert.deepEqual(
+    pairPlaced.map((m) => m.dimension?.nominal),
+    [7, 5, 12, 61],
+    "Paired stack & row must be numbered strictly top-to-bottom, left-to-right: 7 -> 5 -> 12 -> 61",
+  );
+  const [m7, m5, m12, m61] = pairPlaced;
+  assert.ok(m7.x < m7.dimension!.bbox!.x && m5.x < m5.dimension!.bbox!.x, "Stacked pair (7, 5) must both stay aligned on the LEFT without zigzagging");
+  assert.ok(Math.abs(m12.y - m61.y) < 0.2, `Aligned horizontal pair (12, 61) must share ONE level rail (got y=${m12.y} vs ${m61.y})`);
+  assert.ok(Math.hypot(m7.x - m5.x, m7.y - m5.y) >= 14.5, "Stacked pair (7, 5) balloons must not overlap");
+
+  // 9s. Same-height stacked tolerances (2*Ø4.5 +0.1 -0.25), OCR combined stacked order (+0.1 2*Ø4.5-0.25),
+  //     tight dark-ink crop trimming, and manual non-numeric callout formatting ("刻章区域")
+  const sameHeightTolSpans: VectorTextSpan[] = [
+    { str: "2*Ø4.5", ox: 74.6, oy: 684.4, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 73.5, fontHeight: 22.5, bbox: { x: 74.6, y: 664.1, width: 73.5, height: 22.5 } },
+    { str: "+0.1", ox: 145.4, oy: 661.1, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 48.5, fontHeight: 22.5, bbox: { x: 145.4, y: 640.8, width: 48.5, height: 22.5 } },
+    { str: "-0.25", ox: 146.5, oy: 684.4, ux: 1, uy: 0, vx: 0, vy: -1, orientation: 0, advance: 54.7, fontHeight: 22.5, bbox: { x: 146.5, y: 664.1, width: 54.7, height: 22.5 } },
+  ];
+  const sameHeightCands = buildVectorDimensionCandidates(2, 1191, 842, sameHeightTolSpans, [], newStd);
+  assert.equal(sameHeightCands.length, 1, "Same-height stacked tolerance 2*Ø4.5 +0.1 -0.25 must cluster into 1 candidate");
+  assert.equal(sameHeightCands[0].dimension.nominal, 4.5);
+  assert.equal(sameHeightCands[0].dimension.tolPlus, 0.1);
+  assert.equal(sameHeightCands[0].dimension.tolMinus, 0.25);
+  assert.equal(sameHeightCands[0].dimension.featureSymbol, "Ø");
+
+  // Half-attached OCR fused case ("2*Ø4.5-0.25" + "+0.1" above it)
+  const ocrHalfStacked = ocrBoxesToTextSpans([
+    { text: "+0.1", bbox: { x: 145.4, y: 641.1, width: 48.5, height: 22.5 }, angleDeg: 0 },
+    { text: "2*Ø4.5-0.25", bbox: { x: 74.6, y: 664.4, width: 126.6, height: 22.5 }, angleDeg: 0 },
+  ]);
+  const ocrHalfCands = buildVectorDimensionCandidates(2, 1191, 842, ocrHalfStacked, [], newStd);
+  assert.equal(ocrHalfCands.length, 1, "Half-attached OCR stacked tolerance must pair cleanly");
+  assert.equal(ocrHalfCands[0].dimension.nominal, 4.5);
+  assert.equal(ocrHalfCands[0].dimension.tolPlus, 0.1);
+  assert.equal(ocrHalfCands[0].dimension.tolMinus, 0.25);
+
+  // Top-to-bottom combined raw string fallback ("+0.1 2*Ø4.5-0.25")
+  const reorderedParsed = parseDimensionText("+0.1 2*Ø4.5-0.25", newStd);
+  assert.ok(
+    reorderedParsed &&
+      reorderedParsed.dimension.nominal === 4.5 &&
+      reorderedParsed.dimension.tolPlus === 0.1 &&
+      reorderedParsed.dimension.tolMinus === 0.25,
+    "Top-to-bottom combined stacked tolerance '+0.1 2*Ø4.5-0.25' must parse cleanly",
+  );
+
+  // Manual text callout formatting (e.g. boxed "刻章区域")
+  const manualCalloutParts = formatDimensionParts({
+    rawText: "刻章区域",
+    nominal: null,
+    tolPlus: null,
+    tolMinus: null,
+    sourceKind: "manual",
+  });
+  assert.equal(manualCalloutParts.nominalText, "刻章区域");
+  assert.equal(manualCalloutParts.valueText, "刻章区域");
+
+  // findDarkInkBounds tight trimming on loose crop
+  const looseImg = mkRgba(200, 160);
+  for (let y = 70; y < 86; y++) {
+    for (let x = 60; x < 120; x++) {
+      setPx(looseImg, x, y, 20, 20, 20);
+    }
+  }
+  const tightInk = findDarkInkBounds(looseImg);
+  assert.deepEqual(tightInk, { x: 60, y: 70, width: 60, height: 16 });
+
+  console.log("✅ PDF Balloon Phase 1, Phase 2, GD&T 14-Symbol / Ø / R / T.S. / NOTES / Vector-± / Key-Dimension / Reading-Order / Region-OCR passed");
 
   // 16. Stock In/Out Ledger (物资出入库记录表) registry, engine, validation & Excel roundtrip audit
   const stockTool = getWorkbenchToolById("stock-ledger");

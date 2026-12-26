@@ -59,6 +59,7 @@ import { clamp, DEFAULT_PAGE_SPACING, MAX_PAGE_SPACING } from './core/geometry';
 import {
   computeNextNumber,
   deleteAndRenumberMarkers,
+  renumberMarkersByReadingOrder,
   renumberMarkersSequential,
 } from './core/renumber';
 import {
@@ -1340,12 +1341,12 @@ export const FolioWorkbench = memo(function FolioWorkbench({
     if (!currentItems.length) return;
     let computedNext = 1;
     commit((items) => {
-      const res = renumberMarkersSequential(items, 1);
+      const res = renumberMarkersByReadingOrder(items, 1);
       computedNext = res.nextNumber;
       return res.items;
     });
     setNextNumber(computedNext);
-    notify(`已按顺序重排序号为 1–${currentItems.length}`);
+    notify(`已按从上到下、从左到右顺序重排序号为 1–${currentItems.length}`);
   }, [commit, history.current, notify]);
 
   const updateMarkerDimension = useCallback(
@@ -1507,6 +1508,14 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         ac.signal.throwIfAborted();
 
         const sidebarWasClosed = !sidebarOpenRef.current;
+        const cleanRegionText = res.rawCombinedText.replace(/\s+/g, ' ').trim();
+        const isLineHallucination = /^[一二三丨|—\-_=~·.,:;'"`!?()[\]{}\\/+\s]+$/.test(cleanRegionText);
+        const isMeaningfulManualText =
+          cleanRegionText.length > 0 &&
+          !isLineHallucination &&
+          ((/\d/.test(cleanRegionText) && cleanRegionText.replace(/\s+/g, '').length >= 2) ||
+            (cleanRegionText.match(/[\u4e00-\u9fa5A-Za-z]/g)?.length ?? 0) >= 2);
+        const tightRegionBox = res.textBbox ?? rect;
 
         if (targetId) {
           // Single-target re-OCR for a specific existing marker
@@ -1518,26 +1527,26 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                 a.highlightBbox.width * a.highlightBbox.height,
             )[0];
             matchedDim = { ...best.dimension };
-          } else if (res.rawCombinedText) {
-            const fallback = parseDimensionText(res.rawCombinedText, activeStandard, {
+          } else if (cleanRegionText) {
+            const fallback = parseDimensionText(cleanRegionText, activeStandard, {
               gdtBlank: preferences.gdtBlankMode,
             });
             if (fallback) {
-              matchedDim = { ...fallback.dimension, bbox: rect };
-            } else if (/\d/.test(res.rawCombinedText)) {
+              matchedDim = { ...fallback.dimension, bbox: tightRegionBox };
+            } else if (isMeaningfulManualText) {
               matchedDim = {
-                rawText: res.rawCombinedText,
+                rawText: cleanRegionText,
                 nominal: null,
                 tolPlus: null,
                 tolMinus: null,
                 sourceKind: 'manual',
-                bbox: rect,
+                bbox: tightRegionBox,
               };
             }
           }
 
           if (!matchedDim) {
-            notify('选中区域未识别到有效尺寸数据，请框选完整的尺寸数字', true);
+            notify('选中区域未识别到有效尺寸或文字（空白或线条区域已自动过滤）', true);
             return;
           }
 
@@ -1561,7 +1570,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           const summary = formatDimensionSummary(matchedDim);
           notify(
             summary
-              ? `序号 #${(updatedMarker as Marker | null)?.number ?? ''} RapidOCR 识别成功：${summary}`
+              ? `序号 #${(updatedMarker as Marker | null)?.number ?? ''} 区域识别成功：${summary}`
               : `序号 #${(updatedMarker as Marker | null)?.number ?? ''} 识别原文「${matchedDim.rawText}」，可双击微调数值`,
           );
           return;
@@ -1572,9 +1581,9 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           (c) => c.dimension.nominal !== null || c.dimension.sourceKind === 'gdt',
         );
 
-        // Single-dimension combined fallback only when parseDimensionText validates it as a real dimension
-        if (!validCandidates.length && res.rawCombinedText) {
-          const fallback = parseDimensionText(res.rawCombinedText, activeStandard, {
+        // Single-dimension combined fallback, or genuine manual callout text (e.g. "刻章区域", technical notes)
+        if (!validCandidates.length && cleanRegionText) {
+          const fallback = parseDimensionText(cleanRegionText, activeStandard, {
             gdtBlank: preferences.gdtBlankMode,
           });
           if (fallback) {
@@ -1582,11 +1591,31 @@ export const FolioWorkbench = memo(function FolioWorkbench({
               {
                 id: `ocr-fallback-${Date.now()}`,
                 page: pageNumber,
-                rawText: res.rawCombinedText,
-                dimension: { ...fallback.dimension, bbox: rect },
-                fullBbox: rect,
-                highlightBbox: rect,
-                orientation: rect.height > rect.width * 1.35 ? 270 : 0,
+                rawText: cleanRegionText,
+                dimension: { ...fallback.dimension, bbox: tightRegionBox },
+                fullBbox: tightRegionBox,
+                highlightBbox: tightRegionBox,
+                orientation: tightRegionBox.height > tightRegionBox.width * 1.35 ? 270 : 0,
+                excludedFromAuto: false,
+              },
+            ];
+          } else if (isMeaningfulManualText) {
+            validCandidates = [
+              {
+                id: `ocr-text-${Date.now()}`,
+                page: pageNumber,
+                rawText: cleanRegionText,
+                dimension: {
+                  rawText: cleanRegionText,
+                  nominal: null,
+                  tolPlus: null,
+                  tolMinus: null,
+                  sourceKind: 'manual',
+                  bbox: tightRegionBox,
+                },
+                fullBbox: tightRegionBox,
+                highlightBbox: tightRegionBox,
+                orientation: tightRegionBox.height > tightRegionBox.width * 1.35 ? 270 : 0,
                 excludedFromAuto: false,
               },
             ];
@@ -1594,7 +1623,7 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         }
 
         if (!validCandidates.length) {
-          notify('选中区域未识别到有效尺寸数据（空白或线条区域已自动过滤）', true);
+          notify('选中区域未识别到有效尺寸或文字（空白或线条区域已自动过滤）', true);
           return;
         }
 
@@ -1668,8 +1697,10 @@ export const FolioWorkbench = memo(function FolioWorkbench({
           const summary = formatDimensionSummary(lastMarker.dimension);
           notify(
             summary
-              ? `已新建序号 #${lastMarker.number}（RapidOCR：${summary}）`
-              : `已新建序号 #${lastMarker.number}`,
+              ? `已新建序号 #${lastMarker.number}（识别：${summary}）`
+              : lastMarker.dimension?.rawText
+                ? `已新建序号 #${lastMarker.number}（文本项「${lastMarker.dimension.rawText}」，可双击编辑数值）`
+                : `已新建序号 #${lastMarker.number}`,
           );
         } else {
           notify(
@@ -1920,9 +1951,11 @@ export const FolioWorkbench = memo(function FolioWorkbench({
         }
 
         const merged = [...keptOtherPages, ...created];
-        const finalRes = renumberMarkersSequential(merged, 1);
+        const finalRes = renumberMarkersByReadingOrder(merged, 1);
         const createdIds = new Set(created.map((m) => m.id));
-        const orderedNewlyCreated = finalRes.items.filter((m) => createdIds.has(m.id));
+        const orderedNewlyCreated = finalRes.items
+          .filter((m) => createdIds.has(m.id))
+          .sort((a, b) => a.number - b.number);
         const keptIds = finalRes.items.filter((m) => !createdIds.has(m.id)).map((m) => m.id);
         const sidebarWasClosed = !sidebarOpenRef.current;
 
@@ -2907,6 +2940,19 @@ export const FolioWorkbench = memo(function FolioWorkbench({
                   <strong>为已有序号识别尺寸（一对一补识）</strong>
                   <small>保留现有序号位置，严格一对一绑定图纸尺寸，杜绝共用</small>
                 </button>
+                {markers.length > 1 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setRecognizeMenuOpen(false);
+                      renumberAllMarkers();
+                    }}
+                  >
+                    <strong>按从上到下、从左到右重排序号</strong>
+                    <small>按图纸视觉行从上到下、行内从左到右重新整理为 1..{markers.length}</small>
+                  </button>
+                )}
                 <div className="recognize-popover-divider" />
                 <button
                   type="button"

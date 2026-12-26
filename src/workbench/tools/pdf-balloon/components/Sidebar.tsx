@@ -157,7 +157,8 @@ export const Sidebar = memo(function Sidebar({
           ? recalculateMarkerDimension(a.dimension, activeStandard)
           : undefined;
         const hasNominal =
-          resolvedDim?.nominal !== null && resolvedDim?.nominal !== undefined;
+          (resolvedDim?.nominal !== null && resolvedDim?.nominal !== undefined) ||
+          Boolean(resolvedDim?.sourceKind === 'manual' && resolvedDim?.rawText?.trim());
         const parts = formatDimensionParts(resolvedDim);
         const gdtMeta =
           resolvedDim?.sourceKind === 'gdt' ? getGdtSymbolMeta(parts.gdtSymbol) : undefined;
@@ -305,7 +306,7 @@ export const Sidebar = memo(function Sidebar({
                 type="button"
                 className="sidebar-mini-btn"
                 disabled={!markers.length}
-                title="按顺序重新整理序号为 1..N"
+                title="按从上到下、从左到右顺序重排序号为 1..N"
                 onClick={onRenumberAll}
               >
                 <ArrowUpDown size={13} />
