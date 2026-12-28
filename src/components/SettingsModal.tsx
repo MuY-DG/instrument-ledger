@@ -15,6 +15,7 @@ import {
   ChevronDown,
   Cloud,
   CloudDownload,
+  Copy,
   Database,
   Edit3,
   ExternalLink,
@@ -60,7 +61,6 @@ import { InfoTip } from "@/components/InfoTip";
 import { MarkdownNotes } from "@/components/MarkdownNotes";
 import { SyncSettingsPanel } from "@/components/SyncSettingsPanel";
 import { TotpSettingsCard, type TotpGuardState } from "@/components/TotpSettingsCard";
-import { RemoteLockDeviceCard } from "@/components/RemoteLockOverlay";
 import { ThresholdSettingsEditor } from "@/components/ThresholdSettingsEditor";
 import {
   EASE_PRECISION,
@@ -80,7 +80,6 @@ import type {
   AppearancePreferencesInput,
   DataDirInfo,
   ReleaseHistoryItem,
-  RemoteLockStatus,
   ResetAppResult,
   SyncConfigView,
   SyncProgressEvent,
@@ -114,8 +113,6 @@ interface SettingsModalProps {
   availableUpdate?: UpdateCheckResult | null;
   updatingApp?: boolean;
   updateProgress?: UpdateDownloadProgress | null;
-  remoteLock?: RemoteLockStatus | null;
-  onRemoteLockUpdated?: (next: RemoteLockStatus) => void;
   onUpdateDetected?: (res: UpdateCheckResult) => void;
   onTriggerInstallUpdate?: (repoOverride?: string, proxyOverride?: string) => Promise<void>;
   syncConfig?: SyncConfigView | null;
@@ -181,8 +178,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   availableUpdate = null,
   updatingApp = false,
   updateProgress = null,
-  remoteLock = null,
-  onRemoteLockUpdated,
   onUpdateDetected,
   onTriggerInstallUpdate,
   syncConfig = null,
@@ -257,6 +252,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Backup / storage info & Factory Reset
   const [dirInfo, setDirInfo] = useState<DataDirInfo | null>(null);
+  const [copiedDataDir, setCopiedDataDir] = useState(false);
+  const openDataDirLabel = isMacPlatform()
+    ? t("在访达中打开", "Open in Finder")
+    : t("在文件资源管理器中打开", "Open in Explorer");
+  const handleOpenDataDir = () => {
+    api.openDataDir().catch((e) => onNotify(String(e), "error"));
+  };
+  const handleCopyDataDir = () => {
+    if (!dirInfo?.dataDir) return;
+    navigator.clipboard
+      .writeText(dirInfo.dataDir)
+      .then(() => {
+        setCopiedDataDir(true);
+        window.setTimeout(() => setCopiedDataDir(false), 1600);
+      })
+      .catch(() => onNotify(t("复制路径失败", "Failed to copy path"), "error"));
+  };
   const [backingUp, setBackingUp] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [savingBackupScopeKey, setSavingBackupScopeKey] = useState<string | null>(null);
@@ -1833,32 +1845,76 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </button>
                       </div>
 
-                      <div className="px-4 py-3.5 flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div className="h-8 w-8 rounded-lg bg-zinc-100 dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] text-zinc-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
-                            <FolderOpen className="h-4 w-4" />
+                      <div className="px-4 py-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="h-8 w-8 rounded-lg bg-zinc-100 dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] text-zinc-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                              <FolderOpen className="h-4 w-4" />
+                            </div>
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                              <span className="text-xs font-semibold text-zinc-900 dark:text-white">
+                                {t("本地数据目录", "Local Data Folder")}
+                              </span>
+                              {dirInfo && (
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium border",
+                                    dirInfo.usingInstallDir
+                                      ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/80 dark:border-white/[0.08] text-zinc-600 dark:text-zinc-400"
+                                  )}
+                                >
+                                  {dirInfo.usingInstallDir
+                                    ? t("程序同级目录", "Portable / App Folder")
+                                    : t("系统数据目录", "System App Data")}
+                                </span>
+                              )}
+                              {dirInfo && (
+                                <InfoTip
+                                  content={`数据库 ${formatFileSize(dirInfo.dbSizeBytes)} · 台账附件 ${formatFileSize(dirInfo.attachmentsSizeBytes)} · 工具台缓存 ${formatFileSize(dirInfo.workbenchCacheBytes)}`}
+                                />
+                              )}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-xs font-semibold text-zinc-900 dark:text-white">
-                              本地数据目录
-                            </span>
-                            {dirInfo && (
-                              <InfoTip
-                                content={`数据库 ${formatFileSize(dirInfo.dbSizeBytes)} · 台账附件 ${formatFileSize(dirInfo.attachmentsSizeBytes)} · 工具台缓存 ${formatFileSize(dirInfo.workbenchCacheBytes)}`}
-                              />
-                            )}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={handleOpenDataDir}
+                            className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-white/[0.04] hover:bg-zinc-50 dark:hover:bg-white/[0.08] disabled:opacity-50 shadow-tactile text-zinc-800 dark:text-zinc-100 text-xs font-medium shrink-0"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            <span>{openDataDirLabel}</span>
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api.openDataDir().catch((e) => onNotify(String(e), "error"))
-                          }
-                          className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-white/[0.04] hover:bg-zinc-50 dark:hover:bg-white/[0.08] disabled:opacity-50 shadow-tactile text-zinc-800 dark:text-zinc-100 text-xs font-medium shrink-0"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5" />
-                          <span>打开目录</span>
-                        </button>
+                        {dirInfo?.dataDir && (
+                          <div className="flex items-center gap-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-white/[0.025] px-2.5 py-1.5">
+                            <code
+                              title={dirInfo.dataDir}
+                              className="flex-1 min-w-0 truncate text-[11px] font-mono text-zinc-600 dark:text-zinc-300 select-all"
+                            >
+                              {dirInfo.dataDir}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={handleCopyDataDir}
+                              title={t("复制路径", "Copy path")}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08] transition shrink-0"
+                            >
+                              {copiedDataDir ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    {t("已复制", "Copied")}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" />
+                                  <span>{t("复制", "Copy")}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -2023,11 +2079,83 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Device ID & Remote Lock Lease Status Card */}
-                    <RemoteLockDeviceCard
-                      status={remoteLock}
-                      onUpdated={onRemoteLockUpdated}
-                    />
+                    {/* Local Data Storage Location Card */}
+                    <div className="rounded-xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-white/[0.02] p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="h-8 w-8 rounded-lg bg-zinc-100 dark:bg-white/[0.06] border border-zinc-200/80 dark:border-white/[0.08] text-zinc-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+                            <HardDrive className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-semibold text-zinc-900 dark:text-white">
+                                {t("本地数据存储位置", "Local Data Location")}
+                              </span>
+                              {dirInfo && (
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium border",
+                                    dirInfo.usingInstallDir
+                                      ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-zinc-100 dark:bg-white/[0.06] border-zinc-200/80 dark:border-white/[0.08] text-zinc-600 dark:text-zinc-400"
+                                  )}
+                                >
+                                  {dirInfo.usingInstallDir
+                                    ? t("程序同级目录", "Portable / App Folder")
+                                    : t("系统数据目录", "System App Data")}
+                                </span>
+                              )}
+                            </div>
+                            {dirInfo && (
+                              <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 font-mono tabular-nums">
+                                {t(
+                                  `数据库 ${formatFileSize(dirInfo.dbSizeBytes)} · 附件 ${formatFileSize(dirInfo.attachmentsSizeBytes)} · 工具台 ${formatFileSize(dirInfo.workbenchCacheBytes)}`,
+                                  `DB ${formatFileSize(dirInfo.dbSizeBytes)} · Files ${formatFileSize(dirInfo.attachmentsSizeBytes)} · Cache ${formatFileSize(dirInfo.workbenchCacheBytes)}`
+                                )}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleOpenDataDir}
+                          className="btn-tactile inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.12] bg-white dark:bg-white/[0.04] hover:bg-zinc-50 dark:hover:bg-white/[0.08] shadow-tactile text-zinc-800 dark:text-zinc-100 text-xs font-medium shrink-0"
+                        >
+                          <FolderOpen className="h-3.5 w-3.5" />
+                          <span>{openDataDirLabel}</span>
+                        </button>
+                      </div>
+                      {dirInfo?.dataDir && (
+                        <div className="flex items-center gap-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/80 dark:bg-white/[0.025] px-2.5 py-1.5">
+                          <code
+                            title={dirInfo.dataDir}
+                            className="flex-1 min-w-0 truncate text-[11px] font-mono text-zinc-600 dark:text-zinc-300 select-all"
+                          >
+                            {dirInfo.dataDir}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={handleCopyDataDir}
+                            title={t("复制路径", "Copy path")}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-zinc-200/60 dark:hover:bg-white/[0.08] transition shrink-0"
+                          >
+                            {copiedDataDir ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  {t("已复制", "Copied")}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>{t("复制", "Copy")}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
                     <div ref={autoCheckRowRef} className="flex items-center justify-between gap-4 px-1 py-1">
                       <div className="min-w-0">

@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@gutenye/ocr-models':
-        specifier: ^1.4.2
-        version: 1.4.2
       '@tauri-apps/api':
         specifier: ^2.2.0
         version: 2.12.5
@@ -506,9 +503,6 @@ packages:
 
   '@fast-csv/parse@4.3.6':
     resolution: {integrity: sha512-uRsLYksqpbDmWaSmzvJcuApSEe38+6NQZBUsuAyMZKqHxH0g1wcJgsKUvN3WC8tewaqFjBMMGrkHmC+T7k8LvA==}
-
-  '@gutenye/ocr-models@1.4.2':
-    resolution: {integrity: sha512-y7cLEpGFOeroavopfCd/ejyZB/UeF6xdn0mBFqVHNOI5wQTv2My+/nKxvxKTtG4DVMBzt9TpOfaX7aZGbuciUw==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -2596,8 +2590,6 @@ snapshots:
       lodash.isnil: 4.0.0
       lodash.isundefined: 3.0.1
       lodash.uniq: 4.5.0
-
-  '@gutenye/ocr-models@1.4.2': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

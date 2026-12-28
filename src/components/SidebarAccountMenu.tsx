@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
-import { LogIn, LogOut, Send, Settings, UserRound } from "lucide-react";
+import { FolderOpen, LogIn, LogOut, Send, Settings, UserRound } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { POPOVER_MOTION, SPRING_SNAPPY, TAP_SCALE_SUBTLE } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -13,6 +13,7 @@ interface SidebarAccountMenuProps {
   avatarUrl: string;
   hasUpdate: boolean;
   onSettings: () => void;
+  onOpenDataDir: () => void;
   onFeedback: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -25,6 +26,7 @@ export function SidebarAccountMenu({
   avatarUrl,
   hasUpdate,
   onSettings,
+  onOpenDataDir,
   onFeedback,
   onSignIn,
   onSignOut,
@@ -90,6 +92,7 @@ export function SidebarAccountMenu({
 
   const items = [
     { label: t("设置", "Settings"), icon: Settings, run: onSettings },
+    { label: t("打开数据目录", "Open Data Folder"), icon: FolderOpen, run: onOpenDataDir },
     { label: t("意见反馈", "Feedback"), icon: Send, run: onFeedback },
     isAdmin
       ? { label: t("退出登录", "Sign Out"), icon: LogOut, run: onSignOut }

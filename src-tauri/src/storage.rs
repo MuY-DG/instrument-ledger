@@ -6,6 +6,25 @@ use rusqlite::Connection;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoragePlatform {
+    Windows,
+    MacOs,
+    Other,
+}
+
+impl StoragePlatform {
+    fn current() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Other
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedAppPaths {
     pub data_dir: PathBuf,
@@ -28,34 +47,79 @@ fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
+/// On macOS, extracts the directory containing the `.app` bundle when running from a
+/// packaged app (e.g. `/Applications/InstrumentLedger.app/Contents/MacOS/instrument-ledger`
+/// -> `/Applications`). Returns `None` under Gatekeeper App Translocation or outside a
+/// `.app` bundle (such as `cargo run` / `tauri dev`).
+fn resolve_macos_bundle_parent_dir(exe_path: &Path) -> Option<PathBuf> {
+    let raw = exe_path.to_string_lossy();
+    if raw.contains("/AppTranslocation/") || raw.contains("\\AppTranslocation\\") {
+        return None;
+    }
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
+        return None;
+    }
+    let app_bundle = contents_dir.parent()?;
+    let is_app = app_bundle
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
+    if !is_app {
+        return None;
+    }
+    app_bundle.parent().map(Path::to_path_buf)
+}
+
 /// Resolves the active application data directory (and Windows WebView2 directory).
 ///
 /// - On Windows: prefers `<install_dir>/data` and `<install_dir>/webview` next to the
 ///   executable so all application data lives at the installation location by default.
-///   Falls back to `app_data_dir/data` if the installation directory is not writable.
-/// - On macOS/Linux: uses the standard `app_data_dir/data`.
+/// - On macOS: prefers `<bundle_parent_dir>/InstrumentLedger-Data` alongside `InstrumentLedger.app`
+///   so data stays portable with the app without ever being wiped by `.app` updates/replacements.
+/// - Falls back to `app_data_dir/data` if the app directory is read-only (e.g. mounted DMG,
+///   App Translocation, or non-writable system path) or in local dev builds.
 pub fn resolve_app_paths_with_platform(
-    is_windows: bool,
+    platform: StoragePlatform,
     exe_path: Option<&Path>,
     app_data_dir: &Path,
 ) -> ResolvedAppPaths {
-    if is_windows {
-        if let Some(exe_dir) = exe_path.and_then(|p| p.parent()) {
-            let install_data_dir = exe_dir.join("data");
-            if is_dir_writable(&install_data_dir) {
-                let install_webview_dir = exe_dir.join("webview");
-                let webview_data_dir = if is_dir_writable(&install_webview_dir) {
-                    Some(install_webview_dir)
-                } else {
-                    None
-                };
-                return ResolvedAppPaths {
-                    data_dir: install_data_dir,
-                    webview_data_dir,
-                    using_install_dir: true,
-                };
+    match platform {
+        StoragePlatform::Windows => {
+            if let Some(exe_dir) = exe_path.and_then(|p| p.parent()) {
+                let install_data_dir = exe_dir.join("data");
+                if is_dir_writable(&install_data_dir) {
+                    let install_webview_dir = exe_dir.join("webview");
+                    let webview_data_dir = if is_dir_writable(&install_webview_dir) {
+                        Some(install_webview_dir)
+                    } else {
+                        None
+                    };
+                    return ResolvedAppPaths {
+                        data_dir: install_data_dir,
+                        webview_data_dir,
+                        using_install_dir: true,
+                    };
+                }
             }
         }
+        StoragePlatform::MacOs => {
+            if let Some(bundle_parent) = exe_path.and_then(resolve_macos_bundle_parent_dir) {
+                let sibling_data_dir = bundle_parent.join("InstrumentLedger-Data");
+                if is_dir_writable(&sibling_data_dir) {
+                    return ResolvedAppPaths {
+                        data_dir: sibling_data_dir,
+                        webview_data_dir: None,
+                        using_install_dir: true,
+                    };
+                }
+            }
+        }
+        StoragePlatform::Other => {}
     }
 
     ResolvedAppPaths {
@@ -66,9 +130,17 @@ pub fn resolve_app_paths_with_platform(
 }
 
 pub fn resolve_app_paths(app_data_dir: &Path) -> ResolvedAppPaths {
+    // Keep local `tauri dev` / debug builds from writing runtime data into `src-tauri/target/debug`.
+    if cfg!(debug_assertions) {
+        return ResolvedAppPaths {
+            data_dir: app_data_dir.join("data"),
+            webview_data_dir: None,
+            using_install_dir: false,
+        };
+    }
     let exe_path = std::env::current_exe().ok();
     resolve_app_paths_with_platform(
-        cfg!(target_os = "windows"),
+        StoragePlatform::current(),
         exe_path.as_deref(),
         app_data_dir,
     )
@@ -96,8 +168,8 @@ fn copy_tree_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// One-time automatic migration from legacy `%APPDATA%/<bundle-id>/data` into
-/// `<install_dir>/data` on Windows when upgrading from an earlier release.
+/// One-time automatic migration from legacy system `app_data_dir/data` into the
+/// portable app-sibling data directory on Windows & macOS when upgrading from an earlier release.
 pub fn migrate_legacy_data_dir_if_needed(
     legacy_data_dir: &Path,
     target_data_dir: &Path,
@@ -121,7 +193,14 @@ pub fn migrate_legacy_data_dir_if_needed(
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
-    for folder in ["images", "reports", "app_icons", "workbench", "sync_backups"] {
+    for folder in [
+        "images",
+        "reports",
+        "app_icons",
+        "workbench",
+        "sync_backups",
+        "ocr_models",
+    ] {
         let src_dir = legacy_data_dir.join(folder);
         if src_dir.is_dir() {
             copy_tree_recursive(&src_dir, &target_data_dir.join(folder))?;
@@ -134,6 +213,20 @@ pub fn migrate_legacy_data_dir_if_needed(
         if !target_sync_cfg.exists() {
             fs::copy(&legacy_sync_cfg, &target_sync_cfg)
                 .map_err(|e| format!("迁移同步配置失败: {}", e))?;
+        }
+    }
+
+    let legacy_device_key = legacy_data_dir.join(".device.key");
+    if legacy_device_key.is_file() {
+        let target_device_key = target_data_dir.join(".device.key");
+        if !target_device_key.exists() {
+            fs::copy(&legacy_device_key, &target_device_key)
+                .map_err(|e| format!("迁移设备密钥失败: {}", e))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&target_device_key, fs::Permissions::from_mode(0o600));
+            }
         }
     }
 
@@ -375,24 +468,66 @@ mod tests {
     fn test_resolve_app_paths_platform_defaults() {
         let root = std::env::temp_dir().join(format!("inst_paths_test_{}", Uuid::new_v4()));
         let install_dir = root.join("install");
-        let exe_path = install_dir.join("InstrumentLedger.exe");
+        let win_exe_path = install_dir.join("InstrumentLedger.exe");
+        let mac_parent_dir = root.join("mac_apps");
+        let mac_exe_path = mac_parent_dir
+            .join("InstrumentLedger.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("instrument-ledger");
+        let mac_translocated_exe = root
+            .join("AppTranslocation")
+            .join("UUID-1234")
+            .join("d")
+            .join("InstrumentLedger.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("instrument-ledger");
         let app_data_dir = root.join("roaming_app_data");
         fs::create_dir_all(&install_dir).unwrap();
+        fs::create_dir_all(mac_exe_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(mac_translocated_exe.parent().unwrap()).unwrap();
 
-        // Non-Windows always uses app_data_dir/data and system default WebView dir
-        let mac_paths = resolve_app_paths_with_platform(false, Some(&exe_path), &app_data_dir);
-        assert!(!mac_paths.using_install_dir);
-        assert_eq!(mac_paths.data_dir, app_data_dir.join("data"));
+        // macOS packaged .app prefers <bundle_parent>/InstrumentLedger-Data
+        let mac_paths = resolve_app_paths_with_platform(
+            StoragePlatform::MacOs,
+            Some(&mac_exe_path),
+            &app_data_dir,
+        );
+        assert!(mac_paths.using_install_dir);
+        assert_eq!(mac_paths.data_dir, mac_parent_dir.join("InstrumentLedger-Data"));
         assert_eq!(mac_paths.webview_data_dir, None);
 
+        // macOS App Translocation and non-.app dev binaries fall back to app_data_dir/data
+        let mac_translocated = resolve_app_paths_with_platform(
+            StoragePlatform::MacOs,
+            Some(&mac_translocated_exe),
+            &app_data_dir,
+        );
+        assert!(!mac_translocated.using_install_dir);
+        assert_eq!(mac_translocated.data_dir, app_data_dir.join("data"));
+
+        let mac_dev = resolve_app_paths_with_platform(
+            StoragePlatform::MacOs,
+            Some(&win_exe_path),
+            &app_data_dir,
+        );
+        assert!(!mac_dev.using_install_dir);
+        assert_eq!(mac_dev.data_dir, app_data_dir.join("data"));
+
         // Windows prefers <install_dir>/data and <install_dir>/webview when writable
-        let win_paths = resolve_app_paths_with_platform(true, Some(&exe_path), &app_data_dir);
+        let win_paths = resolve_app_paths_with_platform(
+            StoragePlatform::Windows,
+            Some(&win_exe_path),
+            &app_data_dir,
+        );
         assert!(win_paths.using_install_dir);
         assert_eq!(win_paths.data_dir, install_dir.join("data"));
         assert_eq!(win_paths.webview_data_dir, Some(install_dir.join("webview")));
 
         // Windows falls back to app_data_dir/data if exe_path is missing
-        let win_fallback = resolve_app_paths_with_platform(true, None, &app_data_dir);
+        let win_fallback =
+            resolve_app_paths_with_platform(StoragePlatform::Windows, None, &app_data_dir);
         assert!(!win_fallback.using_install_dir);
         assert_eq!(win_fallback.data_dir, app_data_dir.join("data"));
         assert_eq!(win_fallback.webview_data_dir, None);

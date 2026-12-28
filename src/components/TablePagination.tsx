@@ -106,10 +106,10 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
   );
 
   return (
-    <div className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2">
-      <div className="col-start-1 row-start-1 flex items-center gap-1.5">
+    <div className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3">
+      <div className="col-start-1 row-start-1 flex items-center gap-2">
         <div
-          className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400"
+          className="inline-flex items-center gap-1 whitespace-nowrap text-[13px] tabular-nums text-zinc-500 dark:text-zinc-400"
           title={
             isFiltered
               ? t(
@@ -122,7 +122,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
           {!isEn && <span>共</span>}
           <SlidingNumber
             value={totalItems}
-            className="font-mono font-semibold text-zinc-800 dark:text-zinc-100"
+            className="font-mono font-semibold text-zinc-900 dark:text-zinc-100"
           />
           {isFiltered && (
             <span className="font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
@@ -137,7 +137,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
       {totalItems > 0 && !isShowAll && totalPages > 1 && (
         <nav
           aria-label={t("台账分页导航", "Pagination")}
-          className="col-start-2 row-start-1 inline-flex h-7 min-w-0 max-w-full items-center gap-0.5 justify-self-end rounded-full border border-zinc-200/95 bg-white p-[2px] dark:border-white/[0.1] dark:bg-white/[0.04]"
+          className="col-start-2 row-start-1 inline-flex h-8 min-w-0 max-w-full items-center gap-0.5 justify-self-end rounded-full border border-zinc-200/95 bg-white p-[3px] dark:border-white/[0.1] dark:bg-white/[0.04]"
         >
           <button
             type="button"
@@ -145,9 +145,9 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
             onClick={() => onPageChange(Math.max(1, currentPage - 1))}
             aria-label={t("上一页", "Previous page")}
             title={t("上一页", "Previous page")}
-            className="btn-tactile size-[22px] shrink-0 rounded-full inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08] disabled:opacity-30 disabled:pointer-events-none transition-colors"
+            className="btn-tactile size-[26px] shrink-0 rounded-full inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08] disabled:opacity-30 disabled:pointer-events-none transition-colors"
           >
-            <ChevronLeft className="h-3.5 w-3.5" />
+            <ChevronLeft className="h-4 w-4" />
           </button>
 
           <div className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto">
@@ -156,7 +156,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
                 return (
                   <span
                     key={token}
-                    className="px-1 text-[11px] font-mono text-zinc-400 dark:text-zinc-600 select-none"
+                    className="px-1.5 text-[12.5px] font-mono text-zinc-400 dark:text-zinc-600 select-none"
                   >
                     ···
                   </span>
@@ -172,7 +172,7 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
                   aria-current={active ? "page" : undefined}
                   onClick={() => onPageChange(token)}
                   className={cn(
-                    "relative inline-flex h-[22px] min-w-[22px] px-1 shrink-0 items-center justify-center rounded-full font-mono text-[11px] tabular-nums transition-colors focus-visible:outline-offset-[-2px]",
+                    "relative inline-flex h-[26px] min-w-[26px] px-1.5 shrink-0 items-center justify-center rounded-full font-mono text-[12.5px] tabular-nums transition-colors focus-visible:outline-offset-[-2px]",
                     active
                       ? "font-semibold text-white dark:text-zinc-950"
                       : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
@@ -197,9 +197,9 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
             onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
             aria-label={t("下一页", "Next page")}
             title={t("下一页", "Next page")}
-            className="btn-tactile size-[22px] shrink-0 rounded-full inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08] disabled:opacity-30 disabled:pointer-events-none transition-colors"
+            className="btn-tactile size-[26px] shrink-0 rounded-full inline-flex items-center justify-center text-zinc-500 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08] disabled:opacity-30 disabled:pointer-events-none transition-colors"
           >
-            <ChevronRight className="h-3.5 w-3.5" />
+            <ChevronRight className="h-4 w-4" />
           </button>
         </nav>
       )}
@@ -210,10 +210,10 @@ export const TablePagination: React.FC<TablePaginationProps> = ({
           value={pageSize}
           options={pageSizeOptions}
           onChange={onPageSizeChange}
-          size="xs"
+          size="sm"
           align="right"
-          className="col-start-3 row-start-1 h-7 w-[92px] bg-white px-2.5 py-0 text-[11px] tabular-nums shadow-none dark:bg-white/[0.04]"
-          menuClassName="min-w-[112px]"
+          className="col-start-3 row-start-1 h-8 w-[104px] bg-white px-3 py-0 text-[12.5px] tabular-nums shadow-none dark:bg-white/[0.04]"
+          menuClassName="min-w-[116px]"
         />
       )}
     </div>

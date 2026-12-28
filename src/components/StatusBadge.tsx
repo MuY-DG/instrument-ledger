@@ -27,7 +27,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = React.memo(({ info, compa
             "bg-[var(--tier-bg)] dark:bg-[var(--tier-bg-dark)]",
             "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]",
             "border-[var(--tier-border)] dark:border-[var(--tier-border-dark)]",
-            compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-0.5 text-[11.5px]"
+            compact ? "px-2 py-0.5 text-[11.5px]" : "px-2.5 py-0.5 text-[12.5px]"
           )}
         >
           <span className="relative flex h-1.5 w-1.5 shrink-0">
@@ -49,7 +49,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = React.memo(({ info, compa
         </span>
 
         {!compact && info.detailText && (
-          <span className="text-[11px] font-mono tabular-nums pl-0.5 whitespace-nowrap font-medium text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]">
+          <span className="text-[12px] font-mono tabular-nums pl-0.5 whitespace-nowrap font-medium text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]">
             {info.detailText}
           </span>
         )}
@@ -95,7 +95,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = React.memo(({ info, compa
       <span
         className={cn(
           "inline-flex items-center gap-1.5 rounded-full border font-medium whitespace-nowrap transition-colors",
-          compact ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-0.5 text-[11.5px]",
+          compact ? "px-2 py-0.5 text-[11.5px]" : "px-2.5 py-0.5 text-[12.5px]",
           s.pill
         )}
       >
@@ -122,7 +122,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = React.memo(({ info, compa
       {!compact && info.detailText && (
         <span
           className={cn(
-            "text-[11px] font-mono tabular-nums pl-0.5 whitespace-nowrap",
+            "text-[12px] font-mono tabular-nums pl-0.5 whitespace-nowrap",
             s.sub
           )}
         >

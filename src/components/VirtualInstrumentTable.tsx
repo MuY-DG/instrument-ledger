@@ -16,8 +16,8 @@ import { PrecisionCheckbox } from "@/components/ui/FormControls";
 import { CopyButton } from "@/components/ui/InteractiveControls";
 import type { CategoryTab, Instrument } from "@/types";
 
-const ROW_HEIGHT = 66;
-const HEADER_HEIGHT = 37;
+const ROW_HEIGHT = 76;
+const HEADER_HEIGHT = 44;
 const DEFAULT_VIRTUALIZE_THRESHOLD = 50;
 
 // Directional overscan: allocate larger lookahead in scroll direction
@@ -30,7 +30,7 @@ const REFILL_STEP = 4;
 
 // Pixel-aligned CSS Grid with leading selection checkbox column + sequence + 3 elastic columns + utility columns
 const TABLE_GRID_COLS =
-  "grid-cols-[48px_46px_minmax(152px,22fr)_minmax(124px,16fr)_minmax(122px,18fr)_138px_122px_120px_130px_108px]";
+  "grid-cols-[52px_50px_minmax(176px,23fr)_minmax(146px,17fr)_minmax(146px,18fr)_148px_132px_132px_132px_118px]";
 
 interface WindowRange {
   start: number;
@@ -146,7 +146,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         {/* Row Selection Checkbox (supports Shift+Click range selection) */}
         <div
           role="cell"
-          className="flex h-full items-center pl-7"
+          className="flex h-full items-center pl-8"
           onClick={(e) => {
             e.stopPropagation();
             if ((e.target as HTMLElement).closest("button")) return;
@@ -172,29 +172,29 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         {/* Sequence Number */}
         <div
           role="cell"
-          className="py-2.5 px-1.5 font-mono tabular-nums text-[11.5px] text-zinc-400 dark:text-zinc-600 whitespace-nowrap"
+          className="py-3 px-2 font-mono tabular-nums text-[13px] text-zinc-400 dark:text-zinc-500 whitespace-nowrap"
         >
           {String(rowNumber).padStart(2, "0")}
         </div>
 
         {/* Name & Department */}
-        <div role="cell" className="py-2.5 px-3 min-w-0 overflow-hidden">
-          <div className="flex items-center gap-1.5 min-w-0">
+        <div role="cell" className="py-3 px-3.5 min-w-0 overflow-hidden">
+          <div className="flex items-center gap-2 min-w-0">
             <span
-              className="font-medium text-zinc-900 dark:text-zinc-100 text-[13px] tracking-tight truncate"
+              className="font-semibold text-zinc-900 dark:text-zinc-50 text-[14.5px] tracking-tight truncate"
               title={inst.name}
             >
               {inst.name}
             </span>
             {showCategoryBadge && (
-              <span className="px-1.5 py-0.2 rounded border border-zinc-200/80 dark:border-white/[0.09] text-[10px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
+              <span className="px-1.5 py-0.5 rounded-md border border-zinc-200/80 dark:border-white/[0.09] text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
                 {inst.category === "fixture" ? t("检具", "Fixture") : t("量具", "Gauge")}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2 mt-1 text-[11px] text-zinc-500 dark:text-zinc-400 min-w-0">
+          <div className="flex items-center gap-2 mt-1 text-[12.5px] text-zinc-500 dark:text-zinc-400 min-w-0">
             {inst.department && (
-              <span className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-300 shrink-0 max-w-[100px] truncate">
+              <span className="px-2 py-0.5 rounded-md bg-zinc-100/90 dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-300 shrink-0 max-w-[116px] truncate leading-none">
                 {inst.department}
               </span>
             )}
@@ -210,10 +210,10 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         </div>
 
         {/* Serial No & Spec */}
-        <div role="cell" className="py-2.5 px-3 min-w-0 overflow-hidden">
+        <div role="cell" className="py-3 px-3.5 min-w-0 overflow-hidden">
           <div className="flex items-center gap-1 min-w-0">
             <div
-              className="font-mono tabular-nums text-xs font-medium text-zinc-800 dark:text-zinc-200 truncate"
+              className="font-mono tabular-nums text-[13.5px] font-medium text-zinc-800 dark:text-zinc-200 truncate"
               title={inst.serialNo}
             >
               {inst.serialNo || "—"}
@@ -227,7 +227,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
             )}
           </div>
           <div
-            className="text-[11px] text-zinc-400 dark:text-zinc-500 mt-0.5 truncate"
+            className="text-[12.5px] text-zinc-400 dark:text-zinc-500 mt-0.5 truncate"
             title={inst.modelSpec}
           >
             {inst.modelSpec || "—"}
@@ -235,7 +235,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         </div>
 
         {/* Location + Photo Thumbnail */}
-        <div role="cell" className="py-2.5 px-3 min-w-0 overflow-hidden">
+        <div role="cell" className="py-3 px-3.5 min-w-0 overflow-hidden">
           <div className="flex items-center gap-2.5 min-w-0">
             <LocationThumb
               photoPath={inst.photoPath}
@@ -244,7 +244,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
             />
             <div className="min-w-0 flex-1">
               <div
-                className="text-xs text-zinc-700 dark:text-zinc-200 truncate"
+                className="text-[13.5px] text-zinc-700 dark:text-zinc-200 truncate"
                 title={inst.location}
               >
                 {inst.location || (
@@ -255,7 +255,7 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
               </div>
               {inst.calAgency && (
                 <div
-                  className="text-[10.5px] text-zinc-400 dark:text-zinc-500 truncate mt-0.5"
+                  className="text-[12px] text-zinc-400 dark:text-zinc-500 truncate mt-0.5"
                   title={inst.calAgency}
                 >
                   {inst.calAgency}
@@ -266,12 +266,12 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         </div>
 
         {/* Last Cal Date + Method + Cycle */}
-        <div role="cell" className="py-2.5 px-3 whitespace-nowrap">
-          <div className="font-mono tabular-nums text-xs text-zinc-700 dark:text-zinc-300">
+        <div role="cell" className="py-3 px-3.5 whitespace-nowrap">
+          <div className="font-mono tabular-nums text-[13.5px] text-zinc-700 dark:text-zinc-300">
             {inst.lastCalDate || "—"}
           </div>
-          <div className="flex items-center gap-1.5 mt-1 text-[10.5px] text-zinc-500 dark:text-zinc-400">
-            <span className="px-1.5 py-0.2 rounded bg-zinc-100 dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-300 font-medium">
+          <div className="flex items-center gap-1.5 mt-1 text-[12px] text-zinc-500 dark:text-zinc-400">
+            <span className="px-1.5 py-0.5 rounded-md bg-zinc-100 dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-300 font-medium leading-none">
               {calTypeLabel(inst.calibrationType, locale)}
             </span>
             {inst.calCycleMonths > 0 && !inst.exemptCalibration && (
@@ -285,14 +285,14 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         {/* Next Cal Date */}
         <div
           role="cell"
-          className="py-2.5 px-3 font-mono tabular-nums text-xs whitespace-nowrap"
+          className="py-3 px-3.5 font-mono tabular-nums text-[13.5px] whitespace-nowrap"
         >
           {inst.exemptCalibration ? (
             <span className="text-zinc-400 dark:text-zinc-600">—</span>
           ) : (
             <span
               className={cn(
-                "font-medium",
+                "font-semibold",
                 statusInfo.status === "expired"
                   ? "text-rose-600 dark:text-rose-400"
                   : statusInfo.status === "warning" && tierVisuals
@@ -306,21 +306,21 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         </div>
 
         {/* Precision Status Badge */}
-        <div role="cell" className="py-2.5 px-3">
+        <div role="cell" className="py-3 px-3.5">
           <StatusBadge info={statusInfo} />
         </div>
 
         {/* Report Attachments */}
         <div
           role="cell"
-          className="py-2.5 px-3"
+          className="py-3 px-3.5"
           onClick={(e) => e.stopPropagation()}
         >
           {inst.reportCount > 0 ? (
             <button
               type="button"
               onClick={() => onOpenReport(inst)}
-              className="btn-tactile inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-zinc-700 dark:text-zinc-200 text-[11.5px] font-medium max-w-[122px]"
+              className="btn-tactile inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-zinc-700 dark:text-zinc-200 text-[12.5px] font-medium max-w-[126px]"
               title={`点击预览最新报告：${inst.latestReportName || ""}`}
             >
               <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
@@ -332,13 +332,13 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
             <button
               type="button"
               onClick={() => onOpenReport(inst)}
-              className="btn-tactile inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 text-[11.5px]"
+              className="btn-tactile inline-flex items-center gap-1 px-3 py-1 rounded-full border border-dashed border-zinc-300 dark:border-zinc-700 hover:border-zinc-400 dark:hover:border-zinc-500 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 text-[12.5px]"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="h-3.5 w-3.5" />
               <span>{t("上传", "Upload")}</span>
             </button>
           ) : (
-            <span className="text-[11.5px] text-zinc-300 dark:text-zinc-700">
+            <span className="text-[13px] text-zinc-300 dark:text-zinc-700">
               —
             </span>
           )}
@@ -347,35 +347,35 @@ const InstrumentRow: React.FC<InstrumentRowProps> = React.memo(
         {/* Row Actions */}
         <div
           role="cell"
-          className="py-2.5 pl-3 pr-7 text-right whitespace-nowrap"
+          className="py-3 pl-3 pr-8 text-right whitespace-nowrap"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="inline-flex items-center gap-0.5 opacity-65 group-hover:opacity-100 transition-opacity duration-150">
+          <div className="inline-flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity duration-150">
             <button
               type="button"
               onClick={() => onView(inst)}
-              className="btn-tactile grid size-7 place-items-center rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
+              className="btn-tactile grid size-8 place-items-center rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
               title="查看完整档案"
             >
-              <Eye className="h-3.5 w-3.5" />
+              <Eye className="h-4 w-4" />
             </button>
             {isAdmin && (
               <>
                 <button
                   type="button"
                   onClick={() => onEdit(inst)}
-                  className="btn-tactile grid size-7 place-items-center rounded-lg text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-500/10"
+                  className="btn-tactile grid size-8 place-items-center rounded-lg text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-500/10"
                   title="编辑记录"
                 >
-                  <Edit3 className="h-3.5 w-3.5" />
+                  <Edit3 className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => onDelete(inst)}
-                  className="btn-tactile grid size-7 place-items-center rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10"
+                  className="btn-tactile grid size-8 place-items-center rounded-lg text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10"
                   title="删除记录"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Trash2 className="h-4 w-4" />
                 </button>
               </>
             )}
@@ -627,7 +627,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
         role="table"
         aria-rowcount={total}
         className={cn(
-          "w-full min-w-[1110px] text-left",
+          "w-full min-w-[1180px] text-left",
           total === 0 && "flex flex-1 flex-col",
           hasSelection && "pb-16"
         )}
@@ -635,18 +635,18 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
         {/* Solid opaque sticky header — eliminates per-frame WKWebView backdrop-filter readback */}
         <div
           role="rowgroup"
-          className="sticky top-0 z-10 border-b border-zinc-100 bg-white dark:border-white/[0.06] dark:bg-[#09090b]"
+          className="sticky top-0 z-10 border-b border-zinc-200/80 bg-[#fafafa] dark:border-white/[0.07] dark:bg-[#101014]"
         >
           <div
             role="row"
             className={cn(
-              "grid items-center text-[11px] font-medium text-zinc-400 dark:text-zinc-500 select-none",
+              "grid items-center text-[13px] font-semibold text-zinc-500 dark:text-zinc-400 select-none",
               TABLE_GRID_COLS
             )}
           >
             <div
               role="columnheader"
-              className="flex items-center py-2.5 pl-7"
+              className="flex items-center py-3 pl-8"
             >
               <PrecisionCheckbox
                 checked={allVisibleSelected}
@@ -657,10 +657,10 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 onChange={() => onToggleSelectAllVisible()}
               />
             </div>
-            <div role="columnheader" className="py-2.5 px-1.5 font-mono">
+            <div role="columnheader" className="py-3 px-2 font-mono">
               #
             </div>
-            <div role="columnheader" className="flex items-center py-1.5 px-3">
+            <div role="columnheader" className="flex items-center py-2 px-3.5">
               {headerFilterContext ? (
                 <TableColumnFilter
                   column="equipment"
@@ -672,7 +672,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 t("设备与使用部门", "Equipment & Dept")
               )}
             </div>
-            <div role="columnheader" className="flex items-center py-1.5 px-3">
+            <div role="columnheader" className="flex items-center py-2 px-3.5">
               {headerFilterContext ? (
                 <TableColumnFilter
                   column="serial"
@@ -684,7 +684,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 t("编号 / 型号规格", "Serial / Spec")
               )}
             </div>
-            <div role="columnheader" className="flex items-center py-1.5 px-3">
+            <div role="columnheader" className="flex items-center py-2 px-3.5">
               {headerFilterContext ? (
                 <TableColumnFilter
                   column="location"
@@ -696,7 +696,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 t("存放位置", "Location")
               )}
             </div>
-            <div role="columnheader" className="flex items-center py-1.5 px-3">
+            <div role="columnheader" className="flex items-center py-2 px-3.5">
               {headerFilterContext ? (
                 <TableColumnFilter
                   column="lastCal"
@@ -708,7 +708,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 t("上次校验 / 周期", "Last Cal / Cycle")
               )}
             </div>
-            <div role="columnheader" className="flex items-center py-1.5 px-3">
+            <div role="columnheader" className="flex items-center py-2 px-3.5">
               {headerFilterContext ? (
                 <TableColumnFilter
                   column="nextCal"
@@ -739,7 +739,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 </span>
               )}
             </div>
-            <div role="columnheader" className="flex items-center py-1.5 px-3">
+            <div role="columnheader" className="flex items-center py-2 px-3.5">
               {headerFilterContext ? (
                 <TableColumnFilter
                   column="status"
@@ -752,7 +752,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 t("效期状态", "Status")
               )}
             </div>
-            <div role="columnheader" className="flex items-center py-1.5 px-3">
+            <div role="columnheader" className="flex items-center py-2 px-3.5">
               {headerFilterContext ? (
                 <TableColumnFilter
                   column="report"
@@ -765,7 +765,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
                 t("校验报告", "Reports")
               )}
             </div>
-            <div role="columnheader" className="py-2.5 pl-3 pr-7 text-right">
+            <div role="columnheader" className="py-3 pl-3 pr-8 text-right">
               {t("操作", "Actions")}
             </div>
           </div>
@@ -773,11 +773,11 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
 
         {/* Body: GPU translate3d positioning in virtual mode, zero-overhead native flow in paged mode */}
         {total === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
-            <p className="text-[13.5px] font-semibold text-zinc-900 dark:text-zinc-100">
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
+            <p className="text-[15.5px] font-semibold text-zinc-900 dark:text-zinc-100">
               {t("没有找到匹配的设备记录", "No matching equipment records")}
             </p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="text-[13.5px] text-zinc-500 dark:text-zinc-400">
               {t(
                 "请尝试调整搜索关键词或表头筛选条件",
                 "Try adjusting your search query or active column filters"
@@ -787,7 +787,7 @@ export const VirtualInstrumentTable: React.FC<VirtualInstrumentTableProps> = ({
               <button
                 type="button"
                 onClick={onResetFilters}
-                className="btn-tactile mt-1 rounded-full bg-zinc-100 px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:text-zinc-100 dark:hover:bg-white/[0.14]"
+                className="btn-tactile mt-1 rounded-full bg-zinc-100 px-4 py-2 text-[13.5px] font-medium text-zinc-800 transition-colors hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:text-zinc-100 dark:hover:bg-white/[0.14]"
               >
                 {t("重置筛选", "Reset Filters")}
               </button>

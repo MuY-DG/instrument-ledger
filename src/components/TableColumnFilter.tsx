@@ -1318,23 +1318,23 @@ export const TableColumnFilter: React.FC<ColumnFilterPopoverProps> = ({
         title={t(`筛选：${label}`, `Filter: ${label}`)}
         onClick={handleToggleOpen}
         className={cn(
-          "group/th -ml-1.5 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/45",
+          "group/th -ml-1.5 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-[13px] font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400/45",
           active
             ? "bg-zinc-900/[0.075] text-zinc-950 ring-1 ring-inset ring-zinc-900/[0.1] hover:bg-zinc-900/[0.11] dark:bg-white/[0.13] dark:text-white dark:ring-white/[0.15] dark:hover:bg-white/[0.18]"
             : open
               ? "bg-zinc-100 text-zinc-800 dark:bg-white/[0.09] dark:text-zinc-100"
-              : "text-zinc-400 hover:bg-zinc-100/80 hover:text-zinc-700 dark:text-zinc-500 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+              : "text-zinc-500 hover:bg-zinc-200/60 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
         )}
       >
         <span>{label}</span>
         <ListFilter
           className={cn(
-            "h-3 w-3 shrink-0 transition-colors",
+            "h-3.5 w-3.5 shrink-0 transition-colors",
             active
               ? "text-zinc-900 dark:text-white"
               : open
                 ? "text-zinc-600 dark:text-zinc-200"
-                : "text-zinc-300 group-hover/th:text-zinc-500 dark:text-zinc-600 dark:group-hover/th:text-zinc-300"
+                : "text-zinc-400 group-hover/th:text-zinc-600 dark:text-zinc-500 dark:group-hover/th:text-zinc-300"
           )}
         />
       </motion.button>

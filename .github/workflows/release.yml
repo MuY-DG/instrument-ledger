@@ -7,9 +7,18 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "发布标签版本号（例如 v1.3.0；留空则仅构建 macOS & Windows 安装包产物，不创建 Release）"
+        description: "发布标签版本号（例如 v2.0.0；留空则仅构建安装包产物，不创建 Release）"
         required: false
         default: ""
+      platforms:
+        description: "目标平台（all = macOS + Windows，macos = 仅 macOS，windows = 仅 Windows）"
+        type: choice
+        required: false
+        default: "all"
+        options:
+          - all
+          - macos
+          - windows
       draft:
         description: "是否发布为草稿 Release（仅在填写版本号时生效）"
         type: boolean
@@ -24,22 +33,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      platforms: ${{ steps.set-matrix.outputs.platforms }}
+    steps:
+      - name: Select target platforms
+        id: set-matrix
+        shell: bash
+        run: |
+          PLATFORMS="${{ inputs.platforms || 'all' }}"
+          echo "platforms=${PLATFORMS}" >> "$GITHUB_OUTPUT"
+          case "$PLATFORMS" in
+            macos)
+              echo 'matrix={"include":[{"name":"macos-universal","platform":"macos-latest","rust_targets":"aarch64-apple-darwin,x86_64-apple-darwin","args":"--target universal-apple-darwin --bundles app,dmg","bundle_dir":"src-tauri/target/universal-apple-darwin/release/bundle"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            windows)
+              echo 'matrix={"include":[{"name":"windows-x64","platform":"windows-latest","rust_targets":"x86_64-pc-windows-msvc","args":"--target x86_64-pc-windows-msvc --bundles nsis","bundle_dir":"src-tauri/target/x86_64-pc-windows-msvc/release/bundle"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo 'matrix={"include":[{"name":"macos-universal","platform":"macos-latest","rust_targets":"aarch64-apple-darwin,x86_64-apple-darwin","args":"--target universal-apple-darwin --bundles app,dmg","bundle_dir":"src-tauri/target/universal-apple-darwin/release/bundle"},{"name":"windows-x64","platform":"windows-latest","rust_targets":"x86_64-pc-windows-msvc","args":"--target x86_64-pc-windows-msvc --bundles nsis","bundle_dir":"src-tauri/target/x86_64-pc-windows-msvc/release/bundle"}]}' >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
   build-tauri:
     name: Build (${{ matrix.name }})
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: macos-universal
-            platform: macos-latest
-            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
-            args: "--target universal-apple-darwin --bundles app,dmg"
-            bundle_dir: "src-tauri/target/universal-apple-darwin/release/bundle"
-          - name: windows-x64
-            platform: windows-latest
-            rust_targets: "x86_64-pc-windows-msvc"
-            args: "--target x86_64-pc-windows-msvc --bundles nsis"
-            bundle_dir: "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.platform }}
 
@@ -90,18 +114,7 @@ jobs:
           CI: true
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-          MANDATORY_TOTP_SECRET: ${{ secrets.MANDATORY_TOTP_SECRET }}
-          REMOTE_LOCK_ENDPOINT: ${{ secrets.REMOTE_LOCK_ENDPOINT }}
-          REMOTE_LOCK_PUBLIC_KEY: ${{ secrets.REMOTE_LOCK_PUBLIC_KEY }}
-          REMOTE_LOCK_BOOTSTRAP_URL: ${{ secrets.REMOTE_LOCK_BOOTSTRAP_URL }}
-          REMOTE_LOCK_DEFAULT_GRACE_HOURS: ${{ secrets.REMOTE_LOCK_DEFAULT_GRACE_HOURS }}
-          REMOTE_LOCK_TOTP_SECRET: ${{ secrets.REMOTE_LOCK_TOTP_SECRET }}
-        run: |
-          if [ -z "${MANDATORY_TOTP_SECRET:-}" ]; then
-            echo "::error::Missing GitHub Actions Secret MANDATORY_TOTP_SECRET"
-            exit 1
-          fi
-          pnpm tauri build ${{ matrix.args }}
+        run: pnpm tauri build ${{ matrix.args }}
 
       - name: Stage installer & updater artifacts
         shell: bash
@@ -146,7 +159,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: build-tauri
+    needs: [prepare, build-tauri]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag_name != '')
 
@@ -169,6 +182,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag_name }}
           INPUT_DRAFT: ${{ inputs.draft }}
+          TARGET_PLATFORMS: ${{ needs.prepare.outputs.platforms }}
         run: |
           set -euo pipefail
 
@@ -179,12 +193,19 @@ jobs:
           fi
           export TAG
 
-          echo "Publishing Release for tag: ${TAG}"
+          echo "Publishing Release for tag: ${TAG} (platforms: ${TARGET_PLATFORMS})"
           ls -lh release-assets/
 
           # actions/checkout@v4 overwrites refs/tags/${TAG} with the peeled commit SHA;
           # force-fetch the tag ref so annotated tag messages remain intact.
           git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
+
+          # If the Release already exists (e.g. publishing macOS first and Windows later),
+          # fetch its existing latest.json so we merge rather than drop the other platform.
+          rm -f existing-latest.json
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release download "${TAG}" -p "latest.json" -O existing-latest.json || true
+          fi
 
           python3 - <<'PY'
           import glob
@@ -196,6 +217,7 @@ jobs:
 
           repo = os.environ["GH_REPO"]
           tag = os.environ["TAG"]
+          target_platforms = (os.environ.get("TARGET_PLATFORMS") or "all").strip().lower()
           version = tag.lstrip("vV")
 
           def run_cmd(*args):
@@ -216,7 +238,6 @@ jobs:
               return bool(re.fullmatch(r"Release\s+v?\d+(?:\.\d+)*", stripped, flags=re.IGNORECASE))
 
           def read_annotated_tag_message(current_tag: str) -> str:
-              # 1) Read from local git annotated tag object
               rc, obj_type = run_git("cat-file", "-t", f"refs/tags/{current_tag}")
               if rc == 0 and obj_type == "tag":
                   rc_msg, tag_msg = run_git(
@@ -227,7 +248,6 @@ jobs:
                   if rc_msg == 0 and not is_placeholder_tag_message(tag_msg):
                       return tag_msg.strip()
 
-              # 2) Fallback to GitHub Git Data API in case checkout stripped tag annotations
               rc_ref, ref_json = run_cmd("gh", "api", f"repos/{repo}/git/ref/tags/{current_tag}")
               if rc_ref == 0 and ref_json:
                   try:
@@ -246,14 +266,12 @@ jobs:
               return ""
 
           def find_previous_tag(current_tag: str, target_ref: str):
-              # Prefer closest reachable ancestor v* tag
               rc_desc, desc_tag = run_git(
                   "describe", "--tags", "--abbrev=0", "--match", "v*", f"{target_ref}^"
               )
               if rc_desc == 0 and desc_tag and desc_tag != current_tag:
                   return desc_tag
 
-              # Fallback to descending version tag list
               rc_tags, tags_out = run_git("tag", "--list", "--sort=-v:refname", "v*")
               all_tags = [t.strip() for t in tags_out.splitlines() if t.strip()] if rc_tags == 0 else []
               if current_tag in all_tags:
@@ -302,12 +320,10 @@ jobs:
               return "\n\n".join(sections)
 
           def build_changelog(current_tag: str) -> str:
-              # 1) Prefer annotated git tag message when present
               tag_msg = read_annotated_tag_message(current_tag)
               if tag_msg:
                   return tag_msg
 
-              # 2) Fallback to commits since previous v* tag, grouped like ### 新功能 / ### 改进 / ### 修复
               target_ref = (
                   f"refs/tags/{current_tag}"
                   if run_git("rev-parse", "--verify", f"refs/tags/{current_tag}")[0] == 0
@@ -334,43 +350,60 @@ jobs:
           win_exe = sorted(glob.glob("release-assets/*-setup.exe"))
           win_sig = sorted(glob.glob("release-assets/*-setup.exe.sig"))
 
-          if not mac_tar or not mac_sig:
+          need_mac = target_platforms in ("all", "macos")
+          need_win = target_platforms in ("all", "windows")
+
+          if need_mac and (not mac_tar or not mac_sig):
               raise SystemExit(f"Missing macOS updater files: tar={mac_tar}, sig={mac_sig}")
-          if not win_exe or not win_sig:
+          if need_win and (not win_exe or not win_sig):
               raise SystemExit(f"Missing Windows updater files: exe={win_exe}, sig={win_sig}")
 
-          mac_tar_name = os.path.basename(mac_tar[0])
-          win_exe_name = os.path.basename(win_exe[0])
-
-          with open(mac_sig[0], encoding="utf-8") as f:
-              mac_sig_val = f.read().strip()
-          with open(win_sig[0], encoding="utf-8") as f:
-              win_sig_val = f.read().strip()
-
           base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          platforms_map = {}
+          if os.path.isfile("existing-latest.json"):
+              try:
+                  with open("existing-latest.json", encoding="utf-8") as f:
+                      existing = json.load(f)
+                  if isinstance(existing.get("platforms"), dict):
+                      platforms_map.update(existing["platforms"])
+              except Exception:
+                  pass
+
+          if mac_tar and mac_sig:
+              mac_tar_name = os.path.basename(mac_tar[0])
+              with open(mac_sig[0], encoding="utf-8") as f:
+                  mac_sig_val = f.read().strip()
+              platforms_map["darwin-aarch64"] = {
+                  "signature": mac_sig_val,
+                  "url": f"{base_url}/{mac_tar_name}",
+              }
+              platforms_map["darwin-x86_64"] = {
+                  "signature": mac_sig_val,
+                  "url": f"{base_url}/{mac_tar_name}",
+              }
+
+          if win_exe and win_sig:
+              win_exe_name = os.path.basename(win_exe[0])
+              with open(win_sig[0], encoding="utf-8") as f:
+                  win_sig_val = f.read().strip()
+              platforms_map["windows-x86_64"] = {
+                  "signature": win_sig_val,
+                  "url": f"{base_url}/{win_exe_name}",
+              }
+              platforms_map["windows-x86_64-nsis"] = {
+                  "signature": win_sig_val,
+                  "url": f"{base_url}/{win_exe_name}",
+              }
+
+          if not platforms_map:
+              raise SystemExit("No platform updater entries were generated!")
 
           manifest = {
               "version": version,
               "notes": changelog_section,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "platforms": {
-                  "darwin-aarch64": {
-                      "signature": mac_sig_val,
-                      "url": f"{base_url}/{mac_tar_name}",
-                  },
-                  "darwin-x86_64": {
-                      "signature": mac_sig_val,
-                      "url": f"{base_url}/{mac_tar_name}",
-                  },
-                  "windows-x86_64": {
-                      "signature": win_sig_val,
-                      "url": f"{base_url}/{win_exe_name}",
-                  },
-                  "windows-x86_64-nsis": {
-                      "signature": win_sig_val,
-                      "url": f"{base_url}/{win_exe_name}",
-                  },
-              },
+              "platforms": platforms_map,
           }
 
           with open("release-assets/latest.json", "w", encoding="utf-8") as f:

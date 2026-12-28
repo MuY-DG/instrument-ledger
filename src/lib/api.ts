@@ -18,7 +18,6 @@ import type {
   InstrumentInput,
   OcrModelInfo,
   ReleaseHistoryItem,
-  RemoteLockStatus,
   ResetAppResult,
   RestoreResult,
   SaveSyncConfigInput,
@@ -121,17 +120,8 @@ export function invalidateMediaPath(relPath: string) {
 }
 
 export const api = {
-  // Remote Lock & Signed Lease
-  getRemoteLockStatus: () => invoke<RemoteLockStatus>("get_remote_lock_status"),
-  refreshRemoteLockStatus: () =>
-    invoke<RemoteLockStatus>("refresh_remote_lock_status"),
-  unlockRemoteLockWithTotp: (code: string) =>
-    invoke<RemoteLockStatus>("unlock_remote_lock_with_totp", { code }),
-
   // Auth & Lock
   getAuthStatus: () => invoke<AuthStatus>("get_auth_status"),
-  unlockMandatoryTotp: (code: string) =>
-    invoke<AuthStatus>("unlock_mandatory_totp", { code }),
   setupInitialAdmin: (
     username: string,
     password: string,

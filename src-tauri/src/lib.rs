@@ -5,7 +5,6 @@ mod commands;
 mod db;
 mod models;
 mod ocr_models;
-mod remote_lock;
 mod s3_client;
 mod storage;
 mod sync_crypto;
@@ -30,8 +29,7 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalSize, WebviewWindo
 use crate::app_icon::{apply_app_icon_by_id, DEFAULT_APP_ICON_ID};
 use crate::auth::SessionState;
 use crate::commands::{
-    hide_main_window_and_maybe_lock, lock_app_from_tray, show_main_window,
-    spawn_remote_lock_monitor, trigger_remote_lock_check_debounced, AppState,
+    hide_main_window_and_maybe_lock, lock_app_from_tray, show_main_window, AppState,
 };
 use crate::db::{
     get_setting, init_db, is_account_initialized, is_app_lock_configured, load_custom_app_icons,
@@ -398,8 +396,9 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|e| format!("获取应用数据目录失败: {}", e))?;
             let resolved_paths = resolve_app_paths(&app_data_dir);
+            let using_install_dir = resolved_paths.using_install_dir;
             let data_dir = resolved_paths.data_dir;
-            if resolved_paths.using_install_dir {
+            if using_install_dir {
                 let legacy_data_dir = app_data_dir.join("data");
                 if let Err(err) = migrate_legacy_data_dir_if_needed(&legacy_data_dir, &data_dir) {
                     eprintln!("迁移旧版数据目录失败（将继续使用安装目录）: {}", err);
@@ -408,15 +407,15 @@ pub fn run() {
             ensure_storage_dirs(&data_dir)?;
             let db_path = data_dir.join("ledger.db");
             let conn = init_db(&db_path)?;
-            let mandatory_totp_required = totp::enforce_mandatory_totp_on_startup(&conn, &data_dir)?;
-            let hardware_device_id = remote_lock::resolve_hardware_device_id(&data_dir);
-            let app_version = app.package_info().version.to_string();
-            let startup_remote_lock = remote_lock::evaluate_from_db(
-                &conn,
-                &data_dir,
-                &hardware_device_id,
-                &app_version,
-            )?;
+            // Clean up legacy remote-lock / mandatory-TOTP settings keys from earlier versions.
+            let _ = conn.execute_batch(
+                "DELETE FROM app_settings WHERE key IN (\
+                    'remote_lock_state_enc',\
+                    'remote_lock_totp_last_step',\
+                    'mandatory_totp_unlock_receipt',\
+                    'mandatory_totp_last_step'\
+                );",
+            );
 
             // Restore persisted admin session (with expiry validation) and app-lock state independently
             let initialized = is_account_initialized(&conn)?;
@@ -466,25 +465,16 @@ pub fn run() {
                 session: Mutex::new(SessionState {
                     is_admin: restore_admin,
                     is_locked: start_locked,
-                    mandatory_totp_required,
                     admin_expires_at,
                     ..Default::default()
                 }),
-                remote_lock: Mutex::new(startup_remote_lock),
-                device_id: hardware_device_id,
-                app_version,
-                remote_lock_last_attempt_ms: AtomicU64::new(0),
-                remote_lock_in_flight: AtomicBool::new(false),
-                remote_lock_resync_pending: AtomicBool::new(false),
-                remote_lock_state_ack_pending: AtomicBool::new(false),
-                remote_lock_ws_connected: AtomicBool::new(false),
                 pending_update: Mutex::new(None),
                 allow_exit: AtomicBool::new(false),
                 sync_in_flight: AtomicBool::new(false),
                 data_dir,
+                using_install_dir,
                 db_path,
             });
-            spawn_remote_lock_monitor(app.handle().clone());
 
             if let Some(win_cfg) = app.config().app.windows.first() {
                 if app.get_webview_window(&win_cfg.label).is_none() {
@@ -552,9 +542,6 @@ pub fn run() {
                 tauri::WindowEvent::Resized(size) => {
                     record_window_resize(window, *size);
                 }
-                tauri::WindowEvent::Focused(true) => {
-                    trigger_remote_lock_check_debounced(window.app_handle(), 15);
-                }
                 tauri::WindowEvent::Destroyed => {
                     flush_window_size(window.app_handle());
                 }
@@ -562,16 +549,6 @@ pub fn run() {
                     flush_window_size(window.app_handle());
                     let state = window.state::<AppState>();
                     if state.allow_exit.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    if state
-                        .session
-                        .lock()
-                        .is_ok_and(|s| s.mandatory_totp_required)
-                        || state.remote_lock.lock().is_ok_and(|r| r.is_blocking)
-                    {
-                        state.allow_exit.store(true, Ordering::SeqCst);
-                        window.app_handle().exit(0);
                         return;
                     }
                     let close_behavior = state
@@ -595,11 +572,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_remote_lock_status,
-            commands::refresh_remote_lock_status,
-            commands::unlock_remote_lock_with_totp,
             commands::get_auth_status,
-            commands::unlock_mandatory_totp,
             commands::setup_initial_admin,
             commands::admin_login,
             commands::admin_login_totp,

@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
-import { motion } from "motion/react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -9,7 +9,9 @@ import {
   Check,
   ClipboardCopy,
   FileSpreadsheet,
+  MoreHorizontal,
   Package,
+  Plus,
   Sparkles,
   Trash2,
   Upload,
@@ -17,7 +19,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isTauriEnvironment } from "@/lib/themeTransition";
-import { SPRING_SNAPPY, TAP_SCALE, TAP_SCALE_SUBTLE } from "@/lib/motion";
+import { POPOVER_MOTION, SPRING_SNAPPY, TAP_SCALE, TAP_SCALE_SUBTLE } from "@/lib/motion";
 import { confirmDialog } from "@/components/ConfirmDialog";
 import type { WorkbenchToolProps } from "../../types";
 import {
@@ -92,7 +94,26 @@ export const StockLedgerWorkbench: React.FC<WorkbenchToolProps> = ({
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [importingExcel, setImportingExcel] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreMenuRef.current?.contains(e.target as Node)) return;
+      setMoreMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   const commitState = useCallback((next: StockLedgerState) => {
     setLedgerState(next);
@@ -391,20 +412,20 @@ export const StockLedgerWorkbench: React.FC<WorkbenchToolProps> = ({
   }> = [
     {
       id: "register",
-      label: "出入库记录表",
+      label: "出入库流水",
       icon: ArrowLeftRight,
       badge: computed.summary.recordCount,
     },
     {
       id: "inventory",
-      label: "物资库存总览",
+      label: "库存总览",
       icon: Boxes,
       badge: computed.summary.itemCount,
       badgeAlert: alertCount > 0,
     },
     {
       id: "recipients",
-      label: "领用人统计",
+      label: "领用统计",
       icon: Users,
       badge: computed.recipients.length,
     },
@@ -425,184 +446,257 @@ export const StockLedgerWorkbench: React.FC<WorkbenchToolProps> = ({
         }}
       />
 
-      {/* Top Sub-navigation & Export Bar */}
-      <div className="px-4 sm:px-5 py-2.5 border-b border-zinc-200/80 dark:border-white/[0.07] bg-[#fafaf9] dark:bg-white/[0.015] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-        {/* Animated Sub-view Pill Tabs */}
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-zinc-200/65 dark:bg-white/[0.05] border border-zinc-200/80 dark:border-white/[0.06] overflow-x-auto max-w-full">
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = subTab === t.id;
-            return (
-              <motion.button
-                key={t.id}
-                type="button"
-                whileTap={TAP_SCALE_SUBTLE}
-                onClick={() => setSubTab(t.id)}
-                className={cn(
-                  "relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-medium whitespace-nowrap transition-colors",
-                  active
-                    ? "text-zinc-950 dark:text-white"
-                    : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200"
-                )}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="stock-ledger-subtab-pill"
-                    transition={SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-md bg-white dark:bg-white/[0.11] shadow-tactile"
-                  />
-                )}
-                <Icon className="relative z-10 h-3.5 w-3.5 shrink-0" />
-                <span className="relative z-10">{t.label}</span>
-                {typeof t.badge === "number" && t.badge > 0 && (
-                  <span
+      {/* Clean Editorial Header + Unified View Switcher & Compact Actions */}
+      <div className="px-6 sm:px-8 pt-5 pb-4 border-b border-zinc-100 dark:border-white/[0.07] bg-white dark:bg-[#09090b] shrink-0">
+        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
+          {/* Left: Clean Spacious View Tabs */}
+          <div className="flex flex-wrap items-center gap-4">
+            <h1 className="text-[24px] sm:text-[26px] font-bold tracking-[-0.03em] text-zinc-950 dark:text-zinc-50 leading-none">
+              物资出入库
+            </h1>
+
+            <div className="inline-flex items-center p-1 rounded-xl bg-zinc-100/90 dark:bg-white/[0.06] border border-zinc-200/75 dark:border-white/[0.07] overflow-x-auto max-w-full">
+              {TABS.map((t) => {
+                const Icon = t.icon;
+                const active = subTab === t.id;
+                return (
+                  <motion.button
+                    key={t.id}
+                    type="button"
+                    whileTap={TAP_SCALE_SUBTLE}
+                    onClick={() => setSubTab(t.id)}
                     className={cn(
-                      "relative z-10 px-1.5 py-0.2 rounded-full font-mono text-[10px]",
-                      t.badgeAlert
-                        ? "bg-amber-500/18 text-amber-700 dark:text-amber-300"
-                        : "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                      "relative inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-[13.5px] font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "text-zinc-950 dark:text-white font-semibold"
+                        : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200"
                     )}
                   >
-                    {t.badge}
-                  </span>
-                )}
-              </motion.button>
-            );
-          })}
-        </div>
+                    {active && (
+                      <motion.span
+                        layoutId="stock-ledger-subtab-pill"
+                        transition={SPRING_SNAPPY}
+                        className="absolute inset-0 rounded-lg bg-white dark:bg-white/[0.12] shadow-tactile"
+                      />
+                    )}
+                    <Icon className="relative z-10 h-4 w-4 shrink-0" />
+                    <span className="relative z-10">{t.label}</span>
+                    {typeof t.badge === "number" && t.badge > 0 && (
+                      <span
+                        className={cn(
+                          "relative z-10 px-2 py-0.5 rounded-full font-mono text-[11.5px] leading-none",
+                          t.badgeAlert
+                            ? "bg-amber-500/18 text-amber-700 dark:text-amber-300 font-semibold"
+                            : "bg-zinc-200/75 dark:bg-white/[0.1] text-zinc-700 dark:text-zinc-200"
+                        )}
+                      >
+                        {t.badge}
+                      </span>
+                    )}
+                  </motion.button>
+                );
+              })}
+            </div>
+          </div>
 
-        {/* Right: Demo / Import / Copy / Export / Clear */}
-        <div className="flex flex-wrap items-center gap-2">
-          <motion.button
-            type="button"
-            whileTap={TAP_SCALE}
-            onClick={handleLoadSampleData}
-            title="载入实验室常见耗材与量具配件示例台账"
-            className="btn-tactile hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.2] shadow-tactile"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-sky-500" />
-            <span>示例台账</span>
-          </motion.button>
-
-          <motion.button
-            type="button"
-            whileTap={TAP_SCALE}
-            disabled={importingExcel}
-            onClick={handleTriggerImport}
-            title="导入 Excel (.xlsx) 或 CSV 出入库表 / 库存清单"
-            className="btn-tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.2] shadow-tactile disabled:opacity-50"
-          >
-            <Upload className="h-3.5 w-3.5 text-zinc-400" />
-            <span>{importingExcel ? "导入中..." : "导入"}</span>
-          </motion.button>
-
-          <motion.button
-            type="button"
-            whileTap={TAP_SCALE}
-            onClick={handleCopySummary}
-            className="btn-tactile inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.2] shadow-tactile"
-          >
-            {copiedSummary ? (
-              <Check className="h-3.5 w-3.5 text-emerald-500" />
-            ) : (
-              <ClipboardCopy className="h-3.5 w-3.5 text-zinc-400" />
-            )}
-            <span>{copiedSummary ? "已复制" : "复制摘要"}</span>
-          </motion.button>
-
-          <motion.button
-            type="button"
-            whileTap={TAP_SCALE}
-            disabled={exportingExcel}
-            onClick={handleExportExcel}
-            className="btn-sheen inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-[11.5px] font-medium shadow-tactile-primary disabled:opacity-50"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            <span>导出 Excel</span>
-          </motion.button>
-
-          {(computed.summary.itemCount > 0 || computed.summary.recordCount > 0) && (
-            <button
+          {/* Right: Streamlined Primary Actions + Clean Overflow Menu */}
+          <div className="flex items-center gap-2.5">
+            <motion.button
               type="button"
-              onClick={handleClearAll}
-              title="清空全部本地出入库数据"
-              className="p-1.5 rounded-lg border border-zinc-200/90 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-400 hover:text-rose-500 hover:border-rose-300 dark:hover:border-rose-500/40 transition-colors"
+              whileTap={TAP_SCALE}
+              disabled={importingExcel}
+              onClick={handleTriggerImport}
+              title="导入 Excel (.xlsx) 或 CSV 出入库表 / 库存清单"
+              className="btn-tactile inline-flex h-10 items-center gap-2 px-3.5 rounded-xl border border-zinc-200/95 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-[13.5px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-zinc-300 dark:hover:border-white/[0.2] shadow-tactile disabled:opacity-50"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
+              <Upload className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
+              <span>{importingExcel ? "导入中..." : "导入"}</span>
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileTap={TAP_SCALE}
+              disabled={exportingExcel}
+              onClick={handleExportExcel}
+              className="btn-sheen inline-flex h-10 items-center gap-2 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-zinc-950 text-[13.5px] font-semibold shadow-tactile-primary disabled:opacity-50"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>导出 Excel</span>
+            </motion.button>
+
+            <div ref={moreMenuRef} className="relative">
+              <motion.button
+                type="button"
+                whileTap={TAP_SCALE}
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                aria-label="更多操作"
+                aria-expanded={moreMenuOpen}
+                className={cn(
+                  "btn-tactile inline-flex h-10 w-10 items-center justify-center rounded-xl border transition-colors shadow-tactile",
+                  moreMenuOpen
+                    ? "border-zinc-300 bg-zinc-100 text-zinc-900 dark:border-white/[0.18] dark:bg-white/[0.1] dark:text-white"
+                    : "border-zinc-200/95 bg-white text-zinc-500 hover:text-zinc-900 hover:border-zinc-300 dark:border-white/[0.1] dark:bg-[#141418] dark:text-zinc-400 dark:hover:text-white"
+                )}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </motion.button>
+
+              <AnimatePresence>
+                {moreMenuOpen && (
+                  <motion.div
+                    {...POPOVER_MOTION}
+                    style={{ transformOrigin: "top right" }}
+                    className="absolute right-0 mt-2 w-48 rounded-xl bg-white dark:bg-[#16161b] border border-zinc-200/90 dark:border-white/[0.11] shadow-modal-light dark:shadow-popover p-1.5 z-40 space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setEditingItem(null);
+                        setItemModalOpen(true);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-[13px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                    >
+                      <Plus className="h-4 w-4 text-sky-500 shrink-0" />
+                      <span>新建物资档案</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleCopySummary();
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-[13px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                    >
+                      {copiedSummary ? (
+                        <Check className="h-4 w-4 text-emerald-500 shrink-0" />
+                      ) : (
+                        <ClipboardCopy className="h-4 w-4 text-zinc-400 shrink-0" />
+                      )}
+                      <span>{copiedSummary ? "已复制摘要" : "复制台账摘要"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        void handleLoadSampleData();
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-left text-[13px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100/90 dark:hover:bg-white/[0.06] flex items-center gap-2.5 transition-colors"
+                    >
+                      <Sparkles className="h-4 w-4 text-amber-500 shrink-0" />
+                      <span>载入示例台账</span>
+                    </button>
+                    {(computed.summary.itemCount > 0 || computed.summary.recordCount > 0) && (
+                      <>
+                        <div className="my-1 h-px bg-zinc-100 dark:bg-white/[0.07]" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            void handleClearAll();
+                          }}
+                          className="w-full px-3 py-2 rounded-lg text-left text-[13px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 flex items-center gap-2.5 transition-colors"
+                        >
+                          <Trash2 className="h-4 w-4 shrink-0" />
+                          <span>清空全部数据</span>
+                        </button>
+                      </>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
         </div>
       </div>
 
       {/* Main Scrollable Body */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
-        <div className="max-w-7xl mx-auto space-y-4">
-          {/* 4-Card KPI Summary Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-white dark:bg-[#111115] px-4 py-3 shadow-tactile">
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                <span>在册物资种类</span>
-                <Package className="h-3.5 w-3.5 text-sky-500" />
+      <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-6 bg-[#fafafa]/60 dark:bg-[#09090b]">
+        <div className="max-w-[1440px] mx-auto space-y-5">
+          {/* Spacious 4-Card KPI Summary Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-2xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-[#111115] px-5 py-4 shadow-tactile">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+                  在册物资
+                </span>
+                <span className="h-8 w-8 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
+                  <Package className="h-4 w-4" />
+                </span>
               </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="font-mono text-xl font-bold tabular-nums text-zinc-950 dark:text-white">
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-[28px] leading-none font-bold tracking-tight tabular-nums text-zinc-950 dark:text-white">
                   {computed.summary.itemCount}
                 </span>
                 {alertCount > 0 ? (
                   <button
                     type="button"
                     onClick={() => setSubTab("inventory")}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[10.5px] font-medium hover:bg-amber-500/20 transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 text-[12px] font-semibold hover:bg-amber-500/20 transition-colors"
                   >
-                    <AlertTriangle className="h-2.5 w-2.5" />
-                    <span>{alertCount} 项预警/缺货</span>
+                    <AlertTriangle className="h-3 w-3" />
+                    <span>{alertCount} 项预警</span>
                   </button>
                 ) : (
-                  <span className="text-[11px] text-zinc-400">全部库存健康</span>
+                  <span className="text-[12.5px] text-zinc-400 dark:text-zinc-500">
+                    库存健康
+                  </span>
                 )}
               </div>
             </div>
 
-            <div className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-white dark:bg-[#111115] px-4 py-3 shadow-tactile">
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                <span>当前总库存</span>
-                <Boxes className="h-3.5 w-3.5 text-indigo-500" />
+            <div className="rounded-2xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-[#111115] px-5 py-4 shadow-tactile">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+                  当前总库存
+                </span>
+                <span className="h-8 w-8 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                  <Boxes className="h-4 w-4" />
+                </span>
               </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="font-mono text-xl font-bold tabular-nums text-zinc-950 dark:text-white">
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-[28px] leading-none font-bold tracking-tight tabular-nums text-zinc-950 dark:text-white">
                   {formatQty(computed.summary.totalStockQty)}
                 </span>
-                <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
-                  流水 {computed.summary.recordCount} 笔
+                <span className="font-mono text-[12.5px] text-zinc-400 dark:text-zinc-500 tabular-nums">
+                  {computed.summary.recordCount} 笔流水
                 </span>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-white dark:bg-[#111115] px-4 py-3 shadow-tactile">
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                <span>累计入库</span>
-                <ArrowDownToLine className="h-3.5 w-3.5 text-emerald-500" />
+            <div className="rounded-2xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-[#111115] px-5 py-4 shadow-tactile">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+                  累计入库
+                </span>
+                <span className="h-8 w-8 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <ArrowDownToLine className="h-4 w-4" />
+                </span>
               </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="font-mono text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-[28px] leading-none font-bold tracking-tight tabular-nums text-emerald-600 dark:text-emerald-400">
                   +{formatQty(computed.summary.totalInQty)}
                 </span>
-                <span className="font-mono text-[11px] text-emerald-600/80 dark:text-emerald-400/80 tabular-nums">
+                <span className="font-mono text-[12.5px] text-emerald-600/80 dark:text-emerald-400/80 tabular-nums">
                   今日 +{formatQty(computed.summary.todayInQty)}
                 </span>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-zinc-200/90 dark:border-white/[0.09] bg-white dark:bg-[#111115] px-4 py-3 shadow-tactile">
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-                <span>累计出库</span>
-                <ArrowUpFromLine className="h-3.5 w-3.5 text-rose-500" />
+            <div className="rounded-2xl border border-zinc-200/85 dark:border-white/[0.08] bg-white dark:bg-[#111115] px-5 py-4 shadow-tactile">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+                  累计出库
+                </span>
+                <span className="h-8 w-8 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                  <ArrowUpFromLine className="h-4 w-4" />
+                </span>
               </div>
-              <div className="mt-1 flex items-baseline justify-between gap-2">
-                <span className="font-mono text-xl font-bold tabular-nums text-rose-600 dark:text-rose-400">
+              <div className="mt-2 flex items-baseline justify-between gap-2">
+                <span className="font-mono text-[28px] leading-none font-bold tracking-tight tabular-nums text-rose-600 dark:text-rose-400">
                   -{formatQty(computed.summary.totalOutQty)}
                 </span>
-                <span className="font-mono text-[11px] text-rose-600/80 dark:text-rose-400/80 tabular-nums">
+                <span className="font-mono text-[12.5px] text-rose-600/80 dark:text-rose-400/80 tabular-nums">
                   今日 -{formatQty(computed.summary.todayOutQty)}
                 </span>
               </div>
@@ -611,7 +705,7 @@ export const StockLedgerWorkbench: React.FC<WorkbenchToolProps> = ({
 
           {/* Sub-view Content */}
           {subTab === "register" && (
-            <div className="space-y-4">
+            <div className="space-y-5">
               <QuickRegisterPanel
                 items={computed.items}
                 recentRecipients={computed.recentRecipients}

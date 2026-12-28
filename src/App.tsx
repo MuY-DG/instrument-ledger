@@ -85,12 +85,7 @@ import {
   AppLockOverlay,
   AppLockSetupModal,
   CloseActionPromptModal,
-  MandatoryTotpOverlay,
 } from "@/components/AuthLockModals";
-import {
-  RemoteLockOverlay,
-  RemoteLockReadonlyBanner,
-} from "@/components/RemoteLockOverlay";
 import { SettingsModal, type SettingsTab } from "@/components/SettingsModal";
 import { ImportModal } from "@/components/ImportModal";
 import { PrintLedgerView } from "@/components/PrintLedgerView";
@@ -168,7 +163,6 @@ import type {
   CategoryTab,
   ExpiryFilter,
   Instrument,
-  RemoteLockStatus,
   ResetAppResult,
   SortMode,
   StatusFilter,
@@ -437,13 +431,9 @@ export default function App() {
     recoveryCodesRemaining: 0,
     totpKeyStorage: "",
     authLockedUntil: null,
-    mandatoryTotpRequired: false,
   });
   const authRef = useRef(auth);
   authRef.current = auth;
-  const [remoteLock, setRemoteLock] = useState<RemoteLockStatus | null>(null);
-  const remoteLockRef = useRef<RemoteLockStatus | null>(null);
-  remoteLockRef.current = remoteLock;
 
   // Theme (Default: Follow System -> Light -> Dark) & Collapsible Sidebar
   const [themePreference, setThemePreference] = useState<ThemePreference>(
@@ -886,17 +876,8 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [rlSt, authSt] = await Promise.all([
-        api.getRemoteLockStatus().catch(() => null),
-        api.getAuthStatus(),
-      ]);
-      if (rlSt) {
-        setRemoteLock(rlSt);
-      }
+      const authSt = await api.getAuthStatus();
       setAuth(authSt);
-      if (rlSt?.isBlocking || authSt.mandatoryTotpRequired) {
-        return;
-      }
       const cfg = await api.getSettings();
       setSettings(cfg);
       setUiLanguage(cfg.uiLanguage || "system");
@@ -970,7 +951,7 @@ export default function App() {
 
   const handleLock = useCallback(async () => {
     const current = authRef.current;
-    if (current.mandatoryTotpRequired || !current.isInitialized || current.isLocked) return;
+    if (!current.isInitialized || current.isLocked) return;
     if (!current.appLockEnabled) {
       if (current.isAdmin) {
         setAppLockSetupState({ open: true, mode: "enable", lockAfterSave: true });
@@ -1032,7 +1013,6 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
-        auth.mandatoryTotpRequired ||
         !auth.isInitialized ||
         auth.isLocked ||
         onboardingPreviewOpen
@@ -1073,7 +1053,6 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    auth.mandatoryTotpRequired,
     auth.isInitialized,
     auth.isLocked,
     onboardingPreviewOpen,
@@ -1086,7 +1065,6 @@ export default function App() {
   // Independent auto-lock idle timer whenever App Lock is enabled
   useEffect(() => {
     if (
-      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       !auth.appLockEnabled ||
       auth.isLocked ||
@@ -1113,7 +1091,6 @@ export default function App() {
       events.forEach((ev) => window.removeEventListener(ev, resetTimer));
     };
   }, [
-    auth.mandatoryTotpRequired,
     auth.isInitialized,
     auth.appLockEnabled,
     auth.isLocked,
@@ -1123,41 +1100,21 @@ export default function App() {
   // Listen for native backend tray / window lifecycle events
   useEffect(() => {
     const unlisteners = [
-      listen<RemoteLockStatus>("remote-lock-status-changed", (event) => {
-        const wasBlocking = Boolean(remoteLockRef.current?.isBlocking);
-        const next = event.payload;
-        setRemoteLock(next);
-        if (wasBlocking && !next.isBlocking) {
-          void refreshAll();
-        }
-      }),
       listen<AuthStatus>("auth-status-changed", (event) => {
-        if (authRef.current.mandatoryTotpRequired) {
-          if (event.payload.mandatoryTotpRequired) {
-            setAuth(event.payload);
-          }
-          return;
-        }
         // While first-launch OnboardingSetup is still open (e.g. during optional TOTP binding),
         // don't flip isInitialized early and unmount the recovery-codes view; let onCompleted finish it.
         if (!authRef.current.isInitialized) return;
         setAuth(event.payload);
-        if (!event.payload.isLocked && !event.payload.mandatoryTotpRequired) {
+        if (!event.payload.isLocked) {
           api.getSettings().then(setSettings).catch(() => {});
         }
       }),
       listen("close-requested-prompt", () => {
-        if (authRef.current.mandatoryTotpRequired || remoteLockRef.current?.isBlocking) return;
         setClosePromptOpen(true);
       }),
       listen("open-app-lock-setup", () => {
         const current = authRef.current;
-        if (
-          current.mandatoryTotpRequired ||
-          remoteLockRef.current?.isBlocking ||
-          !current.isInitialized ||
-          current.isLocked
-        ) return;
+        if (!current.isInitialized || current.isLocked) return;
         if (current.isAdmin) {
           setAppLockSetupState({ open: true, mode: "enable", lockAfterSave: true });
         } else {
@@ -1167,14 +1124,13 @@ export default function App() {
       }),
       listen("window-shown", () => {
         setWindowFocusNonce((n) => n + 1);
-        if (authRef.current.mandatoryTotpRequired || remoteLockRef.current?.isBlocking) return;
         api.getAuthStatus().then(setAuth).catch(() => {});
       }),
     ];
     return () => {
       unlisteners.forEach((p) => p.then((fn) => fn()));
     };
-  }, [notify, refreshAll]);
+  }, [notify]);
 
   // Close export dropdown on outside click
   useEffect(() => {
@@ -1204,7 +1160,6 @@ export default function App() {
     if (
       startupSyncCheckedRef.current ||
       booting ||
-      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked
     ) {
@@ -1233,7 +1188,7 @@ export default function App() {
     }, 1800);
 
     return () => window.clearTimeout(timer);
-  }, [booting, auth.mandatoryTotpRequired, auth.isInitialized, auth.isLocked]);
+  }, [booting, auth.isInitialized, auth.isLocked]);
 
   const finalizeSyncSuccess = useCallback(
     async (res: SyncActionResult) => {
@@ -1369,7 +1324,6 @@ export default function App() {
     if (
       startupUpdateCheckedRef.current ||
       booting ||
-      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked ||
       !settings.autoCheckUpdates
@@ -1397,7 +1351,7 @@ export default function App() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [booting, auth.mandatoryTotpRequired, auth.isInitialized, auth.isLocked, settings.autoCheckUpdates]);
+  }, [booting, auth.isInitialized, auth.isLocked, settings.autoCheckUpdates]);
 
   const handleInstallUpdate = useCallback(
     async (repoOverride?: string, proxyOverride?: string) => {
@@ -1521,7 +1475,6 @@ export default function App() {
       booting ||
       loading ||
       !instrumentsLoaded ||
-      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked
     ) {
@@ -1563,7 +1516,6 @@ export default function App() {
     booting,
     loading,
     instrumentsLoaded,
-    auth.mandatoryTotpRequired,
     auth.isInitialized,
     auth.isLocked,
     settings.alertPopupEnabled,
@@ -1577,7 +1529,6 @@ export default function App() {
   useEffect(() => {
     if (
       booting ||
-      auth.mandatoryTotpRequired ||
       !auth.isInitialized ||
       auth.isLocked ||
       !settings.alertPopupEnabled ||
@@ -1614,7 +1565,6 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [
     booting,
-    auth.mandatoryTotpRequired,
     auth.isInitialized,
     auth.isLocked,
     settings.alertPopupEnabled,
@@ -2384,7 +2334,6 @@ export default function App() {
     onboardingPreviewOpen ||
     Boolean(onboardingRecoveryCodes) ||
     syncConflictOpen ||
-    auth.mandatoryTotpRequired ||
     auth.isLocked;
 
   // Dynamic Sidebar Navigation config (visibility & custom drag order)
@@ -2683,76 +2632,6 @@ export default function App() {
     );
   }
 
-  // Block all UI & data rendering behind Remote Lock when active (hard/soft/dual/lease/unactivated/clock)
-  if (remoteLock?.isBlocking) {
-    return (
-      <I18nProvider language={uiLanguage}>
-        <div className="h-screen w-screen bg-white dark:bg-[#09090b] flex flex-col overflow-hidden">
-          <WindowTitleBar minimalDragOnly hideActions uiZoom={effectiveUiZoom} />
-          <RemoteLockOverlay
-            status={remoteLock}
-            authLockedUntil={auth.authLockedUntil}
-            focusNonce={windowFocusNonce}
-            onStatusUpdated={(next) => {
-              setRemoteLock(next);
-              if (!next.isBlocking) {
-                void refreshAll();
-              }
-            }}
-          />
-          <GlassToaster
-            side="bottom"
-            align="end"
-            offset={18}
-            zIndex={220}
-            title={isEn ? "Notifications" : "通知"}
-            labels={{
-              less: isEn ? "Show less" : "收起",
-              clear: isEn ? "Clear" : "清空",
-            }}
-            aria-label={isEn ? "Notifications" : "系统通知"}
-          >
-            {(item) => <AppCustomToast item={item} />}
-          </GlassToaster>
-        </div>
-      </I18nProvider>
-    );
-  }
-
-  // Block all UI & data rendering behind the one-time mandatory TOTP access gate until verified
-  if (auth.mandatoryTotpRequired) {
-    return (
-      <I18nProvider language={uiLanguage}>
-        <div className="h-screen w-screen bg-white dark:bg-[#09090b] flex flex-col overflow-hidden">
-          <WindowTitleBar minimalDragOnly hideActions uiZoom={effectiveUiZoom} />
-          <MandatoryTotpOverlay
-            required={auth.mandatoryTotpRequired}
-            authLockedUntil={auth.authLockedUntil}
-            focusNonce={windowFocusNonce}
-            onUnlocked={(st) => {
-              setAuth(st);
-              void refreshAll();
-            }}
-          />
-          <GlassToaster
-            side="bottom"
-            align="end"
-            offset={18}
-            zIndex={220}
-            title={isEn ? "Notifications" : "通知"}
-            labels={{
-              less: isEn ? "Show less" : "收起",
-              clear: isEn ? "Clear" : "清空",
-            }}
-            aria-label={isEn ? "Notifications" : "系统通知"}
-          >
-            {(item) => <AppCustomToast item={item} />}
-          </GlassToaster>
-        </div>
-      </I18nProvider>
-    );
-  }
-
   const sidebarHidden = activeWorkspace === "workbench" && workbenchImmersive;
   const sidebarWidth = sidebarCollapsed ? 60 : 280;
   const showWorkspaceSurface = auth.isInitialized && !sidebarHidden;
@@ -2864,13 +2743,6 @@ export default function App() {
           </>
         }
       />
-
-      {remoteLock?.isReadonly && (
-        <RemoteLockReadonlyBanner
-          status={remoteLock}
-          onRefreshed={(next) => setRemoteLock(next)}
-        />
-      )}
 
       {/* First-Launch Intro Animation & Gradual Account Setup (or Settings Preview) */}
       {/* Rendered without AnimatePresence so Liquid Glass sweep View Transitions capture the live app immediately */}
@@ -3108,12 +2980,12 @@ export default function App() {
                                 }}
                                 aria-label={item.label}
                                 className={cn(
-                                  "relative rounded-lg text-sm font-medium flex items-center transition-colors",
+                                  "relative rounded-lg text-[14.5px] font-medium flex items-center transition-colors",
                                   sidebarCollapsed
                                     ? "h-9 w-9 justify-center"
                                     : "min-h-9 w-full justify-between gap-2 px-2.5 py-1.5",
                                   active
-                                    ? "text-zinc-950 dark:text-white"
+                                    ? "text-zinc-950 dark:text-white font-semibold"
                                     : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/50 dark:hover:bg-white/[0.04]"
                                 )}
                               >
@@ -3139,7 +3011,7 @@ export default function App() {
                                   <SlidingNumber
                                     value={item.count}
                                     className={cn(
-                                      "relative z-10 font-mono text-[11px]",
+                                      "relative z-10 font-mono text-[12.5px]",
                                       active
                                         ? "text-zinc-700 dark:text-zinc-200 font-semibold"
                                         : "text-zinc-400 dark:text-zinc-500"
@@ -3208,12 +3080,12 @@ export default function App() {
                                 }}
                                 aria-label={`${st.label} (${st.count})`}
                                 className={cn(
-                                  "relative rounded-lg text-sm flex items-center transition-colors",
+                                  "relative rounded-lg text-[14.5px] flex items-center transition-colors",
                                   sidebarCollapsed
-                                    ? "h-8 w-10 justify-center"
-                                    : "min-h-8 w-full justify-between gap-2 px-2.5 py-1",
+                                    ? "h-9 w-10 justify-center"
+                                    : "min-h-9 w-full justify-between gap-2 px-2.5 py-1.5",
                                   active
-                                    ? "text-zinc-950 dark:text-white font-medium"
+                                    ? "text-zinc-950 dark:text-white font-semibold"
                                     : "text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200 hover:bg-zinc-200/45 dark:hover:bg-white/[0.04]"
                                 )}
                               >
@@ -3228,7 +3100,7 @@ export default function App() {
                                   <span
                                     className={cn(
                                       "rounded-full",
-                                      sidebarCollapsed ? "h-2 w-2" : "h-1.5 w-1.5",
+                                      sidebarCollapsed ? "h-2 w-2" : "h-2 w-2",
                                       st.dot
                                     )}
                                   />
@@ -3237,11 +3109,11 @@ export default function App() {
                                 {!sidebarCollapsed ? (
                                   <span
                                     className={cn(
-                                      "relative z-10 font-mono tabular-nums text-[11px]",
+                                      "relative z-10 font-mono tabular-nums text-[12.5px]",
                                       st.id === "expired" && st.count > 0
-                                        ? "px-1.5 py-0.2 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 font-semibold"
+                                        ? "px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 font-semibold"
                                         : st.id === "warning" && st.count > 0
-                                          ? "px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold"
+                                          ? "px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-semibold"
                                           : "text-zinc-400 dark:text-zinc-500"
                                     )}
                                   >
@@ -3445,6 +3317,9 @@ export default function App() {
               avatarUrl={auth.isAdmin ? avatarDataUrl : ""}
               hasUpdate={Boolean(availableUpdate?.hasUpdate)}
               onSettings={() => openSettingsTab("appearance")}
+              onOpenDataDir={() =>
+                api.openDataDir().catch((e) => notify(String(e), "error"))
+              }
               onFeedback={handleOpenFeedback}
               onSignOut={handleLogout}
               onSignIn={() => setLoginModalOpen(true)}
@@ -3490,23 +3365,23 @@ export default function App() {
 
             <div className="shrink-0 bg-white dark:bg-[#09090b]">
               {/* 1. Editorial Page Header + Right Actions */}
-              <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2.5 px-7 pt-[18px] pb-3.5">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <h1 className="text-[22px] sm:text-[23px] font-bold tracking-[-0.025em] leading-[1.2] text-zinc-950 dark:text-zinc-50 truncate">
+              <header className="flex flex-wrap items-end justify-between gap-x-5 gap-y-3 px-8 pt-6 pb-4">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <h1 className="text-[26px] sm:text-[28px] font-bold tracking-[-0.03em] leading-[1.15] text-zinc-950 dark:text-zinc-50 truncate">
                       {activeHeading}
                     </h1>
-                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-zinc-100/95 dark:bg-white/[0.06] border border-zinc-200/60 dark:border-white/[0.06] text-[11px] font-mono font-medium text-zinc-600 dark:text-zinc-300">
+                    <span className="shrink-0 px-2.5 py-0.5 rounded-full bg-zinc-100/95 dark:bg-white/[0.07] border border-zinc-200/70 dark:border-white/[0.08] text-[13px] font-mono font-semibold text-zinc-700 dark:text-zinc-200">
                       <SlidingNumber value={filteredInstruments.length} />
                     </span>
                     {!auth.isAdmin && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/85 dark:bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                        <Eye className="h-3 w-3" />
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-100/85 dark:bg-white/[0.06] px-2.5 py-0.5 text-[12px] font-medium text-zinc-500 dark:text-zinc-400">
+                        <Eye className="h-3.5 w-3.5" />
                         <span>{t("只读模式", "Read-only")}</span>
                       </span>
                     )}
                   </div>
-                  <p className="text-[12.5px] leading-snug text-zinc-500 dark:text-zinc-400 truncate">
+                  <p className="text-[13.5px] leading-relaxed text-zinc-500 dark:text-zinc-400 truncate">
                     {activeSubtitle}
                   </p>
                 </div>
@@ -3529,8 +3404,8 @@ export default function App() {
                       style={hasAlerts ? alertVisuals.cssVars : undefined}
                       aria-label={t("到期预警", "Expiry Alerts")}
                       className={cn(
-                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-white/[0.07] cursor-pointer",
-                        compactToolbar ? "w-8" : "gap-1.5 px-2",
+                        "inline-flex h-9 items-center justify-center rounded-lg text-[13.5px] font-medium transition-colors hover:bg-zinc-100 dark:hover:bg-white/[0.07] cursor-pointer",
+                        compactToolbar ? "w-9" : "gap-1.5 px-3",
                         hasAlerts
                           ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]"
                           : "text-zinc-700 dark:text-zinc-200"
@@ -3552,7 +3427,7 @@ export default function App() {
                       {!compactToolbar && <span>{t("到期预警", "Alerts")}</span>}
                       {!compactToolbar && hasAlerts && (
                         <span
-                          className="px-1.5 py-0.2 rounded-full text-[10.5px] font-mono tabular-nums font-semibold text-white"
+                          className="px-2 py-0.5 rounded-full text-[11.5px] font-mono tabular-nums font-semibold text-white"
                           style={{ backgroundColor: alertColor }}
                         >
                           <SlidingNumber value={alertSummary.totalAlertCount} />
@@ -3569,11 +3444,11 @@ export default function App() {
                       onClick={() => setImportModalOpen(true)}
                       aria-label={t("导入 Excel", "Import Excel")}
                       className={cn(
-                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] cursor-pointer",
-                        compactToolbar ? "w-8" : "gap-1.5 px-2"
+                        "inline-flex h-9 items-center justify-center rounded-lg text-[13.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] cursor-pointer",
+                        compactToolbar ? "w-9" : "gap-1.5 px-3"
                       )}
                     >
-                      <Upload className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
+                      <Upload className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
                       {!compactToolbar && <span>{t("导入", "Import")}</span>}
                     </motion.button>
                   );
@@ -3591,8 +3466,8 @@ export default function App() {
                       aria-label={t("导出 Excel", "Export Excel")}
                       aria-expanded={exportMenuOpen}
                       className={cn(
-                        "inline-flex h-8 items-center justify-center rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait",
-                        compactToolbar ? "w-8" : "gap-1.5 px-2",
+                        "inline-flex h-9 items-center justify-center rounded-lg border text-[13.5px] font-medium transition-colors cursor-pointer disabled:cursor-wait",
+                        compactToolbar ? "w-9" : "gap-1.5 px-3",
                         exportStatus === "success"
                           ? "bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300"
                           : exportMenuOpen
@@ -3610,7 +3485,7 @@ export default function App() {
                             transition={{ duration: 0.14 }}
                             className="inline-flex items-center gap-1.5"
                           >
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400" />
+                            <Loader2 className="h-4 w-4 animate-spin text-emerald-600 dark:text-emerald-400" />
                             {!compactToolbar && (
                               <span>{t("导出中...", "Exporting...")}</span>
                             )}
@@ -3624,7 +3499,7 @@ export default function App() {
                             transition={SPRING_SNAPPY}
                             className="inline-flex items-center gap-1.5"
                           >
-                            <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                            <Check className="h-4 w-4 stroke-[2.5]" />
                             {!compactToolbar && <span>{t("已导出", "Exported")}</span>}
                           </motion.span>
                         ) : (
@@ -3636,7 +3511,7 @@ export default function App() {
                             transition={{ duration: 0.12 }}
                             className="inline-flex items-center gap-1.5"
                           >
-                            <Download className="h-3.5 w-3.5 text-zinc-600 dark:text-zinc-300" />
+                            <Download className="h-4 w-4 text-zinc-600 dark:text-zinc-300" />
                             {!compactToolbar && <span>{t("导出", "Export")}</span>}
                           </motion.span>
                         )}
@@ -3647,7 +3522,7 @@ export default function App() {
                           transition={SPRING_SNAPPY}
                           className="flex items-center"
                         >
-                          <ChevronDown className="h-3 w-3 text-zinc-400" />
+                          <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
                         </motion.span>
                       )}
                     </motion.button>
@@ -3661,11 +3536,11 @@ export default function App() {
                       onClick={() => handlePrint()}
                       aria-label={t("打印台账", "Print Ledger")}
                       className={cn(
-                        "inline-flex h-8 items-center justify-center rounded-md text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] cursor-pointer",
-                        compactToolbar ? "w-8" : "gap-1.5 px-2"
+                        "inline-flex h-9 items-center justify-center rounded-lg text-[13.5px] font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/[0.07] cursor-pointer",
+                        compactToolbar ? "w-9" : "gap-1.5 px-3"
                       )}
                     >
-                      <Printer className="h-3.5 w-3.5 text-zinc-500 dark:text-zinc-400" />
+                      <Printer className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
                       {!compactToolbar && <span>{t("打印", "Print")}</span>}
                     </motion.button>
                   );
@@ -3683,22 +3558,22 @@ export default function App() {
                       onClick={openCreateDrawer}
                       aria-label={t("新增设备", "Add Item")}
                       className={cn(
-                        "ml-1 inline-flex h-8 items-center justify-center rounded-md text-xs font-medium text-white transition-colors dark:text-zinc-950 cursor-pointer",
+                        "ml-1 inline-flex h-9 items-center justify-center rounded-lg text-[13.5px] font-semibold text-white transition-colors dark:text-zinc-950 cursor-pointer",
                         compactToolbar
-                          ? "group w-8"
-                          : "btn-sheen gap-1.5 bg-zinc-900 px-2.5 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200"
+                          ? "group w-9"
+                          : "btn-sheen gap-1.5 bg-zinc-900 px-3.5 hover:bg-zinc-800 dark:bg-white dark:hover:bg-zinc-200 shadow-tactile-primary"
                       )}
                     >
                       {compactToolbar ? (
                         <span
-                          className="btn-sheen inline-flex size-6 items-center justify-center rounded-md bg-zinc-900 transition-colors group-hover:bg-zinc-800 dark:bg-white dark:group-hover:bg-zinc-200"
+                          className="btn-sheen inline-flex size-7 items-center justify-center rounded-lg bg-zinc-900 transition-colors group-hover:bg-zinc-800 dark:bg-white dark:group-hover:bg-zinc-200"
                           onAnimationEnd={(event) => event.currentTarget.removeAttribute("data-sheen-active")}
                         >
-                          <Plus className="size-3.5" />
+                          <Plus className="size-4" />
                         </span>
                       ) : (
                         <>
-                          <Plus className="size-3.5" />
+                          <Plus className="size-4" />
                           <span>{t("新增设备", "Add Item")}</span>
                         </>
                       )}
@@ -3842,21 +3717,23 @@ export default function App() {
               </header>
 
               {/* 2. Pill Search, Selectors & Calibration Method Segmented Strip */}
-              <div className="flex flex-wrap items-center gap-2 px-7 pb-3">
-                <div className="flex min-w-0 flex-[1_1_22rem] flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5 px-8 pb-3.5">
+                <div className="flex min-w-0 flex-[1_1_22rem] flex-wrap items-center gap-2.5">
                   {/* Pill Inline Search */}
                   <SearchField
                     pill
                     value={searchQuery}
                     onChange={setSearchQuery}
                     placeholder={t("搜索名称、编号、规格、位置...", "Search name, serial, spec, location...")}
-                    icon={<Search className="h-3.5 w-3.5" />}
-                    className="h-[34px] min-w-[10.5rem] max-w-sm flex-1 bg-[#fafafa] hover:bg-white focus-within:bg-white shadow-none dark:bg-white/[0.04] dark:focus-within:bg-white/[0.06]"
+                    icon={<Search className="h-4 w-4" />}
+                    className="h-10 min-w-[12rem] max-w-md flex-1 bg-[#fafafa] hover:bg-white focus-within:bg-white shadow-none dark:bg-white/[0.04] dark:focus-within:bg-white/[0.06]"
+                    inputClassName="text-[13.5px]"
                   />
 
                   {/* Pill Department Select (synced with multi-select column filter) */}
                   <PrecisionSelect
                     pill
+                    size="md"
                     value={
                       columnFilters.departments.length === 0
                         ? "all"
@@ -3886,22 +3763,23 @@ export default function App() {
                       ...departmentOptions.map((d) => ({ value: d, label: d })),
                       { value: "__empty__", label: t("未填部门", "Unassigned") },
                     ]}
-                    className="h-[34px] min-w-[7rem] max-w-[10rem] bg-[#fafafa] shadow-none dark:bg-white/[0.04]"
+                    className="h-10 min-w-[7.75rem] max-w-[11rem] bg-[#fafafa] text-[13px] shadow-none dark:bg-white/[0.04]"
                   />
 
                   {/* Pill Sort Select */}
                   <PrecisionSelect
                     pill
+                    size="md"
                     value={sortMode}
                     onChange={(v) => setSortMode(v as SortMode)}
-                    icon={<ArrowUpDown className="h-3 w-3" />}
+                    icon={<ArrowUpDown className="h-3.5 w-3.5" />}
                     options={[
                       { value: "seq", label: t("默认序号", "Default Order") },
                       { value: "expiry", label: t("到期日优先", "Due Soonest") },
                       { value: "name", label: t("名称排序", "By Name") },
                       { value: "serial", label: t("编号排序", "By Serial No.") },
                     ]}
-                    className="h-[34px] min-w-[8.75rem] bg-[#fafafa] shadow-none dark:bg-white/[0.04]"
+                    className="h-10 min-w-[9.5rem] bg-[#fafafa] text-[13px] shadow-none dark:bg-white/[0.04]"
                   />
 
                   <AnimatePresence>
@@ -3916,16 +3794,16 @@ export default function App() {
                         transition={SPRING_SNAPPY}
                         onClick={() => handleSelectStatusFilter("all")}
                         title={t("清除效期状态筛选", "Clear Status Filter")}
-                        className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-zinc-100 px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.14]"
+                        className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-zinc-100 px-3.5 text-[13px] font-medium text-zinc-700 transition-colors hover:bg-zinc-200/80 dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.14]"
                       >
                         <span
                           className={cn(
-                            "h-1.5 w-1.5 rounded-full",
+                            "h-2 w-2 rounded-full",
                             statusMeta[statusFilter].dot
                           )}
                         />
                         <span>{statusMeta[statusFilter].label}</span>
-                        <X className="h-3 w-3 text-zinc-400" />
+                        <X className="h-3.5 w-3.5 text-zinc-400" />
                       </motion.button>
                     )}
 
@@ -3939,7 +3817,7 @@ export default function App() {
                         whileTap={TAP_SCALE}
                         transition={SPRING_SNAPPY}
                         onClick={resetAllFilters}
-                        className="h-[34px] shrink-0 whitespace-nowrap rounded-full bg-zinc-100 px-3 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-200/80 hover:text-zinc-950 dark:bg-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.14] dark:hover:text-white"
+                        className="h-10 shrink-0 whitespace-nowrap rounded-full bg-zinc-100 px-3.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/80 hover:text-zinc-950 dark:bg-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.14] dark:hover:text-white"
                       >
                         {t("重置筛选", "Reset Filters")}
                       </motion.button>
@@ -3950,7 +3828,7 @@ export default function App() {
                 <div
                   role="group"
                   aria-label={t("校验方式", "Calibration Method")}
-                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-[9px] border border-zinc-200/55 bg-zinc-200/60 p-[3px] dark:border-white/[0.06] dark:bg-white/[0.06]"
+                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-xl border border-zinc-200/65 bg-zinc-100/90 p-1 dark:border-white/[0.07] dark:bg-white/[0.06]"
                 >
                   {(
                     [
@@ -3969,7 +3847,7 @@ export default function App() {
                         whileTap={TAP_SCALE_SUBTLE}
                         onClick={() => setCalTypeFilter(item.id)}
                         className={cn(
-                          "relative h-[26px] whitespace-nowrap rounded-[6px] px-2.5 text-[11.5px] font-medium transition-colors",
+                          "relative h-8 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium transition-colors",
                           active
                             ? "font-semibold text-zinc-950 dark:text-white"
                             : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200"
@@ -3979,7 +3857,7 @@ export default function App() {
                           <motion.span
                             layoutId="cal-type-pill"
                             transition={SPRING_SNAPPY}
-                            className="absolute inset-0 rounded-[6px] border border-zinc-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.07)] dark:border-white/[0.1] dark:bg-white/[0.13] dark:shadow-none"
+                            className="absolute inset-0 rounded-lg border border-zinc-200/85 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.07)] dark:border-white/[0.1] dark:bg-white/[0.13] dark:shadow-none"
                           />
                         )}
                         <span className="relative z-10">{item.label}</span>
@@ -3989,16 +3867,16 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 3. Full-bleed Expiry Filter Strip with unified hairline bottom rule */}
-              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-zinc-100 px-7 pb-2.5 dark:border-white/[0.06]">
+              {/* 3. Clean Expiry Filter Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-zinc-100 px-8 pb-3 dark:border-white/[0.06]">
                 <div
                   role="group"
                   aria-label={t("到期筛选", "Due Window")}
-                  className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5"
+                  className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1.5"
                 >
-                  <span className="mr-1 inline-flex h-7 shrink-0 select-none items-center gap-1.5 whitespace-nowrap text-[11.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <span className="mr-1 inline-flex h-8 shrink-0 select-none items-center gap-1.5 whitespace-nowrap text-[12.5px] font-medium text-zinc-400 dark:text-zinc-500">
                     <CalendarClock className="h-3.5 w-3.5" />
-                    <span>{t("到期筛选", "Due Window")}</span>
+                    <span>{t("到期窗口", "Due Window")}</span>
                   </span>
 
                   <motion.button
@@ -4008,9 +3886,9 @@ export default function App() {
                     onClick={() => handleSelectExpiryFilter("all")}
                     aria-pressed={expiryFilter === "all"}
                     className={cn(
-                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors",
+                      "relative inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 text-[13px] font-medium transition-colors",
                       expiryFilter === "all"
-                        ? "text-zinc-950 dark:text-zinc-50"
+                        ? "text-zinc-950 dark:text-zinc-50 font-semibold"
                         : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
                     )}
                   >
@@ -4040,9 +3918,9 @@ export default function App() {
                         style={visuals.cssVars}
                         aria-pressed={active}
                         className={cn(
-                          "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors",
+                          "relative inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 text-[13px] font-medium transition-colors",
                           active
-                            ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)]"
+                            ? "text-[var(--tier-text)] dark:text-[var(--tier-text-dark)] font-semibold"
                             : "text-zinc-600 hover:bg-[var(--tier-bg)] dark:text-zinc-300 dark:hover:bg-[var(--tier-bg-dark)]"
                         )}
                         title={t(
@@ -4058,14 +3936,14 @@ export default function App() {
                           />
                         )}
                         <span
-                          className="relative z-10 h-1.5 w-1.5 rounded-full shrink-0"
+                          className="relative z-10 h-2 w-2 rounded-full shrink-0"
                           style={{ backgroundColor: visuals.hex }}
                         />
                         <span className="relative z-10">{t(`${tier.days}天内`, `≤${tier.days}d`)}</span>
                         <SlidingNumber
                           value={count}
                           className={cn(
-                            "relative z-10 font-mono text-[10.5px] tabular-nums",
+                            "relative z-10 font-mono text-[12px] tabular-nums",
                             active
                               ? "font-semibold"
                               : count > 0
@@ -4087,9 +3965,9 @@ export default function App() {
                       )
                     }
                     className={cn(
-                      "relative inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-2.5 text-[11.5px] font-medium transition-colors",
+                      "relative inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent px-3 text-[13px] font-medium transition-colors",
                       expiryFilter === "expired"
-                        ? "text-rose-700 dark:text-rose-300"
+                        ? "text-rose-700 dark:text-rose-300 font-semibold"
                         : "text-zinc-600 hover:bg-rose-500/[0.07] dark:text-zinc-300 dark:hover:bg-rose-500/[0.12]"
                     )}
                     aria-pressed={expiryFilter === "expired"}
@@ -4102,30 +3980,31 @@ export default function App() {
                         className="absolute inset-0 rounded-full border border-rose-500/25 bg-rose-500/[0.09] dark:border-rose-500/35 dark:bg-rose-500/[0.15]"
                       />
                     )}
-                    <span className="relative z-10 h-1.5 w-1.5 rounded-full bg-rose-500 shrink-0" />
+                    <span className="relative z-10 h-2 w-2 rounded-full bg-rose-500 shrink-0" />
                     <span className="relative z-10">{t("已超期", "Expired")}</span>
                     <SlidingNumber
                       value={expiryFilterCounts.expired}
                       className={cn(
-                        "relative z-10 font-mono text-[10.5px] tabular-nums",
+                        "relative z-10 font-mono text-[12px] tabular-nums",
                         expiryFilterCounts.expired > 0
                           ? "text-rose-600 dark:text-rose-400 font-semibold"
                           : "text-zinc-300 dark:text-zinc-600"
                       )}
                     />
                   </motion.button>
-                  <motion.button
-                    type="button"
-                    whileTap={TAP_SCALE}
-                    onClick={() => openSettingsTab("alerts")}
-                    className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[11.5px] font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
-                    aria-label={t("预警设置", "Alert Settings")}
-                    title={t("预警设置", "Alert Settings")}
-                  >
-                    <SlidersHorizontal className="h-3 w-3" />
-                    <span className="hidden min-[1160px]:inline">{t("预警设置", "Alert Rules")}</span>
-                  </motion.button>
                 </div>
+
+                <motion.button
+                  type="button"
+                  whileTap={TAP_SCALE}
+                  onClick={() => openSettingsTab("alerts")}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-medium text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-500 dark:hover:bg-white/[0.07] dark:hover:text-zinc-100"
+                  aria-label={t("预警设置", "Alert Settings")}
+                  title={t("预警设置", "Alert Settings")}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span className="hidden min-[1160px]:inline">{t("预警规则", "Alert Rules")}</span>
+                </motion.button>
               </div>
             </div>
 
@@ -4233,7 +4112,7 @@ export default function App() {
               onBatchDelete={handleBatchDelete}
             />
 
-            <footer className="relative flex h-10 shrink-0 items-center border-t border-zinc-100 bg-white px-7 dark:border-white/[0.06] dark:bg-[#09090b]">
+            <footer className="relative flex h-12 shrink-0 items-center border-t border-zinc-200/80 bg-white px-8 dark:border-white/[0.07] dark:bg-[#09090b]">
               <TablePagination
                 currentPage={safePage}
                 totalPages={totalPages}
@@ -4442,8 +4321,6 @@ export default function App() {
         availableUpdate={availableUpdate}
         updatingApp={updatingApp}
         updateProgress={updateProgress}
-        remoteLock={remoteLock}
-        onRemoteLockUpdated={setRemoteLock}
         onUpdateDetected={(res) => {
           startupUpdateCheckedRef.current = true;
           manualUpdateResultRef.current += 1;

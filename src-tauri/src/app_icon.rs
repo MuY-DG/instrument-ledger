@@ -45,7 +45,7 @@ pub fn apply_app_icon_by_id(
 ) -> Result<(), String> {
     let bytes = resolve_icon_png_bytes(data_dir, icon_id, custom_icons);
     #[cfg(windows)]
-    crate::windows_icon::apply(app, &bytes)?;
+    crate::windows_icon::apply(app, data_dir, &bytes)?;
     apply_app_icon_png(app, bytes)
 }
 

@@ -34,14 +34,9 @@ pub fn set_app_id(identifier: &str) -> windows::core::Result<()> {
     unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr())) }
 }
 
-pub fn apply(app: &AppHandle, png_bytes: &[u8]) -> Result<(), String> {
-    let icon_path = save_icon(
-        &app.path()
-            .app_local_data_dir()
-            .map_err(|err| err.to_string())?,
-        png_bytes,
-    )
-    .map_err(|err| format!("生成 Windows 图标失败: {err}"))?;
+pub fn apply(app: &AppHandle, data_dir: &Path, png_bytes: &[u8]) -> Result<(), String> {
+    let icon_path = save_icon(data_dir, png_bytes)
+        .map_err(|err| format!("生成 Windows 图标失败: {err}"))?;
     let executable = std::env::current_exe().map_err(|err| err.to_string())?;
     let app_handle = app.clone();
     app.run_on_main_thread(move || {

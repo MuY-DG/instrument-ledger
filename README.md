@@ -38,7 +38,7 @@ xattr -cr /Applications/InstrumentLedger.app
 </details>
 
 On first launch, the setup wizard guides you through creating a local administrator account.
-There are no preset credentials. Routine upgrades keep the local SQLite ledger, location photos, and calibration reports.
+InstrumentLedger is a pure local desktop app with no preset credentials. Application data is stored alongside the application by default (`InstrumentLedger-Data/` next to `InstrumentLedger.app` on macOS, and `data/` next to the executable on Windows), and can be opened directly in Finder or File Explorer. Routine upgrades preserve and automatically migrate existing SQLite ledgers, location photos, and calibration reports.
 
 ## ✨ Features
 

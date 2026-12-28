@@ -1,7 +1,7 @@
 {
   "name": "instrument-ledger",
   "private": true,
-  "version": "1.9.2",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,7 +16,6 @@
     "test:workbench": "npx tsx scripts/test-workbench.ts"
   },
   "dependencies": {
-    "@gutenye/ocr-models": "^1.4.2",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@tauri-apps/plugin-opener": "^2.2.5",

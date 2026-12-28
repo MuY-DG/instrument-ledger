@@ -37,7 +37,7 @@ xattr -cr /Applications/InstrumentLedger.app
 
 </details>
 
-首次启动时，设置向导会引导创建本地管理员账号。软件没有预设账号或初始密码。常规覆盖升级会保留本地 SQLite 台账、位置照片与校验报告。
+首次启动时，设置向导会引导创建本地管理员账号。软件为纯本地桌面应用，没有预设账号或初始密码。应用数据默认存储在程序所在同级目录（macOS 为 `InstrumentLedger.app` 同级的 `InstrumentLedger-Data/`，Windows 为安装目录下的 `data/`），支持一键在访达或文件资源管理器中打开；常规覆盖升级会保留并自动迁移旧版台账、位置照片与校验报告。
 
 ## ✨ 核心功能
 
